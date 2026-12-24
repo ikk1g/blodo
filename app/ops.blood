@@ -1,0 +1,1761 @@
+/// Everything that changes the disk. Nothing here ever replaces what is already there: a taken
+/// name gets a number, as in "foto (2).jpg". Deleting means moving to the trash, and only what is
+/// already in the trash can be erased.
+namespace explorer
+
+/// What the window asks of the thread that changes the disk.
+pub enum Job {
+    Rename { dir: std.path.OsPath, from: std.bytes.Bytes, to: std.bytes.Bytes }
+    NewFolder { dir: std.path.OsPath }
+    Put { from: Vec<std.path.OsPath>, into: std.path.OsPath, copy: bool }
+    Trash { paths: Vec<std.path.OsPath> }
+    /// Entries of a trash go back to where they were.
+    Restore { paths: Vec<std.path.OsPath> }
+    /// Entries of a trash are erased for good.
+    Erase { paths: Vec<std.path.OsPath> }
+    Undo { what: Undo }
+}
+
+/// How to take an operation back. No case erases anything the user may have changed since.
+pub enum Undo {
+    Nothing
+    /// Each entry goes back from `to` to `from`.
+    Move { pairs: Vec<Moved> }
+    /// A new folder is removed, if it is still empty.
+    NewFolder { path: std.path.OsPath }
+    /// The copies go to the trash.
+    Copy { paths: Vec<std.path.OsPath> }
+    Trash { items: Vec<Trashed> }
+}
+
+pub struct Moved { from: std.path.OsPath, to: std.path.OsPath }
+
+/// `from` is where it was, `to` where it is in the trash, and `info` the note beside it.
+pub struct Trashed { from: std.path.OsPath, to: std.path.OsPath, info: std.path.OsPath }
+
+pub struct Outcome {
+    /// What to tell the user.
+    text: str
+    bad: bool = false
+    undo: Undo = .Nothing
+    /// What to select in `dir` once the list shows it.
+    dir: std.path.OsPath = std.path.OsPath.new()
+    names: Vec<std.bytes.Bytes> = []
+}
+
+/// How far a long operation has got. The window reads it while the other thread writes it.
+pub struct Progress {
+    /// The job whose this is, or 0.
+    id: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    done: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    total: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    step: std.sync.Atomic<u32> = std.sync.Atomic.new(BYTES)
+    stop: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+}
+
+/// What `done` and `total` count.
+pub const BYTES: u32 = 0u32
+/// `done` is how many were erased. Nobody knows how many there are.
+pub const ERASED: u32 = 1u32
+/// All is copied, and the disk is still writing it.
+pub const SEALING: u32 = 2u32
+
+pub fn Progress.reset(p: Progress) {
+    p.step.store(BYTES, .Relaxed)
+    p.done.store(0u64, .Relaxed)
+    p.total.store(0u64, .Relaxed)
+    p.stop.store(false, .Relaxed)
+}
+
+fn Progress.is_of(p: Progress, id: u64) -> bool { p.id.load(.Acquire) == id }
+
+fn Progress.halt(p: Progress) { p.stop.store(true, .Relaxed) }
+
+/// The user stopped the operation.
+pub struct Stopped {}
+
+fn Progress.check(p: Progress) fails { Stopped } { if p.stop.load(.Relaxed) { fail Stopped {} } }
+
+/// Does `job` and says how it went. `trash` is the user's own trash folder.
+pub fn perform(job: Job, trash: std.path.OsPath, p: Progress) -> Outcome
+    needs { Sys, std.os.Libc, std.sys.FsSys, std.sys.Clock, std.sys.Process, std.tasks.Tasks }
+{
+    match job {
+        .Rename { dir, from, to } => rename(dir, from.view_of(), to.view_of())
+        .NewFolder { dir } => new_folder(dir)
+        .Put { from, into, copy } => put(from, into, copy, p)
+        .Trash { paths } => throw_away(paths, trash, p)
+        .Restore { paths } => restore(paths, p)
+        .Erase { paths } => erase(paths, p)
+        .Undo { what } => take_back(what, trash, p)
+    }
+}
+
+/// Why a call failed, in words that say what to do about it.
+pub fn reason(code: i32) -> str {
+    if code == std.os.EACCES || code == std.os.EPERM { return "no tienes permiso" }
+    if code == std.os.ENOENT { return "ya no existe" }
+    if code == std.os.EEXIST { return "ya hay algo con ese nombre" }
+    if code == std.os.ENOSPC { return "no queda espacio en el disco" }
+    if code == std.os.EROFS { return "el disco es de solo lectura" }
+    if code == std.os.ENAMETOOLONG { return "el nombre es demasiado largo" }
+    if code == std.os.ENOTEMPTY { return "la carpeta no está vacía" }
+    if code == std.os.EBUSY { return "se está usando" }
+    if code == std.os.EINVAL { return "este disco no admite ese nombre" }
+    if code == std.os.ENOTDIR { return "no es una carpeta" }
+    if code == std.os.EIO { return "el disco falló al leer o escribir" }
+    if code == std.os.ELOOP { return "el enlace da vueltas sin fin" }
+    if code == std.os.EXDEV { return "hay otro disco montado dentro" }
+    if code == std.os.EFBIG { return "es demasiado grande para este disco" }
+    let e = std.os.Errno { code }
+    e.message()
+}
+
+priv fn bad(move text: str) -> Outcome { Outcome { text, bad: true } }
+
+/// `name` as text, with marks where it is not UTF-8.
+pub fn shown_name(name: [u8]) -> str { std.text.from_utf8_lossy(name) }
+
+priv fn leaf(path: std.path.OsPath) -> [u8] { path.file_name() ?? path.view_of() }
+
+priv fn parent_of(path: std.path.OsPath) -> std.path.OsPath { std.path.OsPath.from_bytes(path.parent() ?? b"/") }
+
+/// Whether `name` can be the name of one entry.
+pub fn name_problem(name: [u8]) -> Option<str> {
+    if name.len == 0u64 { return .Some("escribe un nombre") }
+    if name.len > 255u64 { return .Some("el nombre es demasiado largo") }
+    if std.bytes.find_byte(name, 0u64, name.len, '/') < name.len { return .Some("el nombre no puede llevar /") }
+    if std.bytes.eq(name, ".") || std.bytes.eq(name, "..") { return .Some("ese nombre está reservado") }
+    .None
+}
+
+priv fn rename(dir: std.path.OsPath, from: [u8], to: [u8]) -> Outcome needs { Sys } {
+    if name_problem(to) is .Some(why) { return bad(why.clone()) }
+    let old = dir.join(from)
+    let new = dir.join(to)
+    let code = try { move_entry(old.view_of(), new.view_of())?; 0 } catch { e => e.code }
+    if code == std.os.EEXIST { return bad("ya hay algo llamado ${shown_name(to)}") }
+    if code != 0 { return bad("no se pudo cambiar el nombre: ${reason(code)}") }
+    Outcome {
+        text: "ahora se llama ${shown_name(to)}"
+        undo: .Move { pairs: [Moved { from: move old, to: move new }] }
+        dir: dir.clone()
+        names: [bytes_of(to)]
+    }
+}
+
+pub fn bytes_of(b: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(b.len)
+    out.push_bytes(b)
+    out
+}
+
+priv fn new_folder(dir: std.path.OsPath) -> Outcome needs { Sys } {
+    for n in 1u64..10_000u64 {
+        let name = numbered("carpeta nueva", n, true)
+        let path = dir.join(name.view_of())
+        let code = try { let _ = Sys.mkdir(c_path(path.view_of()).view_of(), 0o777u32)?; 0 } catch { e => e.code }
+        if code == std.os.EEXIST { continue }
+        if code != 0 { return bad("no se pudo crear la carpeta: ${reason(code)}") }
+        return Outcome { text: "carpeta creada", undo: .NewFolder { path: move path }, dir: dir.clone(), names: [move name] }
+    }
+    bad("no se pudo crear la carpeta: hay demasiadas con ese nombre")
+}
+
+/// `name` itself for the first try, then "foto (2).jpg", "foto (3).jpg". A copy of "foto (2).jpg"
+/// goes on from there instead of being called "foto (2) (2).jpg".
+pub fn numbered(name: [u8], n: u64, whole: bool) -> std.bytes.Bytes { fitted(name, n, whole, LONGEST) }
+
+/// The most bytes a name can have.
+priv const LONGEST: u64 = 255u64
+
+/// The same, with no more than `most` bytes. What does not fit goes from before the extension.
+priv fn fitted(name: [u8], n: u64, whole: bool, most: u64) -> std.bytes.Bytes {
+    if n < 2u64 && name.len <= most { return bytes_of(name) }
+    let stem = name.len
+    if !whole {
+        let ext = extension(name)
+        if ext.len > 0u64 && ext.len <= 8u64 { stem = name.len - ext.len - 1u64 }
+        if stem > 4u64 && std.bytes.eq(name[stem - 4u64..stem], ".tar") { stem -= 4u64 }
+    }
+    let (base, had) = if n < 2u64 { (stem, 1u64) } else { counted(name[0u64..stem]) }
+    let mark = if n < 2u64 { "" } else { " (${had + n - 1u64})" }
+    let after = mark.len + name.len - stem
+    if base + after > most {
+        base = if most > after { most - after } else { 0u64 }
+        // Not in the middle of a letter.
+        while base > 0u64 && (name[base] & 0xC0u8) == 0x80u8 { base -= 1u64 }
+    }
+    let out = std.bytes.Bytes.with_capacity(name.len + 8u64)
+    out.push_bytes(name[0u64..base])
+    out.push_str(mark)
+    out.push_bytes(name[stem..name.len])
+    out
+}
+
+/// Where a trailing " (7)" starts and its number, or the whole length and 1.
+priv fn counted(stem: [u8]) -> (u64, u64) {
+    let n = stem.len
+    if n < 5u64 || stem[n - 1u64] != ')' { return (n, 1u64) }
+    let i = n - 1u64
+    while i > 0u64 && stem[i - 1u64] >= '0' && stem[i - 1u64] <= '9' { i -= 1u64 }
+    let digits = n - 1u64 - i
+    if digits == 0u64 || digits > 6u64 || i < 3u64 || stem[i - 1u64] != '(' || stem[i - 2u64] != ' ' { return (n, 1u64) }
+    let had: u64 = 0u64
+    for k in i..n - 1u64 { had = had * 10u64 + (stem[k] - '0').to_u64() }
+    (i - 2u64, had)
+}
+
+/// Moves `from` into `dir` as `name`, or as the first free name after it. Returns where it is now.
+priv fn move_into(from: std.path.OsPath, dir: std.path.OsPath, name: [u8], whole: bool) -> std.path.OsPath
+    needs { Sys } fails { std.os.Errno }
+{
+    for n in 1u64..10_000u64 {
+        let to = dir.join(numbered(name, n, whole).view_of())
+        let code = try { move_entry(from.view_of(), to.view_of())?; 0 } catch { e => e.code }
+        if code == 0 { return to }
+        if code != std.os.EEXIST { fail std.os.Errno { code } }
+    }
+    fail std.os.Errno { code: std.os.EEXIST }
+}
+
+/// Whether `dir` is `path` or is somewhere inside it.
+priv fn is_inside(dir: std.path.OsPath, path: std.path.OsPath) -> bool needs { Sys, std.os.Libc } {
+    let .Some(what) = look(path.view_of(), false) else { return false }
+    let at = try { real_dir(dir.view_of())? } catch { _ => return false }
+    loop {
+        if look(at.view_of(), true) is .Some(here) && here.ino == what.ino && same_disk(here, what) { return true }
+        if at.view_of().len <= 1u64 { return false }
+        at = parent_of(at)
+    }
+}
+
+/// What a copy knows of what it has done.
+struct Haul {
+    /// The originals are to be removed, so what each was when it was copied has to be known.
+    moving: bool = false
+    seen: std.Map<u64, Mark> = std.Map.new<u64, Mark>()
+    /// Sockets, pipes and devices: there is nothing in them to copy.
+    skipped: u64 = 0u64
+    /// How many things inside folders could not be copied while the rest could, which was the
+    /// first and why.
+    missed: u64 = 0u64
+    miss: std.bytes.Bytes = std.bytes.Bytes.new()
+    miss_code: i32 = 0
+    /// There is a folder made for the copy, so stopping leaves it half done.
+    begun: bool = false
+    buf: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+/// Notes that `name` could not be copied, or fails if nothing else could be either.
+priv fn Haul.pass_over(mut h: Haul, name: [u8], code: i32) fails { std.os.Errno } {
+    let own = code == std.os.EACCES || code == std.os.EPERM || code == std.os.EINVAL || code == std.os.ENAMETOOLONG
+        || code == std.os.EFBIG || code == std.os.ENOENT || code == std.os.ELOOP || code == std.os.EEXIST || code == std.os.ENOTDIR || code == EILSEQ
+    if !own { fail std.os.Errno { code } }
+    h.leave_out(name, code)
+}
+
+/// Notes that `name` was left out, and why.
+fn Haul.leave_out(mut h: Haul, name: [u8], code: i32) {
+    if h.missed == 0u64 {
+        h.miss = bytes_of(name)
+        h.miss_code = code
+    }
+    h.missed += 1u64
+}
+
+/// "Invalid or incomplete multibyte character": the disk cannot write that name.
+priv const EILSEQ: i32 = 84
+
+/// ", menos 3 archivos (nota.txt: no tienes permiso)", or nothing.
+fn Haul.missed_text(h: Haul) -> str {
+    if h.missed == 0u64 { "" } else { ", menos ${count_of(h.missed, "archivo", "archivos")} (${shown_name(h.miss.view_of())}: ${reason(h.miss_code)})" }
+}
+
+/// A file as it was when it was copied. A folder has no size.
+@derive(Copy)
+struct Mark { size: i64, sec: i64 = 0, nsec: i64 = 0 }
+
+/// Something copied to another disk that is still where it was too. `missed` says what is not in the copy.
+priv struct Far { from: std.path.OsPath, to: std.path.OsPath, key: u64, skipped: u64, missed: str = "" }
+
+priv enum Put {
+    /// It was there already.
+    Already
+    Done { to: std.path.OsPath }
+    Copied { far: Far }
+}
+
+/// Why one entry could not be moved or copied.
+priv struct Trouble { text: str }
+
+/// What `name` in the folder numbered `key` is called in `Haul.seen`.
+@overflow(wrap)
+priv fn key_of(key: u64, name: [u8]) -> u64 { (key ^ seed_of(name)) * 0x9E37_79B9_7F4A_7C15u64 + 0x632B_E59B_D9B4_E019u64 }
+
+/// What came of moving or copying one of the things asked for. Nothing in it: it was not its turn yet.
+@derive(std.Default)
+priv struct Landing {
+    put: Option<Put> = .None
+    trouble: Option<str> = .None
+    stopped: bool = false
+    /// Where there is a half-done copy.
+    half: Option<std.path.OsPath> = .None
+    /// What the thread that did this one and those after it knows of them.
+    h: Option<Haul> = .None
+}
+
+priv fn put(from: Vec<std.path.OsPath>, into: std.path.OsPath, copy: bool, p: Progress) -> Outcome
+    needs { Sys, std.os.Libc, std.sys.FsSys, std.tasks.Tasks }
+{
+    let pairs: Vec<Moved> = []
+    let names: Vec<std.bytes.Bytes> = []
+    let far: Vec<Far> = []
+    let trouble: Option<str> = .None
+    let stopped = false
+    let half: Option<std.path.OsPath> = .None
+    let files: Vec<u64> = []
+    let folders: Vec<u64> = []
+    if make_room(from, into, copy, p, mut files, mut folders) is .Some(why) { return bad(why.clone()) }
+    let h = Haul { moving: !copy }
+    let landed = Vec.from_fn<Landing>(from.len(), { _ => Landing {} })
+    // First the files, by several threads. Then the folders, one at a time and each by several threads.
+    let some = Vec.from_fn<Landing>(files.len(), { _ => Landing {} })
+    let each = if files.len() > 0u64 && (path_turns(parent_of(from[files[0u64]])) || path_turns(into)) { files.len() } else { HANDFUL }
+    let over: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    std.tasks.par_for_chunks_mut<Landing>(mut some[0u64..some.len()], std.num.max(each, 1u64), |chunk: u64, mut part: [Landing]| -> () {
+        let mine = Haul { moving: !copy }
+        for k in 0u64..part.len {
+            if over.load(.Relaxed) { break }
+            part[k].land(from[files[chunk * each + k]], into, copy, p, mut mine)
+            if part[k].put is .None { over.store(true, .Relaxed) }
+        }
+        part[0u64].h = .Some(move mine)
+    })
+    for k in 0u64..files.len() {
+        if some[k].h is .Some(mine) {
+            let keys = mine.seen.keys_view()
+            let marks = mine.seen.values_view()
+            for i in 0u64..keys.len { let _ = h.seen.put(keys[i], marks[i]) }
+            h.skipped += mine.skipped
+        }
+        landed[files[k]] = std.mem.take(mut some[k])
+    }
+    for i in folders {
+        if over.load(.Relaxed) { break }
+        landed[i].land(from[i], into, copy, p, mut h)
+        if landed[i].put is .None { over.store(true, .Relaxed) }
+    }
+    for i in 0u64..from.len() {
+        let Landing { put, trouble: why, stopped: here, half: left, .. } = std.mem.take(mut landed[i])
+        if here { stopped = true }
+        if trouble is .None { trouble = move why }
+        if half is .None { half = move left }
+        let .Some(put) = move put else { continue }
+        match move put {
+            .Already => ()
+            .Done { to } => {
+                names.push(bytes_of(leaf(to)))
+                pairs.push(Moved { from: from[i].clone(), to: move to })
+            }
+            .Copied { far: f } => {
+                names.push(bytes_of(leaf(f.to)))
+                far.push(move f)
+            }
+        }
+    }
+    if far.len() > 0u64 {
+        let left = take_away(far, h, p)
+        if left.why is .Some(why) { if trouble is .None { trouble = .Some(why.clone()) } }
+        for i in 0u64..left.gone.len() { pairs.push(Moved { from: far[left.gone[i]].from.clone(), to: far[left.gone[i]].to.clone() }) }
+    }
+    let n = pairs.len()
+    let did = if copy { count_of(n, "elemento copiado", "elementos copiados") } else { count_of(n, "elemento movido", "elementos movidos") }
+    let missed = if copy { h.missed_text() } else { "" }
+    let text = if trouble is .Some(why) { if n == 0u64 { why.clone() } else { "$why ($did)" } }
+        else if stopped { "parado: $did" }
+        else if n == 0u64 { "ya estaba aquí" }
+        else if n == 1u64 { "${shown_name(leaf(pairs[0u64].to))}: ${if copy { "copiado" } else { "movido" }}$missed" }
+        else { "$did$missed" }
+    let made = pairs.map({ m => m.to.clone() })
+    if half is .Some(to) {
+        text.push(", ${shown_name(leaf(to))} está a medias${if copy { "" } else { " y el original sigue entero" }}")
+        names.push(bytes_of(leaf(to)))
+        made.push(to.clone())
+    }
+    let undo: Undo = if copy { if made.len() == 0u64 { .Nothing } else { .Copy { paths: move made } } }
+        else if n == 0u64 { .Nothing }
+        else { .Move { pairs: move pairs } }
+    Outcome { text: move text, bad: trouble is .Some(_) || missed.len > 0u64, undo: move undo, dir: into.clone(), names: move names }
+}
+
+/// Moves or copies one thing into the folder `into`, and keeps what came of it.
+priv fn Landing.land(mut l: Landing, path: std.path.OsPath, into: std.path.OsPath, copy: bool, p: Progress, mut h: Haul)
+    needs { Sys, std.os.Libc, std.sys.FsSys, std.tasks.Tasks }
+{
+    h.begun = false
+    let to = std.path.OsPath.new()
+    try {
+        p.check()?
+        l.put = .Some(put_one(path, into, copy, p, mut h, mut to)?)
+    } catch {
+        Stopped {} => {
+            l.stopped = true
+            if h.begun { l.half = .Some(move to) }
+        }
+        Trouble { text } => {
+            l.trouble = .Some(text)
+            if h.begun { l.half = .Some(move to) }
+        }
+    }
+}
+
+/// Whether the folder `path` is in a disk that turns.
+priv fn path_turns(path: std.path.OsPath) -> bool needs { Sys, std.os.Libc } {
+    try {
+        let dir = std.os.DirFd.open_dir_bytes(path.view_of())?
+        defer std.os.DirFd.close_quiet(move dir)
+        turns(dir)
+    } catch { _ => false }
+}
+
+/// Adds up what will be copied to the folder `into`, and says why it does not fit if it does not.
+/// Also tells apart which of `from` are folders.
+priv fn make_room(from: Vec<std.path.OsPath>, into: std.path.OsPath, copy: bool, p: Progress, mut files: Vec<u64>, mut folders: Vec<u64>) -> Option<str>
+    needs { Sys, std.os.Libc, std.tasks.Tasks }
+{
+    let .Some(there) = look(into.view_of(), true) else { return .Some("${shown_name(leaf(into))} ya no existe") }
+    let fs = StatVfs {}
+    let known = try { let _ = Sys.statvfs(c_path(into.view_of()).view_of(), mut fs)?; true } catch { _ => false }
+    let need: u64 = 0u64
+    for i in 0u64..from.len() {
+        let st = look(from[i].view_of(), false)
+        let kind = if st is .Some(here) { here.mode.to_u32() & S_IFMT } else { 0u32 }
+        if kind == S_IFDIR { folders.push(i) } else { files.push(i) }
+        let .Some(here) = st else { continue }
+        let near = same_disk(here, there)
+        if near && !copy { continue }
+        let w = if kind == S_IFDIR { weigh(from[i], p) }
+            // A file with holes takes up less than it says.
+            else if kind == S_IFREG { Weight { bytes: here.size, room: std.num.min(here.size, here.blocks * 512u64) } }
+            else { Weight {} }
+        p.total.fetch_add(w.bytes, .Relaxed)
+        // Inside one disk some systems copy without taking up space.
+        if !near || fs.copies_take_space() { need += w.room }
+    }
+    let free = fs.bavail * fs.frsize
+    if known && !p.stop.load(.Relaxed) && need > free { .Some("no cabe: ocupa ${size_text(need)} y quedan ${size_text(free)} libres") } else { .None }
+}
+
+/// The kinds of disk where a copy always takes up as much as the original: ext4, NTFS, FAT, exFAT
+/// and memory.
+priv fn StatVfs.copies_take_space(fs: StatVfs) -> bool {
+    let kind = fs.rest[0u64] & 0xFFFF_FFFFu64
+    kind == 0xEF53u64 || kind == 0x7366_746Eu64 || kind == 0x4D44u64 || kind == 0x2011_BAB0u64 || kind == 0x0102_1994u64
+}
+
+/// Puts one entry in the folder `into`. `to` is where it goes, also if it does not get there whole.
+priv fn put_one(path: std.path.OsPath, into: std.path.OsPath, copy: bool, p: Progress, mut h: Haul, mut to: std.path.OsPath) -> Put
+    needs { Sys, std.os.Libc, std.sys.FsSys, std.tasks.Tasks } fails { Trouble, Stopped }
+{
+    let name = bytes_of(leaf(path))
+    let said = shown_name(name.view_of())
+    let .Some(st) = look(path.view_of(), false) else { fail Trouble { text: "$said ya no existe" } }
+    let is_dir = (st.mode.to_u32() & S_IFMT) == S_IFDIR
+    if is_dir && is_inside(into, path) { fail Trouble { text: "$said no cabe dentro de sí misma" } }
+    if !copy {
+        let home = parent_of(path)
+        if look(home.view_of(), true) is .Some(a) && look(into.view_of(), true) is .Some(b) && a.ino == b.ino && same_disk(a, b) { return .Already }
+        let code = try { return .Done { to: move_into(path, into, name.view_of(), is_dir)? } } catch { e => e.code }
+        if code != std.os.EXDEV { fail Trouble { text: "no se pudo mover $said: ${reason(code)}" } }
+        // It goes to another disk, so it is copied first and only then removed from here.
+        if !may_change(home) { fail Trouble { text: "no se pudo mover $said: ${reason(std.os.EACCES)}" } }
+    }
+    let skipped = h.skipped
+    // What a move leaves out is told one by one, since its original stays.
+    if !copy { h.missed = 0u64 }
+    let key = key_of(0u64, path.view_of())
+    for n in 1u64..10_000u64 {
+        to = into.join(numbered(name.view_of(), n, is_dir).view_of())
+        try { copy_to(path, to, key, p, mut h)? } catch {
+            Taken {} => continue
+            Stopped {} => fail Stopped {}
+            std.os.Errno { code } => fail Trouble { text: "no se pudo copiar $said: ${reason(code)}" }
+        }
+        return if copy { .Done { to: to.clone() } } else { .Copied { far: Far { from: path.clone(), to: to.clone(), key, skipped: h.skipped - skipped, missed: h.missed_text() } } }
+    }
+    fail Trouble { text: "no se pudo copiar $said: ${reason(std.os.EEXIST)}" }
+}
+
+/// Which of the originals were removed, and why the others were not.
+priv struct Left { gone: Vec<u64> = [], why: Option<str> = .None }
+
+/// Removes the originals of what was copied to another disk, once that disk says that it is all
+/// written. Until then a power cut could lose both.
+priv fn take_away(far: Vec<Far>, h: Haul, p: Progress) -> Left needs { Sys, std.os.Libc, std.tasks.Tasks } {
+    let out = Left {}
+    p.step.store(SEALING, .Relaxed)
+    defer p.step.store(BYTES, .Relaxed)
+    let code = try {
+        seal(far)?
+        0
+    } catch { e => e.code }
+    if code != 0 {
+        out.why = .Some("los originales siguen en su sitio, porque no se pudo terminar de escribir la copia: ${reason(code)}")
+        return out
+    }
+    for i in 0u64..far.len() {
+        let said = shown_name(leaf(far[i].from))
+        if far[i].missed.len > 0u64 {
+            out.why = .Some("$said está copiado${far[i].missed}, así que el original sigue entero")
+            continue
+        }
+        try {
+            let dir = std.os.DirFd.open_dir_bytes(parent_of(far[i].from).view_of())?
+            defer std.os.DirFd.close_quiet(move dir)
+            if remove_copied(dir, leaf(far[i].from), far[i].key, h)? { out.gone.push(i) } else {
+                let what = if far[i].skipped > 0u64 { "tiene archivos especiales" } else { "algo cambió mientras se copiaba" }
+                out.why = .Some("$said está copiado, pero el original sigue en su sitio: $what")
+            }
+        } catch { e => { out.why = .Some("$said está copiado, pero el original no se pudo quitar: ${reason(e.code)}") } }
+    }
+    out
+}
+
+/// Has every disk something was copied to write what it still had in memory.
+priv fn seal(far: Vec<Far>) needs { Sys, std.os.Libc } fails { std.os.Errno } {
+    let sealed: Vec<u64> = []
+    for f in far {
+        let home = parent_of(f.to)
+        let .Some(st) = look(home.view_of(), true) else { fail std.os.Errno { code: std.os.ENOENT } }
+        let disk = (st.dev_major.to_u64() << 32u64) | st.dev_minor.to_u64()
+        if sealed.contains(disk) { continue }
+        let dir = std.os.DirFd.open_dir_bytes(home.view_of())?
+        defer std.os.DirFd.close_quiet(move dir)
+        let _ = Sys.syncfs(dir.raw_fd())?
+        sealed.push(disk)
+    }
+}
+
+/// Removes `name` from where it was if it is what was copied. What came or changed since then stays,
+/// and then the answer is false.
+priv fn remove_copied(dir: std.os.DirFd, name: [u8], key: u64, h: Haul) -> bool needs { Sys, std.os.Libc, std.tasks.Tasks } fails { std.os.Errno } {
+    let st = dir.fstatat_bytes(name, std.os.AT_SYMLINK_NOFOLLOW)?
+    if !h.same(key, st) { return false }
+    if (std.sys.stat_mode(st).to_u32() & S_IFMT) == S_IFDIR { return remove_folder(dir, name, key, h, false, Progress {})? }
+    dir.unlink_at_bytes(name, 0)?
+    true
+}
+
+/// Whether what `st` tells of is what was copied as number `key`.
+priv fn Haul.same(h: Haul, key: u64, st: std.sys.CStat) -> bool {
+    let .Some(was) = h.seen.lookup(key) else { return false }
+    if (std.sys.stat_mode(st).to_u32() & S_IFMT) == S_IFDIR { return was.size == -1 }
+    let now = mark_of(st)
+    was.size == now.size && was.sec == now.sec && was.nsec == now.nsec
+}
+
+/// One of the threads that remove what is in a folder.
+priv struct Sweeper {
+    folders: Vec<Nook> = []
+    /// Something was left because it is not what was copied.
+    kept: bool = false
+    /// Why something could not be removed, the first time. The rest goes on.
+    code: i32 = 0
+}
+
+/// Removes the folder `name` and what is in it: `all` of it, or only what was copied, which `h`
+/// knows. False if some of it stays because it was not. It never goes through links, and `all` does
+/// not take in other disks mounted inside.
+priv fn remove_folder(dir: std.os.DirFd, name: [u8], key: u64, h: Haul, all: bool, p: Progress) -> bool
+    needs { Sys, std.os.Libc, std.tasks.Tasks } fails { std.os.Errno }
+{
+    let top = if all { open_to_empty(dir, bytes_of(name))? } else { dir.open_dir_at_nofollow_bytes(name)? }
+    defer std.os.DirFd.close_quiet(move top)
+    let hands = hands_for(turns(top))
+    let parts = Vec.from_fn<Sweeper>(hands, { _ => Sweeper {} })
+    // The files first, each folder by one thread.
+    let trail = Trail.start(key)
+    defer Trail.end(move trail)
+    std.tasks.par_for_chunks_mut<Sweeper>(mut parts[0u64..parts.len()], 1u64, |_c: u64, mut part: [Sweeper]| -> () {
+        while trail.next() is .Some(n) {
+            let inner: Vec<Nook> = []
+            let code = try { part[0u64].sweep(top, n, mut inner, h, all, hands > 1u64, p)?; 0 } catch { e => e.code }
+            part[0u64].trouble(code)
+            if n.some is .None { part[0u64].folders.push(Nook { way: n.way.clone(), key: n.key, depth: n.depth }) }
+            trail.step(move inner)
+        }
+    })
+    if p.stop.load(.Relaxed) { return false }
+    let folders: Vec<Nook> = []
+    let kept: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    for x in parts {
+        if x.code != 0 { fail std.os.Errno { code: x.code } }
+        if x.kept { kept.store(true, .Relaxed) }
+        for n in x.folders { if n.depth > 0u32 { folders.push(Nook { way: n.way.clone(), key: n.key, depth: n.depth }) } }
+    }
+    // Then the folders, which are empty now, from the bottom up. Those as deep, at the same time.
+    folders.sort_by({ a, b => if a.depth != b.depth { b.depth.cmp(a.depth) } else { a.way.view_of().cmp(b.way.view_of()) } })
+    let broken: std.sync.Atomic<i32> = std.sync.Atomic.new(0)
+    let from: u64 = 0u64
+    while from < folders.len() {
+        let to = from + 1u64
+        while to < folders.len() && folders[to].depth == folders[from].depth { to += 1u64 }
+        let each = if hands == 1u64 { to - from } else { SHELLS }
+        std.tasks.par_for_chunks_mut<Nook>(mut folders[from..to], each, |_c: u64, mut part: [Nook]| -> () {
+            let code = try { if !remove_shells(top, part, h, all)? { kept.store(true, .Relaxed) }; 0 } catch { e => e.code }
+            if code != 0 { broken.store(code, .Relaxed) }
+        })
+        from = to
+    }
+    let code = broken.load(.Relaxed)
+    if code != 0 { fail std.os.Errno { code } }
+    if kept.load(.Relaxed) { return false }
+    remove_shell(dir, name, all)?
+}
+
+/// How many empty folders one thread removes at a time.
+priv const SHELLS: u64 = 64u64
+
+/// Removes empty folders, all as deep, those in the same one together. False if some have to stay.
+priv fn remove_shells(top: std.os.DirFd, folders: [Nook], h: Haul, all: bool) -> bool needs { Sys, std.os.Libc } fails { std.os.Errno } {
+    let kept = false
+    let i: u64 = 0u64
+    while i < folders.len {
+        let home = home_of(folders[i].way.view_of())
+        let up = open_way(top, bytes_of(home), if all { STAY } else { 0u64 })?
+        defer std.os.DirFd.close_quiet(move up)
+        while i < folders.len && home_of(folders[i].way.view_of()) == home {
+            let gone = (all || h.seen.contains(folders[i].key)) && remove_shell(up, last_part(folders[i].way.view_of()), all)?
+            if !gone { kept = true }
+            i += 1u64
+        }
+    }
+    !kept
+}
+
+/// Removes an empty folder. If there is something in it that is an error, or with `all` off, false.
+priv fn remove_shell(dir: std.os.DirFd, name: [u8], all: bool) -> bool needs { std.os.Libc } fails { std.os.Errno } {
+    let code = unlink_in(dir, name, std.os.AT_REMOVEDIR)
+    if code == 0 { return true }
+    if !all && (code == std.os.ENOTEMPTY || code == std.os.EEXIST) { return false }
+    fail std.os.Errno { code }
+}
+
+/// Removes `name` from `dir` and says why not, or 0. If it had gone already, that is fine.
+priv fn unlink_in(dir: std.os.DirFd, name: [u8], flags: i32) -> i32 needs { std.os.Libc } {
+    let code = try { dir.unlink_at_bytes(name, flags)?; 0 } catch { e => e.code }
+    if code == std.os.ENOENT { 0 } else { code }
+}
+
+/// The way to the folder that the entry at `way` is in.
+priv fn home_of(way: [u8]) -> [u8] {
+    let i = way.len
+    while i > 0u64 && way[i - 1u64] != '/' { i -= 1u64 }
+    if i == 0u64 { way[0u64..0u64] } else { way[0u64..i - 1u64] }
+}
+
+/// Opens a folder to remove what is in it. Some programs leave theirs closed even to their owner, so
+/// those are opened up. Whoever may not do that is told when removing.
+priv fn open_to_empty(top: std.os.DirFd, way: std.bytes.Bytes) -> std.os.DirFd needs { Sys, std.os.Libc } fails { std.os.Errno } {
+    let dir = try { open_way(top, way, STAY)? } catch { e => {
+        if e.code != std.os.EACCES { fail std.os.Errno { code: e.code } }
+        let up = open_way(top, bytes_of(home_of(way.view_of())), STAY)?
+        defer std.os.DirFd.close_quiet(move up)
+        let _ = Sys.fchmodat(up.raw_fd(), c_path(last_part(way.view_of())).view_of(), 0o700u32, std.os.AT_SYMLINK_NOFOLLOW)?
+        open_way(top, way, STAY)?
+    } }
+    let mode = try { std.sys.stat_mode(dir.borrow().fstat()?).to_u32() } catch { _ => 0o700u32 }
+    if (mode & 0o700u32) != 0o700u32 { let _ = try { std.os.fchmod(dir.raw_fd(), 0o700u32)?; true } catch { _ => false } }
+    dir
+}
+
+priv fn Sweeper.trouble(mut me: Sweeper, code: i32) { if code != 0 && me.code == 0 { me.code = code } }
+
+/// Removes the files in one folder and says which folders are in it. With `share`, those of a long
+/// folder are for whoever is free.
+priv fn Sweeper.sweep(mut me: Sweeper, top: std.os.DirFd, n: Nook, mut inner: Vec<Nook>, h: Haul, all: bool, share: bool, p: Progress)
+    needs { Sys, std.os.Libc } fails { std.os.Errno }
+{
+    let dir = if all { open_to_empty(top, n.way)? } else { open_way(top, n.way, 0u64)? }
+    defer std.os.DirFd.close_quiet(move dir)
+    if n.some is .Some(l) { return me.sweep_list(dir, n, l, mut inner, h, all, p)? }
+    let l = read_names(dir, { => !p.stop.load(.Relaxed) })?
+    if !share || l.len() <= LONG { return me.sweep_list(dir, n, l, mut inner, h, all, p)? }
+    let part = Listing {}
+    for i in 0u64..l.len() {
+        if l.is_dir(i) { inner.push(n.inside(l.name(i))) } else { part.push(l.name(i), 0u8) }
+        if part.len() == LONG || (i + 1u64 == l.len() && part.len() > 0u64) {
+            inner.push(Nook { way: n.way.clone(), key: n.key, depth: n.depth, some: .Some(std.mem.replace(mut part, Listing {})) })
+        }
+    }
+}
+
+priv fn Sweeper.sweep_list(mut me: Sweeper, dir: std.os.DirFd, n: Nook, l: Listing, mut inner: Vec<Nook>, h: Haul, all: bool, p: Progress)
+    needs { std.os.Libc } fails { std.os.Errno }
+{
+    for i in 0u64..l.len() {
+        if p.stop.load(.Relaxed) { return }
+        let name = l.name(i)
+        if l.is_dir(i) {
+            inner.push(n.inside(name))
+            continue
+        }
+        if !all {
+            let st = dir.fstatat_bytes(name, std.os.AT_SYMLINK_NOFOLLOW)?
+            if (std.sys.stat_mode(st).to_u32() & S_IFMT) == S_IFDIR {
+                inner.push(n.inside(name))
+                continue
+            }
+            if !h.same(key_of(n.key, name), st) {
+                me.kept = true
+                continue
+            }
+        }
+        let code = unlink_in(dir, name, 0)
+        if code == 0 { let _ = p.done.fetch_add(1u64, .Relaxed) }
+        // Some disks do not say what each entry is.
+        else if code == std.os.EISDIR { inner.push(n.inside(name)) }
+        else { me.trouble(code) }
+    }
+}
+
+priv fn mark_of(st: std.sys.CStat) -> Mark {
+    let when = std.sys.stat_mtime(st)
+    Mark { size: std.sys.stat_size(st), sec: when.sec, nsec: when.nsec }
+}
+
+/// Moves one entry to `to`, in another disk. Returns why the original could not be removed, if so.
+priv fn carry(path: std.path.OsPath, to: std.path.OsPath, p: Progress) -> Option<str>
+    needs { Sys, std.os.Libc, std.sys.FsSys, std.tasks.Tasks } fails { std.os.Errno, Stopped, Taken }
+{
+    if !may_change(parent_of(path)) { fail std.os.Errno { code: std.os.EACCES } }
+    p.total.fetch_add(weigh(path, p).bytes, .Relaxed)
+    let h = Haul { moving: true }
+    let key = key_of(0u64, path.view_of())
+    copy_to(path, to, key, p, mut h)?
+    if h.missed > 0u64 { fail std.os.Errno { code: h.miss_code } }
+    let left = take_away([Far { from: path.clone(), to: to.clone(), key, skipped: h.skipped }], h, p)
+    left.why.clone()
+}
+
+/// Whether the user may remove what is in the folder `dir`.
+priv fn may_change(dir: std.path.OsPath) -> bool needs { Sys } {
+    try { let _ = Sys.access(c_path(dir.view_of()).view_of(), W_OK | X_OK)?; true } catch { _ => false }
+}
+
+priv const W_OK: i32 = 2
+priv const X_OK: i32 = 1
+
+/// How much there is in an entry, everything inside included: to read, and to make room for.
+@derive(Copy)
+priv struct Weight { bytes: u64 = 0u64, room: u64 = 0u64 }
+
+priv fn Weight.add(mut w: Weight, st: std.sys.CStat) {
+    let size = std.sys.stat_size(st).to_u64()
+    w.bytes += size
+    // A file with holes takes up less than it says.
+    w.room += std.num.min(size, std.sys.stat_blocks(st).to_u64() * 512u64)
+}
+
+priv fn weigh(path: std.path.OsPath, p: Progress) -> Weight needs { Sys, std.os.Libc, std.tasks.Tasks } {
+    let w = Weight {}
+    let _ = try {
+        let dir = std.os.DirFd.open_dir_bytes(parent_of(path).view_of())?
+        defer std.os.DirFd.close_quiet(move dir)
+        let st = dir.fstatat_bytes(leaf(path), std.os.AT_SYMLINK_NOFOLLOW)?
+        let kind = std.sys.stat_mode(st).to_u32() & S_IFMT
+        if kind == S_IFREG { w.add(st) }
+        if kind == S_IFDIR {
+            let top = dir.open_dir_at_nofollow_bytes(leaf(path))?
+            defer std.os.DirFd.close_quiet(move top)
+            w = weigh_dir(top, p)
+        }
+        true
+    } catch { _ => false }
+    w
+}
+
+/// What is in the folder `top`. What cannot be read now will say so when it is copied.
+priv fn weigh_dir(top: std.os.DirFd, p: Progress) -> Weight needs { Sys, std.os.Libc, std.tasks.Tasks } {
+    let parts = Vec.from_fn<Weight>(hands_for(turns(top)), { _ => Weight {} })
+    let trail = Trail.start(0u64)
+    defer Trail.end(move trail)
+    std.tasks.par_for_chunks_mut<Weight>(mut parts[0u64..parts.len()], 1u64, |_c: u64, mut part: [Weight]| -> () {
+        while trail.next() is .Some(n) {
+            let inner: Vec<Nook> = []
+            let _ = try { weigh_folder(top, n, mut inner, mut part[0u64], p)?; true } catch { _ => false }
+            trail.step(move inner)
+        }
+    })
+    let sum = Weight {}
+    for w in parts {
+        sum.bytes += w.bytes
+        sum.room += w.room
+    }
+    sum
+}
+
+/// Adds up the files in one folder.
+priv fn weigh_folder(top: std.os.DirFd, n: Nook, mut inner: Vec<Nook>, mut w: Weight, p: Progress) needs { Sys, std.os.Libc } fails { std.os.Errno } {
+    let dir = open_way(top, n.way, 0u64)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let l = read_names(dir, { => !p.stop.load(.Relaxed) })?
+    for i in 0u64..l.len() {
+        if p.stop.load(.Relaxed) { return }
+        if !l.is_dir(i) {
+            let st: Option<std.sys.CStat> = try { .Some(dir.fstatat_bytes(l.name(i), std.os.AT_SYMLINK_NOFOLLOW)?) } catch { _ => .None }
+            let .Some(st) = st else { continue }
+            let kind = std.sys.stat_mode(st).to_u32() & S_IFMT
+            if kind == S_IFREG { w.add(st) }
+            // Some disks do not say what each entry is.
+            if kind != S_IFDIR { continue }
+        }
+        inner.push(n.inside(l.name(i)))
+    }
+}
+
+/// A folder in a tree: the way to it from the top, its number in `Haul.seen`, and how deep it is.
+/// With `some` it is only about those files in it.
+struct Nook { way: std.bytes.Bytes = std.bytes.Bytes.new(), key: u64 = 0u64, depth: u32 = 0u32, some: Option<Listing> = .None }
+
+fn Nook.inside(n: Nook, name: [u8]) -> Nook { Nook { way: way_to(n.way, name), key: key_of(n.key, name), depth: n.depth + 1u32 } }
+
+/// The folders of a tree that nobody has taken yet, for several threads to go through it.
+struct Trail {
+    todo: std.sync.Channel<Nook>
+    /// How many are in `todo` or being gone through.
+    left: std.sync.Atomic<u64>
+}
+
+/// Starts at the top folder, whose number is `key`.
+priv fn Trail.start(key: u64) -> Trail { Trail.of([Nook { key }]) }
+
+/// Starts at all of `first`, of which there has to be one at least.
+fn Trail.of(move first: Vec<Nook>) -> Trail {
+    let t = Trail { todo: std.sync.Channel.unbounded<Nook>(), left: std.sync.Atomic.new(first.len()) }
+    for n in move first { let _ = t.todo.send(move n) }
+    t
+}
+
+/// A folder to go through, or none when all are done. After each one comes a `step`.
+fn Trail.next(t: Trail) -> Option<Nook> { try { .Some(t.todo.recv()?) } catch { _ => .None } }
+
+/// The folder taken is done, and these are the ones in it.
+fn Trail.step(t: Trail, move inner: Vec<Nook>) {
+    let _ = t.left.fetch_add(inner.len(), .AcqRel)
+    for n in move inner { let _ = t.todo.send(move n) }
+    if t.left.fetch_sub(1u64, .AcqRel) == 1u64 { t.todo.close() }
+}
+
+fn Trail.end(move t: Trail) {
+    let Trail { todo, .. } = move t
+    std.sync.Channel.release(move todo)
+}
+
+/// How many threads work at the same time in a disk. In one that turns they would only get in each
+/// other's way.
+priv fn hands_for(turning: bool) -> u64 { if turning { 1u64 } else { HANDS } }
+
+/// The way to `name`, which is in the folder `way` leads to.
+priv fn way_to(way: std.bytes.Bytes, name: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(way.len() + name.len + 1u64)
+    if way.len() > 0u64 {
+        out.push_bytes(way.view_of())
+        out.push_byte('/')
+    }
+    out.push_bytes(name)
+    out
+}
+
+/// The name for the copy is already in use, so nothing was written.
+priv struct Taken {}
+
+priv const COPY_STEP: u64 = 8_388_608u64
+priv const O_NOFOLLOW: i32 = 131_072
+
+/// Copies `path` to `to`, which must not exist.
+priv fn copy_to(path: std.path.OsPath, to: std.path.OsPath, key: u64, p: Progress, mut h: Haul)
+    needs { Sys, std.os.Libc, std.sys.FsSys, std.tasks.Tasks } fails { std.os.Errno, Stopped, Taken }
+{
+    let from_dir = std.os.DirFd.open_dir_bytes(parent_of(path).view_of())?
+    defer std.os.DirFd.close_quiet(move from_dir)
+    let to_dir = std.os.DirFd.open_dir_bytes(parent_of(to).view_of())?
+    defer std.os.DirFd.close_quiet(move to_dir)
+    copy_entry(from_dir, leaf(path), to_dir, leaf(to), key, p, mut h)?
+}
+
+priv fn copy_entry(from_dir: std.os.DirFd, name: [u8], to_dir: std.os.DirFd, as_name: [u8], key: u64, p: Progress, mut h: Haul)
+    needs { Sys, std.os.Libc, std.sys.FsSys, std.tasks.Tasks } fails { std.os.Errno, Stopped, Taken }
+{
+    p.check()?
+    let st = from_dir.fstatat_bytes(name, std.os.AT_SYMLINK_NOFOLLOW)?
+    let kind = std.sys.stat_mode(st).to_u32() & S_IFMT
+    if kind == S_IFDIR { return copy_dir(from_dir, name, to_dir, as_name, key, p, mut h)? }
+    if copy_plain(from_dir, name, to_dir, as_name, st, p, mut h)? && h.moving { let _ = h.seen.put(key, mark_of(st)) }
+}
+
+/// Copies one entry that is not a folder. False if there is nothing in it to copy.
+priv fn copy_plain(from_dir: std.os.DirFd, name: [u8], to_dir: std.os.DirFd, as_name: [u8], st: std.sys.CStat, p: Progress, mut h: Haul) -> bool
+    needs { Sys, std.os.Libc, std.sys.FsSys } fails { std.os.Errno, Stopped, Taken }
+{
+    let kind = std.sys.stat_mode(st).to_u32() & S_IFMT
+    if kind == S_IFREG { copy_file(from_dir, name, to_dir, as_name, st, p, mut h.buf)? }
+    else if kind == S_IFLNK { copy_link(from_dir, name, to_dir, as_name)? }
+    else {
+        h.skipped += 1u64
+        return false
+    }
+    true
+}
+
+priv fn times_of(st: std.sys.CStat) -> std.os.FileTimes {
+    std.os.FileTimes { access: std.sys.stat_atime(st), modified: std.sys.stat_mtime(st) }
+}
+
+/// Runs a call that makes a new entry, and tells apart the name being in use.
+priv fn or_taken(code: i32) fails { std.os.Errno, Taken } {
+    if code == std.os.EEXIST { fail Taken {} }
+    if code != 0 { fail std.os.Errno { code } }
+}
+
+// Copying a folder. Most of the time of a copy goes in making files, not in their bytes, and a
+// disk that does not turn makes several at once in the time of one. So a few threads take the
+// folders in it as they come, each a whole one, since in the same folder they wait for each other.
+
+/// Part of the copy of a folder, for whoever is free. `way` goes from the top folder to the one it
+/// is about.
+priv enum Share {
+    Folder { way: std.bytes.Bytes, key: u64 }
+    /// Some of the files of a long folder.
+    Files { way: std.bytes.Bytes, key: u64, list: Listing }
+}
+
+/// The most files that one thread copies while the others have nothing to do.
+priv const LONG: u64 = 256u64
+priv const HANDS: u64 = 8u64
+
+/// What those that copy a folder have in common.
+priv struct Crew {
+    todo: std.sync.Channel<Share>
+    /// How many are in `todo` or being done.
+    left: std.sync.Atomic<u64>
+    /// One of them could not go on, so none does.
+    broken: std.sync.Atomic<bool>
+}
+
+priv fn Crew.add(c: Crew, move s: Share) {
+    let _ = c.left.fetch_add(1u64, .AcqRel)
+    let _ = c.todo.send(move s)
+}
+
+/// One of them, and what it has to tell at the end.
+priv struct Hand {
+    h: Haul
+    marks: Vec<(u64, Mark)> = []
+    /// Folders that get their details when all is done.
+    later: Vec<std.bytes.Bytes> = []
+    code: i32 = 0
+    stopped: bool = false
+}
+
+priv fn copy_dir(from_dir: std.os.DirFd, name: [u8], to_dir: std.os.DirFd, as_name: [u8], key: u64, p: Progress, mut h: Haul)
+    needs { Sys, std.os.Libc, std.sys.FsSys, std.tasks.Tasks } fails { std.os.Errno, Stopped, Taken }
+{
+    let src = from_dir.open_dir_at_nofollow_bytes(name)?
+    defer std.os.DirFd.close_quiet(move src)
+    or_taken(try { to_dir.mkdir_at_bytes(as_name, 0o700u32)?; 0 } catch { e => e.code })?
+    h.begun = true
+    let dst = to_dir.open_dir_at_nofollow_bytes(as_name)?
+    defer std.os.DirFd.close_quiet(move dst)
+
+    let crew = Crew { todo: std.sync.Channel.unbounded<Share>(), left: std.sync.Atomic.new(0u64), broken: std.sync.Atomic.new(false) }
+    defer {
+        let Crew { todo, .. } = move crew
+        std.sync.Channel.release(move todo)
+    }
+    crew.add(.Folder { way: std.bytes.Bytes.new(), key })
+    let n = hands_for(turns(src) || turns(dst))
+    let hands: Vec<Hand> = Vec.from_fn<Hand>(n, { _ => Hand { h: Haul { moving: h.moving } } })
+    std.tasks.par_for_chunks_mut<Hand>(mut hands[0u64..n], 1u64, |_c: u64, mut part: [Hand]| -> () { part[0u64].work(crew, src, dst, p) })
+
+    let later: Vec<std.bytes.Bytes> = []
+    let code: i32 = 0
+    let stopped = false
+    for x in hands {
+        for m in x.marks { let _ = h.seen.put(m.0, m.1) }
+        for way in x.later { later.push(way.clone()) }
+        h.skipped += x.h.skipped
+        if h.missed == 0u64 && x.h.missed > 0u64 {
+            h.miss = x.h.miss.clone()
+            h.miss_code = x.h.miss_code
+        }
+        h.missed += x.h.missed
+        if x.stopped { stopped = true }
+        if x.code != 0 && code == 0 { code = x.code }
+    }
+    if stopped { fail Stopped {} }
+    if code != 0 { fail std.os.Errno { code } }
+    // Those inside first: a folder may be about to be shut.
+    later.sort_by({ a, b => b.len().cmp(a.len()) })
+    for way in later {
+        let _ = try {
+            let from = open_way(src, way, 0u64)?
+            defer std.os.DirFd.close_quiet(move from)
+            let to = open_way(dst, way, 0u64)?
+            defer std.os.DirFd.close_quiet(move to)
+            keep_details(from.raw_fd(), to.raw_fd(), from.borrow().fstat()?)
+            true
+        } catch { _ => false }
+    }
+}
+
+/// Opens the folder that `way` leads to. A link on the way is an error, since it could lead anywhere.
+/// `also` may be `STAY`.
+priv fn open_way(top: std.os.DirFd, way: std.bytes.Bytes, also: u64) -> std.os.DirFd needs { Sys, std.os.Libc } fails { std.os.Errno } {
+    let here: [u8] = b"."
+    let path = c_path(if way.len() == 0u64 { here } else { way.view_of() })
+    let how = OpenHow { resolve: NO_LINKS | BENEATH | also }
+    let fd = Sys.openat2(SYS_OPENAT2, top.raw_fd().to_i64(), path.view_of(), how, 24u64)?
+    std.os.DirFd.from_raw(fd.to_i32())
+}
+
+/// Not into another disk mounted on the way.
+priv const STAY: u64 = 1u64
+priv const NO_LINKS: u64 = 4u64
+priv const BENEATH: u64 = 8u64
+
+/// Takes shares until there are none left, or somebody cannot go on.
+priv fn Hand.work(mut me: Hand, crew: Crew, src: std.os.DirFd, dst: std.os.DirFd, p: Progress) needs { Sys, std.os.Libc, std.sys.FsSys } {
+    while true {
+        let next: Option<Share> = try { .Some(crew.todo.recv()?) } catch { _ => .None }
+        let .Some(share) = move next else { return }
+        if crew.broken.load(.Relaxed) { return }
+        try { me.take(crew, move share, src, dst, p)? } catch {
+            Stopped {} => me.stopped = true
+            std.os.Errno { code } => me.code = code
+        }
+        if me.stopped || me.code != 0 {
+            crew.broken.store(true, .Relaxed)
+            crew.todo.close()
+            return
+        }
+        if crew.left.fetch_sub(1u64, .AcqRel) == 1u64 { crew.todo.close() }
+    }
+}
+
+priv fn Hand.take(mut me: Hand, crew: Crew, move share: Share, src: std.os.DirFd, dst: std.os.DirFd, p: Progress)
+    needs { Sys, std.os.Libc, std.sys.FsSys } fails { std.os.Errno, Stopped }
+{
+    match move share {
+        .Folder { way, key } => {
+            let code = try { me.copy_folder(crew, way, key, src, dst, p)?; 0 } catch {
+                Stopped {} => fail Stopped {}
+                std.os.Errno { code } => code
+            }
+            if code != 0 { me.h.pass_over(last_part(way.view_of()), code)? }
+        }
+        .Files { way, key, list } => {
+            let from = open_way(src, way, 0u64)?
+            defer std.os.DirFd.close_quiet(move from)
+            let to = open_way(dst, way, 0u64)?
+            defer std.os.DirFd.close_quiet(move to)
+            for i in 0u64..list.len() { me.copy_one(crew, from, to, way, key, list.name(i), p)? }
+        }
+    }
+}
+
+/// Copies what is in a folder, which has been made. The folders in it are only made, for others.
+priv fn Hand.copy_folder(mut me: Hand, crew: Crew, way: std.bytes.Bytes, key: u64, src: std.os.DirFd, dst: std.os.DirFd, p: Progress)
+    needs { Sys, std.os.Libc, std.sys.FsSys } fails { std.os.Errno, Stopped }
+{
+    let from = open_way(src, way, 0u64)?
+    defer std.os.DirFd.close_quiet(move from)
+    let to = open_way(dst, way, 0u64)?
+    defer std.os.DirFd.close_quiet(move to)
+    let l = read_names(from, { => !crew.broken.load(.Relaxed) })?
+    let files: Vec<u32> = []
+    for i in 0u64..l.len() { if l.is_dir(i) { me.make_folder(crew, to, way, key, l.name(i))? } else { files.push(i.to_u32()) } }
+    // As they are on the disk, so that it goes one way.
+    files.sort_by({ a, b => l.spot[a.to_u64()].cmp(l.spot[b.to_u64()]) })
+    if me.h.moving { me.marks.push((key, Mark { size: -1 })) }
+    let st = from.borrow().fstat()?
+    if files.len() > LONG {
+        let at: u64 = 0u64
+        while at < files.len() {
+            let part = Listing {}
+            let end = std.num.min(at + LONG, files.len())
+            for k in at..end { part.push(l.name(files[k].to_u64()), 0u8) }
+            crew.add(.Files { way: way.clone(), key, list: move part })
+            at = end
+        }
+        me.later.push(way.clone())
+        return
+    }
+    for i in files { me.copy_one(crew, from, to, way, key, l.name(i.to_u64()), p)? }
+    // Nothing else will be made in it. One the user could not go into waits for those inside.
+    if (std.sys.stat_mode(st).to_u32() & 0o700u32) == 0o700u32 { keep_details(from.raw_fd(), to.raw_fd(), st) } else { me.later.push(way.clone()) }
+}
+
+priv fn Hand.make_folder(mut me: Hand, crew: Crew, to: std.os.DirFd, way: std.bytes.Bytes, key: u64, name: [u8])
+    needs { std.os.Libc } fails { std.os.Errno }
+{
+    let code = try { to.mkdir_at_bytes(name, 0o700u32)?; 0 } catch { e => e.code }
+    if code != 0 { return me.h.pass_over(name, code)? }
+    crew.add(.Folder { way: way_to(way, name), key: key_of(key, name) })
+}
+
+/// Copies one entry that is not known to be a folder.
+priv fn Hand.copy_one(mut me: Hand, crew: Crew, from: std.os.DirFd, to: std.os.DirFd, way: std.bytes.Bytes, key: u64, name: [u8], p: Progress)
+    needs { Sys, std.os.Libc, std.sys.FsSys } fails { std.os.Errno, Stopped }
+{
+    p.check()?
+    if crew.broken.load(.Relaxed) { return }
+    let code = try {
+        let st = from.fstatat_bytes(name, std.os.AT_SYMLINK_NOFOLLOW)?
+        // Some disks do not say what each entry is.
+        if (std.sys.stat_mode(st).to_u32() & S_IFMT) == S_IFDIR { me.make_folder(crew, to, way, key, name)? }
+        else if copy_plain(from, name, to, name, st, p, mut me.h)? && me.h.moving { me.marks.push((key_of(key, name), mark_of(st))) }
+        0
+    } catch {
+        Taken {} => std.os.EEXIST
+        Stopped {} => fail Stopped {}
+        std.os.Errno { code } => code
+    }
+    if code != 0 { me.h.pass_over(name, code)? }
+}
+
+/// Gives a copy the permissions, dates and labels of the original. Some disks have none, which is fine.
+priv fn keep_details(from: i32, to: i32, st: std.sys.CStat) needs { Sys, std.os.Libc } {
+    copy_labels(from, to)
+    let _ = try { std.os.fchmod(to, std.sys.stat_mode(st).to_u32() & 0o777u32)?; true } catch { _ => false }
+    let _ = try { std.os.futimens(to, times_of(st))?; true } catch { _ => false }
+}
+
+/// Copies what programs note on a file, such as Dolphin's labels, comments and stars.
+priv fn copy_labels(from: i32, to: i32) needs { Sys } {
+    let names = std.bytes.Bytes.zeroed(4_096u64)
+    let n = try { Sys.flistxattr(from, mut names.slice_mut(0u64, 4_096u64))? } catch { _ => 0 }
+    if n <= 0 { return }
+    names.truncate(n.to_u64())
+    let at: u64 = 0u64
+    while at < names.len() {
+        let end = std.bytes.find_byte(names.view_of(), at, names.len(), 0u8)
+        let name = names.view_range(at, std.num.min(end + 1u64, names.len()))
+        at = end + 1u64
+        if !std.bytes.starts_with(name, "user.") { continue }
+        let _ = try {
+            let value = std.bytes.Bytes.zeroed(65_536u64)
+            let size = Sys.fgetxattr(from, name, mut value.slice_mut(0u64, 65_536u64))?
+            let _ = Sys.fsetxattr(to, name, value.view_range(0u64, size.to_u64()), 0)?
+            true
+        } catch { _ => false }
+    }
+}
+
+priv fn copy_file(from_dir: std.os.DirFd, name: [u8], to_dir: std.os.DirFd, as_name: [u8], st: std.sys.CStat, p: Progress, mut buf: std.bytes.Bytes)
+    needs { Sys, std.os.Libc, std.sys.FsSys } fails { std.os.Errno, Stopped, Taken }
+{
+    let src = from_dir.open_at_bytes(name, std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.O_NONBLOCK | O_NOFOLLOW, 0u32)?
+    defer std.os.close_quiet(move src)
+    let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.O_CLOEXEC
+    let code: i32 = 0
+    let made: Option<std.os.Fd> = try { .Some(to_dir.open_at_bytes(as_name, flags, 0o600u32)?) } catch { e => {
+        code = e.code
+        .None
+    } }
+    let .Some(dst) = move made else { return or_taken(code)? }
+    // A half-written copy never stays behind.
+    errdefer { let _ = try { to_dir.unlink_at_bytes(as_name, 0)?; true } catch { _ => false } }
+    try { copy_bytes(src, dst, st, p, mut buf)? } catch {
+        Stopped {} => {
+            std.os.close_quiet(move dst)
+            fail Stopped {}
+        }
+        std.os.Errno { code } => {
+            std.os.close_quiet(move dst)
+            fail std.os.Errno { code }
+        }
+    }
+    keep_details(src.borrow().raw_fd(), dst.borrow().raw_fd(), st)
+    // Network disks report a full disk only here.
+    std.os.close(move dst)?
+}
+
+priv const SEEK_DATA: i32 = 3
+priv const SEEK_HOLE: i32 = 4
+/// "No such device or address": there is nothing written from there on.
+priv const ENXIO: i32 = 6
+
+priv fn copy_bytes(src: std.os.Fd, dst: std.os.Fd, st: std.sys.CStat, p: Progress, mut buf: std.bytes.Bytes)
+    needs { std.os.Libc, std.sys.FsSys } fails { std.os.Errno, Stopped }
+{
+    let size = std.sys.stat_size(st).to_u64()
+    let used = std.sys.stat_blocks(st).to_u64() * 512u64
+    // The disks of virtual machines are mostly holes, and a copy has to keep them or it would not fit.
+    if size >= 1_048_576u64 && used + 65_536u64 < size && copy_written(src, dst, size, p, mut buf)? { return }
+    copy_span(src, dst, 0u64, std.u64.MAX, p, mut buf)?
+}
+
+/// Copies what a file with holes has written. False if this disk cannot tell where the holes are,
+/// and then nothing was copied.
+priv fn copy_written(src: std.os.Fd, dst: std.os.Fd, size: u64, p: Progress, mut buf: std.bytes.Bytes) -> bool
+    needs { std.os.Libc, std.sys.FsSys } fails { std.os.Errno, Stopped }
+{
+    let at: u64 = 0u64
+    while at < size {
+        let code: i32 = 0
+        let from = try { src.lseek(at.to_i64(), SEEK_DATA)? } catch { e => {
+            code = e.code
+            size
+        } }
+        if code != 0 && code != ENXIO { if at == 0u64 { return false } else { fail std.os.Errno { code } } }
+        let _ = p.done.fetch_add(std.num.min(from, size) - at, .Relaxed)
+        if from >= size { break }
+        at = std.num.min(src.lseek(from.to_i64(), SEEK_HOLE)?, size)
+        copy_span(src, dst, from, at, p, mut buf)?
+    }
+    let _ = std.sys.FsSys.ftruncate(dst.borrow().raw_fd(), size.to_i64())?
+    true
+}
+
+/// Copies the bytes from `from` up to `to`, or up to the end if that comes first.
+priv fn copy_span(src: std.os.Fd, dst: std.os.Fd, from: u64, to: u64, p: Progress, mut buf: std.bytes.Bytes)
+    needs { std.os.Libc, std.sys.FsSys } fails { std.os.Errno, Stopped }
+{
+    let from_at = from.to_i64()
+    let to_at = from.to_i64()
+    let a = src.borrow().raw_fd()
+    let b = dst.borrow().raw_fd()
+    // The kernel copies inside one disk without the bytes passing through here.
+    while to_at.to_u64() < to {
+        p.check()?
+        let n = try { std.sys.FsSys.copy_file_range(a, mut from_at, b, mut to_at, std.num.min(COPY_STEP, to - to_at.to_u64()), 0u32)? } catch { e =>
+            if std.os.copy_range_unsupported(e.code) { 0 } else { fail std.os.Errno { code: e.code } }
+        }
+        if n <= 0 { break }
+        let _ = p.done.fetch_add(n.to_u64(), .Relaxed)
+    }
+    // What it could not do, or the check that nothing was left.
+    let at = to_at.to_u64()
+    if at < to && buf.len() == 0u64 { buf.resize(1_048_576u64, 0u8) }
+    while at < to {
+        p.check()?
+        let n = src.pread(mut buf.slice_mut(0u64, std.num.min(buf.len(), to - at)), at)?
+        if n == 0u64 { break }
+        let put: u64 = 0u64
+        while put < n { put += dst.pwrite(buf.view_range(put, n), at + put)? }
+        at += n
+        let _ = p.done.fetch_add(n, .Relaxed)
+    }
+}
+
+priv fn copy_link(from_dir: std.os.DirFd, name: [u8], to_dir: std.os.DirFd, as_name: [u8])
+    needs { Sys } fails { std.os.Errno, Taken }
+{
+    let target = std.bytes.Bytes.zeroed(4_097u64)
+    let n = Sys.readlinkat(from_dir.raw_fd(), c_path(name).view_of(), mut target.slice_mut(0u64, 4_096u64))?
+    target.truncate(n.to_u64())
+    target.push_byte(0u8)
+    or_taken(try { let _ = Sys.symlinkat(target.view_of(), to_dir.raw_fd(), c_path(as_name).view_of())?; 0 } catch { e => e.code })?
+}
+
+// The trash, as freedesktop.org describes it: `files` has what was thrown away and `info` a note
+// for each with where it was. Every disk has its own, so throwing away never copies anything.
+
+priv struct Bin {
+    dir: std.path.OsPath
+    /// The folder that notes are relative to, or empty for the user's own trash.
+    top: std.path.OsPath
+}
+
+priv fn make_dir(path: std.path.OsPath, mode: u32) needs { Sys } fails { std.os.Errno } {
+    let code = try { let _ = Sys.mkdir(c_path(path.view_of()).view_of(), mode)?; 0 } catch { e => e.code }
+    if code != 0 && code != std.os.EEXIST { fail std.os.Errno { code } }
+}
+
+/// Makes `path` and every folder above it that is missing.
+priv fn make_dirs(path: std.path.OsPath, mode: u32) needs { Sys } fails { std.os.Errno } {
+    if look(path.view_of(), true) is .Some(_) { return }
+    if path.view_of().len > 1u64 { make_dirs(parent_of(path), mode)? }
+    make_dir(path, mode)?
+}
+
+/// The user's own trash, for anything.
+priv fn users_bin(own: std.path.OsPath) -> Bin needs { Sys } fails { std.os.Errno } {
+    make_dirs(own, 0o700u32)?
+    let b = Bin { dir: own.clone(), top: std.path.OsPath.new() }
+    b.prepare()?
+    b
+}
+
+/// The trash for something in `dir`, a real path. `own` is the user's own trash.
+priv fn bin_for(dir: std.path.OsPath, own: std.path.OsPath) -> Bin needs { Sys } fails { std.os.Errno } {
+    let .Some(here) = look(dir.view_of(), true) else { fail std.os.Errno { code: std.os.ENOENT } }
+    make_dirs(own, 0o700u32)?
+    if look(own.view_of(), true) is .Some(home) && same_disk(home, here) { return users_bin(own)? }
+    let top = dir.clone()
+    while top.view_of().len > 1u64 {
+        let up = parent_of(top)
+        if !(look(up.view_of(), true) is .Some(above)) || !same_disk(above, here) { break }
+        top = move up
+    }
+    let uid = Sys.getuid()
+    let shared = top.join(".Trash")
+    // A shared one counts only if nobody can remove what others put there.
+    if look(shared.view_of(), false) is .Some(s) && (s.mode.to_u32() & 0xF200u32) == 0x4200u32 {
+        let b = Bin { dir: shared.join("$uid"), top: top.clone() }
+        if try { make_dir(b.dir, 0o700u32)?; b.prepare()?; true } catch { _ => false } { return b }
+    }
+    let b = Bin { dir: top.join(".Trash-$uid"), top: move top }
+    make_dir(b.dir, 0o700u32)?
+    b.prepare()?
+    b
+}
+
+priv fn Bin.prepare(b: Bin) needs { Sys } fails { std.os.Errno } {
+    make_dir(b.dir.join("files"), 0o700u32)?
+    make_dir(b.dir.join("info"), 0o700u32)?
+}
+
+/// The note's name for an entry of the trash.
+priv fn note_name(name: [u8]) -> std.bytes.Bytes {
+    let out = bytes_of(name)
+    out.push_str(NOTE_END)
+    out
+}
+
+priv const NOTE_END: str = ".trashinfo"
+
+/// The folder that things are thrown away from and the trash they go to, found out once for all of them.
+priv struct Chute { real: std.path.OsPath, bin: Bin }
+
+priv fn Chute.from(dir: std.path.OsPath, own: std.path.OsPath) -> Chute needs { Sys, std.os.Libc } fails { std.os.Errno } {
+    let real = real_dir(dir.view_of())?
+    // Where the user may not make a trash, as in many disks for carrying around, the user's own takes it.
+    let bin = try { bin_for(real, own)? } catch { e => if e.code == std.os.EACCES || e.code == std.os.EPERM { users_bin(own)? } else { fail std.os.Errno { code: e.code } } }
+    Chute { real: move real, bin: move bin }
+}
+
+/// What became of one thing that was to be thrown away.
+@derive(std.Default)
+priv struct Thrown {
+    done: Option<Trashed> = .None
+    /// Why it is also still in its place, if it is.
+    kept: Option<str> = .None
+    code: i32 = 0
+    stopped: bool = false
+}
+
+/// How many things one thread takes at a time to the trash or out of it.
+priv const HANDFUL: u64 = 64u64
+
+/// Where those in the same folder as the one at `i` end.
+priv fn same_home(paths: Vec<std.path.OsPath>, i: u64) -> u64 {
+    let home = paths[i].parent() ?? b"/"
+    let end = i + 1u64
+    while end < paths.len() && std.bytes.eq(paths[end].parent() ?? b"/", home) { end += 1u64 }
+    end
+}
+
+priv fn throw_away(paths: Vec<std.path.OsPath>, own: std.path.OsPath, p: Progress) -> Outcome
+    needs { Sys, std.os.Libc, std.sys.FsSys, std.sys.Clock, std.tasks.Tasks }
+{
+    let items: Vec<Trashed> = []
+    let trouble: Option<str> = .None
+    let stopped = false
+    let when = note_date()
+    let i: u64 = 0u64
+    while i < paths.len() && trouble is .None && !stopped {
+        let end = same_home(paths, i)
+        let list = paths[i..end].to_vec()
+        i = end
+        let thrown = Vec.from_fn<Thrown>(list.len(), { _ => Thrown {} })
+        let code = try { throw_all(list, own, when, p, mut thrown)?; 0 } catch { e => e.code }
+        if code != 0 { trouble = .Some("no se pudo tirar ${shown_name(leaf(list[0u64]))}: ${trash_reason(code)}") }
+        for k in 0u64..list.len() {
+            let Thrown { done, kept, code, stopped: here } = std.mem.take(mut thrown[k])
+            if done is .Some(t) { items.push(Trashed { from: t.from.clone(), to: t.to.clone(), info: t.info.clone() }) }
+            if here { stopped = true }
+            if trouble is .None {
+                if code != 0 { trouble = .Some("no se pudo tirar ${shown_name(leaf(list[k]))}: ${trash_reason(code)}") }
+                // There is a copy in the trash, but nothing left its place.
+                if kept is .Some(why) { trouble = .Some(why.clone()) }
+            }
+        }
+    }
+    let n = items.len()
+    let did = if n == 1u64 { "${shown_name(leaf(items[0u64].from))} está en la papelera" } else { count_of(n, "elemento a la papelera", "elementos a la papelera") }
+    let text = if trouble is .Some(why) { if n == 0u64 { why.clone() } else { "$why ($did)" } } else if stopped { "parado: $did" } else { move did }
+    Outcome { text: move text, bad: trouble is .Some(_), undo: if n == 0u64 { .Nothing } else { .Trash { items: move items } } }
+}
+
+priv fn trash_reason(code: i32) -> str {
+    // Even a note takes up some space.
+    if code == std.os.ENOSPC { "el disco está lleno del todo, vacía la papelera para hacer sitio" } else { reason(code) }
+}
+
+/// Throws away `list`, all in the same folder. After one that cannot be, no more are.
+priv fn throw_all(list: Vec<std.path.OsPath>, own: std.path.OsPath, when: str, p: Progress, mut thrown: Vec<Thrown>)
+    needs { Sys, std.os.Libc, std.sys.FsSys, std.sys.Clock, std.tasks.Tasks } fails { std.os.Errno }
+{
+    let c = Chute.from(parent_of(list[0u64]), own)?
+    let notes = std.os.DirFd.open_dir_bytes(c.bin.dir.join("info").view_of())?
+    defer std.os.DirFd.close_quiet(move notes)
+    let each = if turns(notes) { list.len() } else { HANDFUL }
+    let over: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+    std.tasks.par_for_chunks_mut<Thrown>(mut thrown[0u64..thrown.len()], each, |chunk: u64, mut part: [Thrown]| -> () {
+        for k in 0u64..part.len {
+            if over.load(.Relaxed) { return }
+            if p.stop.load(.Relaxed) { part[k].stopped = true } else {
+                try { part[k].done = .Some(throw_one(leaf(list[chunk * each + k]), c, notes, when, p, mut part[k].kept)?) } catch {
+                    Stopped {} => part[k].stopped = true
+                    std.os.Errno { code } => part[k].code = code
+                }
+            }
+            if part[k].stopped || part[k].code != 0 || part[k].kept is .Some(_) { over.store(true, .Relaxed) }
+        }
+    })
+}
+
+/// Moves what is called `name` to the trash. `kept` is why it is also still in its place, if it is.
+priv fn throw_one(name: [u8], c: Chute, notes: std.os.DirFd, when: str, p: Progress, mut kept: Option<str>) -> Trashed
+    needs { Sys, std.os.Libc, std.sys.FsSys, std.sys.Clock, std.tasks.Tasks } fails { std.os.Errno, Stopped }
+{
+    let from = c.real.join(name)
+    let .Some(st) = look(from.view_of(), false) else { fail std.os.Errno { code: std.os.ENOENT } }
+    let whole = (st.mode.to_u32() & S_IFMT) == S_IFDIR
+    if whole && is_inside(c.bin.dir, from) { fail std.os.Errno { code: std.os.EBUSY } }
+    let note = note_text(from, c.bin.top, when)
+    for n in 1u64..100_000u64 {
+        // Its note has a longer name, and has to fit too.
+        let as_name = fitted(name, n, whole, LONGEST - NOTE_END.len)
+        // The note comes first and holds the name, as the standard asks.
+        let called = note_name(as_name.view_of())
+        let code = try { write_new(notes, called.view_of(), note.view_of())?; 0 } catch { e => e.code }
+        if code == std.os.EEXIST { continue }
+        if code != 0 { fail std.os.Errno { code } }
+        let info = c.bin.dir.join("info").join(called.view_of())
+        let to = c.bin.dir.join("files").join(as_name.view_of())
+        let stopped = false
+        let moved = try { move_entry(from.view_of(), to.view_of())?; 0 } catch { e => e.code }
+        if moved == std.os.EXDEV {
+            moved = try {
+                kept = carry(from, to, p)?
+                0
+            } catch {
+                Taken {} => std.os.EEXIST
+                Stopped {} => {
+                    stopped = true
+                    std.os.EXDEV
+                }
+                std.os.Errno { code } => code
+            }
+            // The original is whole, so what there is of the copy is of no use.
+            if moved != 0 && moved != std.os.EEXIST { let _ = try { erase_in(c.bin.dir, as_name.view_of(), Progress {})?; true } catch { _ => false } }
+        }
+        if moved == 0 { return Trashed { from: move from, to: move to, info: move info } }
+        drop_note(info)
+        if stopped { fail Stopped {} }
+        if moved != std.os.EEXIST { fail std.os.Errno { code: moved } }
+    }
+    fail std.os.Errno { code: std.os.EEXIST }
+}
+
+priv fn drop_note(info: std.path.OsPath) needs { Sys } {
+    let _ = try { let _ = Sys.unlink(c_path(info.view_of()).view_of())?; true } catch { _ => false }
+}
+
+/// Erases for good what is called `name` in the trash `bin`, or part of it if it is stopped. Nothing
+/// outside a trash is ever erased.
+priv fn erase_in(bin: std.path.OsPath, name: [u8], p: Progress) needs { Sys, std.os.Libc, std.tasks.Tasks } fails { std.os.Errno } {
+    let files = std.os.DirFd.open_dir_bytes(bin.join("files").view_of())?
+    defer std.os.DirFd.close_quiet(move files)
+    let st = files.fstatat_bytes(name, std.os.AT_SYMLINK_NOFOLLOW)?
+    if (std.sys.stat_mode(st).to_u32() & S_IFMT) == S_IFDIR { let _ = remove_folder(files, name, 0u64, Haul {}, true, p)? } else {
+        files.unlink_at_bytes(name, 0)?
+        let _ = p.done.fetch_add(1u64, .Relaxed)
+    }
+}
+
+/// Writes a file in `dir` that must not exist yet.
+priv fn write_new(dir: std.os.DirFd, name: [u8], text: [u8]) needs { std.os.Libc } fails { std.os.Errno } {
+    let fd = dir.open_at_bytes(name, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.O_CLOEXEC, 0o600u32)?
+    defer std.os.close_quiet(move fd)
+    // A full disk lets it be made but not written.
+    errdefer { let _ = try { dir.unlink_at_bytes(name, 0)?; true } catch { _ => false } }
+    std.os.write_all(fd, text)?
+}
+
+/// Now, as notes say it.
+priv fn note_date() -> str needs { std.sys.Clock } {
+    let secs = std.sys.Clock.wall().ns / 1_000_000_000
+    let t = local_moment(secs, Zone { since: [std.i64.MIN], offset: [zone_at(secs)] })
+    "${t.date.year}-${two(t.date.month.to_i64())}-${two(t.date.day.to_i64())}T${two(t.hour)}:${two(t.minute)}:${two(((secs % 60) + 60) % 60)}"
+}
+
+priv fn note_text(from: std.path.OsPath, top: std.path.OsPath, when: str) -> std.bytes.Bytes {
+    let whole = from.view_of()
+    let skip: u64 = if top.is_empty() { 0u64 } else if top.view_of().len == 1u64 { 1u64 } else { top.view_of().len + 1u64 }
+    let out = std.bytes.Bytes.with_capacity(whole.len + 80u64)
+    out.push_str("[Trash Info]\nPath=")
+    push_percent(mut out, whole[skip..whole.len])
+    out.push_str("\nDeletionDate=$when\n")
+    out
+}
+
+priv const HEX: [u8; 16] = b"0123456789ABCDEF"
+
+/// Writes `path` as in a URL: every byte that is not a plain letter, digit or mark becomes %XX.
+pub fn push_percent(mut out: std.bytes.Bytes, path: [u8]) {
+    for i in 0u64..path.len {
+        let b = path[i]
+        let plain = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+            || b == '/' || b == '-' || b == '_' || b == '.' || b == '~'
+        if plain { out.push_byte(b) } else {
+            out.push_byte('%')
+            out.push_byte(HEX[(b >> 4u8).to_u64()])
+            out.push_byte(HEX[(b & 15u8).to_u64()])
+        }
+    }
+}
+
+priv fn hex_value(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { .Some(b - '0') }
+    else if b >= 'a' && b <= 'f' { .Some(b - 'a' + 10u8) }
+    else if b >= 'A' && b <= 'F' { .Some(b - 'A' + 10u8) }
+    else { .None }
+}
+
+pub fn from_percent(text: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(text.len)
+    let i: u64 = 0u64
+    while i < text.len {
+        if text[i] == '%' && i + 2u64 < text.len && hex_value(text[i + 1u64]) is .Some(hi) && hex_value(text[i + 2u64]) is .Some(lo) {
+            out.push_byte((hi << 4u8) | lo)
+            i += 3u64
+        } else {
+            out.push_byte(text[i])
+            i += 1u64
+        }
+    }
+    out
+}
+
+/// The trash folder that `path` is directly in, if it is in one: `path` is `<trash>/files/<name>`.
+priv fn bin_of(path: std.path.OsPath) -> Option<std.path.OsPath> needs { Sys } {
+    let files = parent_of(path)
+    if !std.bytes.eq(leaf(files), "files") { return .None }
+    let dir = parent_of(files)
+    let name = leaf(dir)
+    let uid = "${Sys.getuid()}"
+    let own = std.bytes.eq(name, "Trash") || std.bytes.eq(name, ".Trash-$uid")
+        || (std.bytes.eq(name, uid) && std.bytes.eq(leaf(parent_of(dir)), ".Trash"))
+    if !own || look(dir.join("info").view_of(), true) is .None { return .None }
+    .Some(dir)
+}
+
+/// Where the note says `path` was.
+priv fn origin_of(path: std.path.OsPath, bin: std.path.OsPath) -> std.path.OsPath needs { std.os.Libc } fails { std.os.Errno } {
+    let text = std.bytes.Bytes.new()
+    std.os.read_file_bytes(bin.join("info").join(note_name(leaf(path)).view_of()).view_of(), mut text)?
+    let all = text.view_of()
+    let at = std.bytes.find(all, 0u64, all.len, "\nPath=")
+    if at == all.len { fail std.os.Errno { code: std.os.ENOENT } }
+    let from = at + 6u64
+    let was = from_percent(all[from..std.bytes.find_byte(all, from, all.len, '\n')])
+    if was.len() > 0u64 && was.byte(0u64) == '/' { return std.path.OsPath.from_owned_bytes(move was) }
+    let top = parent_of(bin)
+    if std.bytes.eq(leaf(top), ".Trash") { top = parent_of(top) }
+    top.join(was.view_of())
+}
+
+priv fn restore(paths: Vec<std.path.OsPath>, p: Progress) -> Outcome needs { Sys, std.os.Libc, std.sys.FsSys, std.tasks.Tasks } {
+    let n: u64 = 0u64
+    let last = std.path.OsPath.new()
+    for path in paths {
+        let said = shown_name(leaf(path))
+        let .Some(bin) = bin_of(path) else { return bad("$said no está en la papelera") }
+        let was = try { origin_of(path, bin)? } catch { _ => return bad("no se sabe de dónde salió $said") }
+        let info = bin.join("info").join(note_name(leaf(path)).view_of())
+        try { last = bring_back(path, was, info, p)? } catch {
+            Trouble { text } => return bad(text.clone())
+            Stopped {} => return Outcome { text: "parado: ${count_of(n, "elemento recuperado", "elementos recuperados")}" }
+        }
+        n += 1u64
+    }
+    if n == 1u64 { return Outcome { text: "${shown_name(leaf(last))} vuelve a ${shown_name(parent_of(last).view_of())}" } }
+    Outcome { text: count_of(n, "elemento recuperado", "elementos recuperados") }
+}
+
+/// Moves `at` from the trash to `was`, or beside it if the name is taken, and removes its note.
+priv fn bring_back(at: std.path.OsPath, was: std.path.OsPath, info: std.path.OsPath, p: Progress) -> std.path.OsPath
+    needs { Sys, std.os.Libc, std.sys.FsSys, std.tasks.Tasks } fails { Trouble, Stopped }
+{
+    let said = shown_name(leaf(was))
+    let home = parent_of(was)
+    let code = try {
+        let .Some(st) = look(at.view_of(), false) else { fail std.os.Errno { code: std.os.ENOENT } }
+        let whole = (st.mode.to_u32() & S_IFMT) == S_IFDIR
+        make_dirs(home, 0o777u32)?
+        for n in 1u64..10_000u64 {
+            let to = home.join(numbered(leaf(was), n, whole).view_of())
+            let moved = try { move_entry(at.view_of(), to.view_of())?; 0 } catch { e => e.code }
+            if moved == std.os.EXDEV {
+                // The trash is in another disk.
+                moved = try {
+                    if carry(at, to, p)? is .Some(why) { fail Trouble { text: why.clone() } }
+                    0
+                } catch {
+                    Taken {} => std.os.EEXIST
+                    Stopped {} => fail Stopped {}
+                    Trouble { text } => fail Trouble { text }
+                    std.os.Errno { code } => code
+                }
+            }
+            if moved == std.os.EEXIST { continue }
+            if moved != 0 { fail std.os.Errno { code: moved } }
+            drop_note(info)
+            return to
+        }
+        std.os.EEXIST
+    } catch {
+        Trouble { text } => fail Trouble { text }
+        Stopped {} => fail Stopped {}
+        std.os.Errno { code } => code
+    }
+    fail Trouble { text: "no se pudo recuperar $said: ${reason(code)}" }
+}
+
+priv fn erase(paths: Vec<std.path.OsPath>, p: Progress) -> Outcome needs { Sys, std.os.Libc, std.tasks.Tasks } {
+    let n: u64 = 0u64
+    p.step.store(ERASED, .Relaxed)
+    let i: u64 = 0u64
+    while i < paths.len() && !p.stop.load(.Relaxed) {
+        let end = same_home(paths, i)
+        let .Some(bin) = bin_of(paths[i]) else { return bad("${shown_name(leaf(paths[i]))} no está en la papelera, así que no se borra") }
+        let fates = Vec.from_fn<i32>(end - i, { _ => WAITING })
+        let code = try { erase_all(bin, paths[i..end].to_vec(), p, mut fates)?; 0 } catch { e => e.code }
+        if code != 0 { return bad("no se pudo borrar ${shown_name(leaf(paths[i]))}: ${reason(code)}") }
+        for k in 0u64..fates.len() {
+            if fates[k] == ERASED_IT { n += 1u64 }
+            if fates[k] > 0 { return bad("no se pudo borrar ${shown_name(leaf(paths[i + k]))}: ${reason(fates[k])}") }
+        }
+        i = end
+    }
+    if p.stop.load(.Relaxed) { return Outcome { text: "parado: ${count_of(n, "elemento borrado", "elementos borrados")}" } }
+    Outcome { text: count_of(n, "elemento borrado para siempre", "elementos borrados para siempre") }
+}
+
+// What became of each thing that was to be erased. More than 0 is why it could not be.
+priv const WAITING: i32 = 0
+priv const ERASED_IT: i32 = -1
+priv const FOLDER: i32 = -2
+
+/// Erases `list`, all in the trash `bin`: the files first and by several threads, then the folders.
+priv fn erase_all(bin: std.path.OsPath, list: Vec<std.path.OsPath>, p: Progress, mut fates: Vec<i32>) needs { Sys, std.os.Libc, std.tasks.Tasks } fails { std.os.Errno } {
+    let files = std.os.DirFd.open_dir_bytes(bin.join("files").view_of())?
+    defer std.os.DirFd.close_quiet(move files)
+    let notes = std.os.DirFd.open_dir_bytes(bin.join("info").view_of())?
+    defer std.os.DirFd.close_quiet(move notes)
+    let each = if turns(files) { list.len() } else { HANDFUL }
+    std.tasks.par_for_chunks_mut<i32>(mut fates[0u64..fates.len()], each, |chunk: u64, mut part: [i32]| -> () {
+        for k in 0u64..part.len {
+            if p.stop.load(.Relaxed) { return }
+            let name = leaf(list[chunk * each + k])
+            let code = try { files.unlink_at_bytes(name, 0)?; 0 } catch { e => e.code }
+            if code == 0 {
+                let _ = p.done.fetch_add(1u64, .Relaxed)
+                let _ = unlink_in(notes, note_name(name).view_of(), 0)
+            }
+            part[k] = if code == 0 { ERASED_IT } else if code == std.os.EISDIR { FOLDER } else { code }
+        }
+    })
+    for k in 0u64..list.len() {
+        if fates[k] != FOLDER { continue }
+        if p.stop.load(.Relaxed) { return }
+        let name = leaf(list[k])
+        fates[k] = try {
+            // One that was stopped is still in the trash, as far as it goes.
+            let _ = remove_folder(files, name, 0u64, Haul {}, true, p)?
+            if p.stop.load(.Relaxed) { WAITING } else {
+                let _ = unlink_in(notes, note_name(name).view_of(), 0)
+                ERASED_IT
+            }
+        } catch { e => e.code }
+    }
+}
+
+priv fn take_back(what: Undo, own: std.path.OsPath, p: Progress) -> Outcome needs { Sys, std.os.Libc, std.sys.FsSys, std.sys.Clock, std.tasks.Tasks } {
+    match what {
+        .Nothing => Outcome { text: "no hay nada que deshacer" }
+        .Move { pairs } => move_back(pairs, p)
+        .NewFolder { path } => {
+            let code = try { let _ = Sys.rmdir(c_path(path.view_of()).view_of())?; 0 } catch { e => e.code }
+            if code != 0 { return bad("no se pudo deshacer: ${reason(code)}") }
+            Outcome { text: "deshecho" }
+        }
+        .Copy { paths } => {
+            let o = throw_away(paths, own, p)
+            if o.bad { return o }
+            Outcome { text: "deshecho: la copia está en la papelera" }
+        }
+        .Trash { items } => {
+            let names: Vec<std.bytes.Bytes> = []
+            for i in 0u64..items.len() {
+                let t = items[i]
+                try { names.push(bytes_of(leaf(bring_back(t.to, t.from, t.info, p)?))) } catch {
+                    // What is left can be tried again.
+                    Trouble { text } => return Outcome { text, bad: true, undo: .Trash { items: items[i..items.len()].to_vec() } }
+                    Stopped {} => return Outcome { text: "parado", undo: .Trash { items: items[i..items.len()].to_vec() } }
+                }
+            }
+            Outcome { text: "deshecho", dir: if items.len() > 0u64 { parent_of(items[0u64].from) } else { std.path.OsPath.new() }, names: move names }
+        }
+    }
+}
+
+/// Takes each entry back to where it was, the last one moved first.
+priv fn move_back(pairs: Vec<Moved>, p: Progress) -> Outcome needs { Sys, std.os.Libc, std.sys.FsSys, std.tasks.Tasks } {
+    let names: Vec<std.bytes.Bytes> = []
+    let far: Vec<Far> = []
+    let h = Haul { moving: true }
+    let trouble: Option<str> = .None
+    let stopped = false
+    let i = pairs.len()
+    while i > 0u64 {
+        let m = pairs[i - 1u64]
+        let code = try { move_entry(m.to.view_of(), m.from.view_of())?; 0 } catch { e => e.code }
+        if code == std.os.EXDEV {
+            // It had gone to another disk, so it comes back the same way.
+            p.total.fetch_add(weigh(m.to, p).bytes, .Relaxed)
+            let key = key_of(0u64, m.to.view_of())
+            let skipped = h.skipped
+            code = try { copy_to(m.to, m.from, key, p, mut h)?; 0 } catch {
+                Taken {} => std.os.EEXIST
+                Stopped {} => {
+                    stopped = true
+                    break
+                }
+                std.os.Errno { code } => code
+            }
+            if code == 0 { far.push(Far { from: m.to.clone(), to: m.from.clone(), key, skipped: h.skipped - skipped }) }
+        }
+        if code != 0 {
+            trouble = .Some("no se pudo deshacer con ${shown_name(leaf(m.to))}: ${reason(code)}")
+            break
+        }
+        names.push(bytes_of(leaf(m.from)))
+        i -= 1u64
+    }
+    if far.len() > 0u64 { if take_away(far, h, p).why is .Some(why) { if trouble is .None { trouble = .Some(why.clone()) } } }
+    // What is left can be tried again.
+    let undo: Undo = if i == 0u64 { .Nothing } else { .Move { pairs: pairs[0u64..i].to_vec() } }
+    Outcome {
+        text: if trouble is .Some(why) { why.clone() } else if stopped { "parado" } else { "deshecho" }
+        bad: trouble is .Some(_)
+        undo: move undo
+        dir: if pairs.len() > 0u64 { parent_of(pairs[0u64].from) } else { std.path.OsPath.new() }
+        names: move names
+    }
+}

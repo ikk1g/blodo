@@ -1,0 +1,60 @@
+/// Starting other programs. Each one gets its own session, so it lives on when the explorer is
+/// closed.
+namespace explorer
+
+/// `setsid --fork` returns at once and leaves the program to the system, so nobody has to wait for
+/// it to end.
+priv const OPEN: str = "command -v xdg-open && exec setsid --fork xdg-open \"$$1\"; exit 127"
+/// The terminal the user or the desktop chose, or else the first one installed.
+priv const TERMINAL: str = "for t in \"$$TERMINAL\" xdg-terminal-exec konsole ghostty kitty alacritty foot wezterm ptyxis kgx gnome-terminal xfce4-terminal xterm; do [ -n \"$$t\" ] && command -v \"$$t\" && exec setsid --fork \"$$t\"; done; exit 127"
+
+/// Runs one of the scripts above. False if there was nothing to start.
+priv fn shell(script: str, word: str, dir: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("/bin/sh")
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    cmd.cwd = dir.clone()
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, script)
+    std.sys.arg(mut cmd, "sh")
+    std.sys.arg(mut cmd, word)
+    let out = try { std.sys.Process.run_status(cmd)? } catch { _ => return false }
+    out.status is .Code { code: 0u8 }
+}
+
+/// Opens a file or a folder with whatever the desktop uses for it.
+pub fn open_with_desktop(path: std.path.OsPath) -> bool needs { std.sys.Process } { shell(OPEN, address(path.view_of()), "") }
+
+pub fn open_terminal(dir: std.path.OsPath) -> bool needs { std.sys.Process } {
+    let at = try { dir.to_str()? } catch { _ => return false }
+    shell(TERMINAL, "", at)
+}
+
+/// `path` as a `file://` address, which can carry any name, even one that is not UTF-8.
+fn address(path: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    push_address(mut out, path)
+    shown_name(out.view_of())
+}
+
+priv fn push_address(mut out: std.bytes.Bytes, path: [u8]) {
+    out.push_str("file://")
+    push_percent(mut out, path)
+}
+
+/// Files as the clipboard carries them: a list of addresses for most programs, and GNOME's way,
+/// which starts with what to do with them.
+pub struct Parcel { list: std.bytes.Bytes, gnome: std.bytes.Bytes }
+
+pub fn Parcel.of(paths: Vec<std.path.OsPath>, cut: bool) -> Parcel {
+    let list = std.bytes.Bytes.new()
+    let gnome = std.bytes.Bytes.new()
+    gnome.push_str(if cut { "cut" } else { "copy" })
+    for p in paths {
+        push_address(mut list, p.view_of())
+        list.push_str("\r\n")
+        gnome.push_str("\n")
+        push_address(mut gnome, p.view_of())
+    }
+    Parcel { list, gnome }
+}

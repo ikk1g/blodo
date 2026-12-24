@@ -1,0 +1,225 @@
+namespace explorer
+
+priv fn listed(names: Vec<str>) -> Listing {
+    let l = Listing {}
+    for n in names {
+        let bytes: [u8] = n
+        // A name that ends with a slash stands for a folder.
+        if bytes.len > 1u64 && bytes[bytes.len - 1u64] == '/' { l.push(bytes[0u64..bytes.len - 1u64], 4u8) }
+        else { l.push(bytes, 8u8) }
+    }
+    l.sort()
+    l
+}
+
+priv fn shown(l: Listing, order: Vec<u32>) -> str {
+    let out = ""
+    for k in 0u64..order.len() {
+        if k > 0u64 { out.push(" ") }
+        out.push(std.text.from_utf8_lossy(l.name(order[k].to_u64())))
+    }
+    out
+}
+
+priv fn names_of(l: Listing) -> str { shown(l, view_order(l, Sort {}, false, "")) }
+
+test "numbers inside names sort by value" {
+    let l = listed(["foto10", "foto2", "foto1", "foto002", "foto", "foto2b"])
+    assert names_of(l) == "foto foto1 foto002 foto2 foto2b foto10"
+}
+
+test "long numbers still sort by value" {
+    let l = listed(["a1000000000", "a999999999", "a99999999", "a12345678901234567890123", "a2"])
+    assert names_of(l) == "a2 a99999999 a999999999 a1000000000 a12345678901234567890123"
+}
+
+test "case and accents do not change the order, and ñ goes after n" {
+    let l = listed(["zeta", "Árbol", "avión", "Zorro", "ñu", "nz", "oso", "Ñandú", "arbol2"])
+    assert names_of(l) == "Árbol arbol2 avión nz Ñandú ñu oso zeta Zorro"
+}
+
+test "an accent written on its own sorts like the usual one" {
+    let l = listed(["caf\u{65}\u{301}2", "café1", "cafe3", "n\u{303}a", "nz", "o"])
+    assert names_of(l) == "café1 cafe\u{301}2 cafe3 nz n\u{303}a o"
+}
+
+test "folders go first whatever the sort" {
+    let l = listed(["b.txt", "z/", "a.txt", "c/"])
+    assert names_of(l) == "c z a.txt b.txt"
+    assert shown(l, view_order(l, Sort { down: true }, false, "")) == "z c b.txt a.txt"
+}
+
+test "names that read the same keep one fixed order" {
+    let a = listed(["foto", "Foto", "FOTO", "foto1"])
+    let b = listed(["FOTO", "foto1", "foto", "Foto"])
+    assert names_of(a) == names_of(b)
+    assert names_of(a) == "FOTO Foto foto foto1"
+}
+
+test "hidden names show only when asked" {
+    let l = listed([".config/", "docs/", ".env", "a"])
+    assert names_of(l) == "docs a"
+    assert shown(l, view_order(l, Sort {}, true, "")) == ".config docs .env a"
+}
+
+test "size and time sort with ties in name order" {
+    let l = listed(["a", "b", "c", "d/"])
+    l.meta[0u64].size = 5u64
+    l.meta[1u64].size = 9u64
+    l.meta[2u64].size = 5u64
+    l.meta[0u64].mtime = -10
+    l.meta[1u64].mtime = 3
+    l.meta[2u64].mtime = 7
+    assert shown(l, view_order(l, Sort { by: .Size }, false, "")) == "d a c b"
+    assert shown(l, view_order(l, Sort { by: .Size, down: true }, false, "")) == "d b a c"
+    assert shown(l, view_order(l, Sort { by: .Time }, false, "")) == "d a b c"
+    assert shown(l, view_order(l, Sort { by: .Time, down: true }, false, "")) == "d c b a"
+}
+
+test "kind sorts by extension" {
+    let l = listed(["b.txt", "a.ZIP", "c.md", "sin", "d.zip", ".oculto"])
+    assert shown(l, view_order(l, Sort { by: .Kind }, true, "")) == ".oculto sin c.md b.txt a.ZIP d.zip"
+}
+
+test "a search needs every word, without case or accents" {
+    let l = listed(["Canción de cuna.mp3", "cancion nueva.ogg", "nueva lista.txt", "Año 2024.pdf", "ano.txt"])
+    assert shown(l, view_order(l, Sort {}, false, "cancion")) == "Canción de cuna.mp3 cancion nueva.ogg"
+    assert shown(l, view_order(l, Sort {}, false, "nueva cancion")) == "cancion nueva.ogg"
+    assert shown(l, view_order(l, Sort {}, false, "  CANCIÓN  cuna ")) == "Canción de cuna.mp3"
+    assert shown(l, view_order(l, Sort {}, false, "24")) == "Año 2024.pdf"
+    assert shown(l, view_order(l, Sort {}, false, "año")) == "Año 2024.pdf"
+    assert shown(l, view_order(l, Sort {}, false, "nada")) == ""
+}
+
+test "extension skips a leading dot" {
+    assert std.text.from_utf8_lossy(extension(b"foto.JPG")) == "JPG"
+    assert std.text.from_utf8_lossy(extension(b"a.tar.gz")) == "gz"
+    assert extension(b".bashrc").len == 0u64
+    assert extension(b"LICENSE").len == 0u64
+    assert extension(b"fin.").len == 0u64
+}
+
+/// The order `sort` gives must be the order of the whole keys compared one by one.
+test "the word-at-a-time sort agrees with comparing whole keys" {
+    let l = Listing {}
+    let seed: u64 = 0x9E37_79B9_7F4A_7C15u64
+    let name = std.bytes.Bytes.new()
+    for _i in 0u64..3_000u64 {
+        name.clear()
+        // Few letters and a shared start make long ties, the hard case.
+        name.push_str(if seed % 3u64 == 0u64 { "imagen_de_prueba_" } else { "x" })
+        let len = 1u64 + (seed >> 8u64) % 14u64
+        for k in 0u64..len {
+            seed = (seed ^ (seed << 13u64))
+            seed = (seed ^ (seed >> 7u64))
+            seed = (seed ^ (seed << 17u64))
+            let pick = (seed >> (k % 11u64)) % 7u64
+            name.push_byte(b"aB1209_"[pick])
+        }
+        l.push(name.view_of(), 8u8)
+    }
+    l.sort()
+    assert l.by_name.len() == 3_000u64
+    let a = std.bytes.Bytes.new()
+    let b = std.bytes.Bytes.new()
+    for k in 1u64..l.by_name.len() {
+        a.clear()
+        b.clear()
+        push_key(mut a, l.name(l.by_name[k - 1u64].to_u64()))
+        push_key(mut b, l.name(l.by_name[k].to_u64()))
+        assert !(std.bytes.cmp(a.view_of(), b.view_of()) is .Greater)
+    }
+}
+
+test "a real folder: files, folders, links and a name that is not UTF-8" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        std.sys.Fs.create_dir("$root/carpeta")?
+        std.sys.Fs.write("$root/diez.bin", b"0123456789")?
+        std.sys.Fs.write("$root/.oculto", b"x")?
+        std.sys.Fs.symlink("carpeta", "$root/enlace")?
+        std.sys.Fs.symlink("no-existe", "$root/roto")?
+        let dir = std.os.DirFd.open_dir(root)?
+        defer std.os.DirFd.close_quiet(move dir)
+        dir.mkdir_at_bytes(b"mal\xFF", 0o755u32)?
+        let l = read_names(dir, { => true })?
+        assert l.stat_quick(dir, 0u64, l.len(), 1_000_000u64)
+        l.sort()
+        assert l.len() == 6u64
+        assert names_of(l) == "carpeta enlace mal\u{FFFD} diez.bin roto"
+        let at = l.find(b"diez.bin") ?? 99u64
+        assert l.meta[at].size == 10u64
+        assert l.meta[at].known
+        assert l.meta[at].mtime > 1_600_000_000
+        let link = l.find(b"enlace") ?? 99u64
+        assert l.meta[link].flags == (IS_DIR | IS_LINK)
+        let broken = l.find(b"roto") ?? 99u64
+        assert l.meta[broken].flags == (IS_LINK | IS_BROKEN)
+        assert l.find(b"otra") is .None
+    }
+}
+
+test "many entries: every core gives the same details as one" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let dir = std.os.DirFd.open_dir(root)?
+        defer std.os.DirFd.close_quiet(move dir)
+        for i in 0u64..3_500u64 { dir.mkdir_at_bytes("carpeta $i", 0o755u32)? }
+        let a = read_names(dir, { => true })?
+        let b = a.clone()
+        let c = a.clone()
+        assert a.stat_quick(dir, 0u64, a.len(), 1_000_000u64)
+        assert a.len() == 3_500u64
+        assert a.meta[3_499u64].known
+        // As if the disk were slow: some at once, and the rest in its own order.
+        assert !b.stat_quick(dir, 0u64, 100u64, 0u64)
+        assert !b.same(a)
+        for wide in [false, true] {
+            let left = b.missing()
+            assert left.len() < 3_500u64
+            for k in 1u64..left.len() { assert b.spot[left[k - 1u64].to_u64()] <= b.spot[left[k].to_u64()] }
+            let some = if wide { left.len() } else { 1_000u64 }
+            b.put(left[0u64..some], b.look_at(dir, left[0u64..some], wide, std.u64.MAX))
+        }
+        assert b.missing().len() == 0u64
+        assert a.same(b)
+        assert a.same_names(c)
+        assert !a.same(c)
+        a.sort()
+        assert a.dirs == 3_500u64
+        assert std.text.from_utf8_lossy(a.name(a.by_name[2u64].to_u64())) == "carpeta 2"
+        assert std.text.from_utf8_lossy(a.name(a.by_name[3_499u64].to_u64())) == "carpeta 3499"
+    }
+}
+
+test "looking for a word in place says the same as folding the name first" {
+    // Made-up names with a bit of everything, some longer than what is compared at a time.
+    let pieces = ["foto", "FOTO", "ñu", "canci\u{301}on", "Élan", "a", "b", "_", ".", "-2024", "AbC", "日本", "prueba larga de verdad", "zz", "É", "n\u{303}o", "@[`{", "0"]
+    let blob = std.bytes.Bytes.new()
+    let at: Vec<u64> = []
+    let seed: u64 = 12_345u64
+    for _n in 0u64..600u64 {
+        at.push(blob.len())
+        for _k in 0u64..1u64 + seed % 6u64 {
+            seed = (seed * 1_103_515_245u64 + 12_345u64) % 2_147_483_648u64
+            blob.push_str(pieces[(seed >> 8u64) % pieces.len])
+        }
+        blob.push_byte(0u8)
+    }
+    let scratch = std.bytes.Bytes.new()
+    let found: u64 = 0u64
+    for query in ["f", "foto", "FoTo", "ñ", "n", "canción", "é", "a", "abc", "abc foto", "z", "zz", "zzz", "日", "o", "@", "[", "`", "{", "a_", "4a", "de verdad", "prueba larga de verdad.", "-2024", "0", "/"] {
+        let words = Words.of(query)
+        for i in 0u64..at.len() {
+            let to = if i + 1u64 < at.len() { at[i + 1u64] - 1u64 } else { blob.len() - 1u64 }
+            let quick = words.fit(blob.view_of(), at[i], to - at[i], mut scratch)
+            assert quick == words.all_in(blob.view_range(at[i], to), mut scratch)
+            if quick { found += 1u64 }
+        }
+    }
+    assert found > 1_000u64
+}

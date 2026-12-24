@@ -1,0 +1,198 @@
+/// The look: near black, one red, OpenMono Kinky, and ink stamps with torn edges, after Blood's
+/// own site.
+namespace explorer
+
+pub const FACE_TEXT: u8 = 16u8
+pub const FACE_BOLD: u8 = 17u8
+/// `tools/icons.py` draws this one. Its letters fill their square exactly.
+pub const FACE_ICONS: u8 = 18u8
+
+pub struct Look {
+    paper: ui.Color = ui.Color.from_rgb(0x0a0a0au32, 1.0)
+    panel: ui.Color = ui.Color.from_rgb(0x131211u32, 1.0)
+    raised: ui.Color = ui.Color.from_rgb(0x1d1b19u32, 1.0)
+    line: ui.Color = ui.Color.from_rgb(0x262422u32, 1.0)
+    edge: ui.Color = ui.Color.from_rgb(0x343230u32, 1.0)
+    text: ui.Color = ui.Color.from_rgb(0xf2f2f2u32, 1.0)
+    soft: ui.Color = ui.Color.from_rgb(0xa2a09cu32, 1.0)
+    dim: ui.Color = ui.Color.from_rgb(0x74716du32, 1.0)
+    /// A shape whose dots are not lit.
+    unlit: ui.Color = ui.Color.from_rgb(0x6e6a66u32, 1.0)
+    blood: ui.Color = ui.Color.from_rgb(0xdc1f3au32, 1.0)
+    bright: ui.Color = ui.Color.from_rgb(0xff4258u32, 1.0)
+    shine: ui.Color = ui.Color.from_rgb(0xffd8dcu32, 1.0)
+    /// What a stamped row leaves around the stamp.
+    wash: ui.Color = ui.Color.from_rgb(0x1d0a0du32, 1.0)
+    hover: ui.Color = ui.Color.from_rgb(0x141211u32, 1.0)
+}
+
+/// OpenMono Kinky advances exactly 0.6 em, so a width is a count of letters.
+pub const TEXT: f32 = 15.0
+pub const ADVANCE: f32 = 9.0
+pub const SMALL: f32 = 13.0
+pub const ADVANCE_SMALL: f32 = 7.8
+
+pub fn font(size: f32) -> ui.Font { ui.Font.sized(size, FACE_TEXT) }
+pub fn font_bold(size: f32) -> ui.Font { ui.Font.sized(size, FACE_BOLD) }
+pub fn font_icon(size: f32) -> ui.Font { ui.Font.sized(size, FACE_ICONS) }
+
+/// How many letters wide `text` is. Nearly every letter of the font is as wide as any other. What it
+/// does not have, such as Chinese or an emoji, comes from another font and counts for two.
+pub fn letters(text: str) -> u64 {
+    let n: u64 = 0u64
+    let i = skip_plain(text)
+    n = i
+    while i < text.len {
+        let c = letter_at(text, i)
+        n += c.width
+        i = c.end
+    }
+    n
+}
+
+/// How many of the first bytes are plain letters, one byte each.
+priv fn skip_plain(text: str) -> u64 {
+    let bytes: [u8] = text
+    for i in 0u64..bytes.len { if bytes[i] >= 0x80u8 { return if i == 0u64 { 0u64 } else { i - 1u64 } } }
+    bytes.len
+}
+
+/// The letter that starts at byte `i`, with its accents.
+pub fn letter_at(text: str, i: u64) -> std.text.Cluster {
+    let c = std.text.cluster_at(text, i)
+    if c.width == 1u64 && text.byte(i) == 0xE2u8 {
+        let sign: u32 = std.text.decode_char(text, i).c
+        for (from, to) in DOUBLES { if sign >= from && sign <= to { return std.text.Cluster { end: c.end, width: 2u64 } } }
+    }
+    c
+}
+
+/// The signs that take the room of two letters in the font: long dashes, dots, arrows, shapes.
+const DOUBLES: [(u32, u32); 53] = [
+    (0x2001u32, 0x2001u32), (0x2003u32, 0x2003u32), (0x2014u32, 0x2015u32), (0x2024u32, 0x2026u32),
+    (0x2030u32, 0x2031u32), (0x203Bu32, 0x203Bu32), (0x2042u32, 0x2042u32), (0x2053u32, 0x2053u32),
+    (0x212Eu32, 0x212Eu32), (0x2140u32, 0x2140u32), (0x214Fu32, 0x214Fu32), (0x2190u32, 0x21FFu32),
+    (0x220Fu32, 0x2211u32), (0x221Du32, 0x221Eu32), (0x223Eu32, 0x223Eu32), (0x22C0u32, 0x22C3u32),
+    (0x22EEu32, 0x22F1u32), (0x2301u32, 0x2301u32), (0x2303u32, 0x2304u32), (0x230Cu32, 0x230Fu32),
+    (0x2311u32, 0x2314u32), (0x2316u32, 0x2318u32), (0x231Au32, 0x231Fu32), (0x2324u32, 0x2328u32),
+    (0x232Bu32, 0x232Bu32), (0x232Du32, 0x2335u32), (0x237Bu32, 0x237Bu32), (0x2384u32, 0x2386u32),
+    (0x2388u32, 0x238Bu32), (0x2394u32, 0x2394u32), (0x23B2u32, 0x23B3u32), (0x23C0u32, 0x23CAu32),
+    (0x23CEu32, 0x23CFu32), (0x23E2u32, 0x23E2u32), (0x23E4u32, 0x23E5u32), (0x23E9u32, 0x23FEu32),
+    (0x25A0u32, 0x25CBu32), (0x25CDu32, 0x25E5u32), (0x25E7u32, 0x25FFu32), (0x2687u32, 0x2687u32),
+    (0x2736u32, 0x2736u32), (0x274Cu32, 0x274Cu32), (0x2794u32, 0x2794u32), (0x279Cu32, 0x279Eu32),
+    (0x27F5u32, 0x27F7u32), (0x2916u32, 0x2916u32), (0x2948u32, 0x2948u32), (0x294Au32, 0x294Au32),
+    (0x2A00u32, 0x2A00u32), (0x2A05u32, 0x2A06u32), (0x2B0Eu32, 0x2B11u32), (0x2B30u32, 0x2B30u32),
+    (0x2B58u32, 0x2B58u32)
+]
+
+/// `text` in at most `room` letters: the middle goes first, since a name's start and extension
+/// say the most.
+pub fn fit(text: str, room: u64) -> str {
+    let n = letters(text)
+    if n <= room { return text.clone() }
+    if room < 6u64 { return text[0u64..byte_of(text, room)].clone() }
+    let tail = std.num.min(room / 3u64, 10u64)
+    let from = byte_of(text, n - tail)
+    if from < text.len && letters(text[from..text.len]) > tail { from = letter_at(text, from).end }
+    "${text[0u64..byte_of(text, room - tail - 2u64)]}…${text[from..text.len]}"
+}
+
+/// Where the letter starts that no longer fits whole in the first `n`.
+pub fn byte_of(text: str, n: u64) -> u64 {
+    let i: u64 = 0u64
+    let left = n
+    while i < text.len {
+        let c = letter_at(text, i)
+        if c.width > left { break }
+        left -= c.width
+        i = c.end
+    }
+    i
+}
+
+@overflow(wrap)
+priv fn next_seed(s: u64) -> u64 { (s ^ (s >> 29u64)) * 0xBF58_476D_1CE4_E5B9u64 + 0x9E37_79B9_7F4A_7C15u64 }
+
+@overflow(wrap)
+pub fn seed_of(name: [u8]) -> u64 {
+    let s: u64 = 0xCBF2_9CE4_8422_2325u64
+    for i in 0u64..name.len { s = (s ^ name[i].to_u64()) * 0x0000_0100_0000_01B3u64 }
+    next_seed(s)
+}
+
+/// How far a torn edge goes in, in quarters of a point up to one and three quarters.
+priv fn bite(s: u64) -> f32 { ((s >> 40u64) & 7u64).to_f32() * 0.25 }
+
+/// A red ink stamp whose edges look torn by hand. The same `seed` always tears the same way, so a
+/// stamp never moves while it is on screen. Paint it before any child of the open container.
+pub fn paint_stamp<Msg>(mut v: ui.View<Msg>, r: ui.Rect, fill: ui.Color, seed: u64) {
+    let s = next_seed(seed)
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(r.x + 2.0, r.y + 2.0, r.w - 4.0, r.h - 4.0), fill, radius: 1.0 })
+    // Along the top and the bottom, in pieces of 6 to 21 points.
+    for side in 0u64..2u64 {
+        let x = r.x + 1.0
+        let end = r.x + r.w - 1.0
+        while x < end {
+            s = next_seed(s)
+            let len = std.num.min(6.0 + ((s >> 20u64) & 15u64).to_f32(), end - x)
+            let d = bite(s)
+            let y = if side == 0u64 { r.y + d } else { r.y + r.h - 4.0 }
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, len, 4.0 - d), fill })
+            x += len
+        }
+    }
+    // And down both ends, in pieces of 3 to 6.
+    for side in 0u64..2u64 {
+        let y = r.y + 1.5
+        let end = r.y + r.h - 1.5
+        while y < end {
+            s = next_seed(s)
+            let len = std.num.min(3.0 + ((s >> 20u64) & 3u64).to_f32(), end - y)
+            let d = bite(s)
+            let x = if side == 0u64 { r.x + d } else { r.x + r.w - 4.0 }
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, 4.0 - d, len), fill })
+            y += len
+        }
+    }
+}
+
+// Letters of the icon font.
+pub const ICON_DROP: str = "\u{E000}"
+pub const ICON_DROP_SHINE: str = "\u{E001}"
+pub const ICON_RING: str = "\u{E002}"
+pub const ICON_RING_SHINE: str = "\u{E003}"
+pub const ICON_BROKEN: str = "\u{E019}"
+pub const ICON_HERO: str = "\u{E020}"
+pub const ICON_HERO_SHINE: str = "\u{E021}"
+pub const ICON_HERO_UNLIT: str = "\u{E022}"
+pub const ICON_TIDE: str = "\u{E023}"
+
+priv struct Family { icon: str, exts: str }
+
+/// The shape for a file, by what its extension says it is.
+pub fn file_icon(name: [u8], flags: u8) -> str {
+    if (flags & IS_BROKEN) != 0u8 { return ICON_BROKEN }
+    if (flags & IS_SPECIAL) != 0u8 { return "\u{E010}" }
+    let ext = extension(name)
+    if ext.len > 0u64 && ext.len <= 8u64 {
+        let word = " "
+        for i in 0u64..ext.len {
+            if ext[i] >= 0x80u8 || ext[i] <= 32u8 { return "\u{E011}" }
+            word.push_byte(lower(ext[i]))
+        }
+        word.push(" ")
+        for f in FAMILIES { if std.text.contains(f.exts, word) { return f.icon.clone() } }
+    }
+    // A program often has no extension: what it has is permission to run.
+    if (flags & IS_EXEC) != 0u8 { "\u{E018}" } else { "\u{E011}" }
+}
+
+priv const FAMILIES: [Family; 7] = [
+    Family { icon: "\u{E012}", exts: " png jpg jpeg gif webp avif bmp svg ico tif tiff heic heif jxl psd xcf kra raw cr2 nef arw dng " }
+    Family { icon: "\u{E013}", exts: " mp4 mkv webm mov avi m4v mpg mpeg wmv flv ogv 3gp " }
+    Family { icon: "\u{E014}", exts: " mp3 flac ogg opus wav m4a aac wma aiff mid midi " }
+    Family { icon: "\u{E015}", exts: " blood c h cc cpp hpp rs go py js mjs cjs ts tsx jsx java kt swift rb php lua sh bash zsh fish html css scss json toml yaml yml xml sql zig nim vue svelte cs fs ml hs ex exs erl clj dart r jl asm s cmake nix " }
+    Family { icon: "\u{E016}", exts: " zip tar gz tgz xz txz zst tzst bz2 7z rar lz4 br deb rpm apk jar pkg " }
+    Family { icon: "\u{E017}", exts: " iso img qcow2 vdi vmdk vhd vhdx dmg bin cue toast " }
+    Family { icon: "\u{E018}", exts: " appimage exe msi bat cmd run com desktop " }
+]

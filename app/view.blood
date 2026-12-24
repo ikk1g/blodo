@@ -1,0 +1,723 @@
+/// What the window shows, drawn again from the state for every frame.
+namespace explorer
+
+pub enum Msg {
+    /// The window has just opened.
+    Start
+    Key { key: ui.KeyIn, mods: ui.Mods }
+    Type { text: str }
+    Press { x: f32, y: f32, button: ui.Button, clicks: u32, mods: ui.Mods }
+    DragTo { y: f32 }
+    Release
+    Hover { row: u64 }
+    Wheel { dy: f32, precise: bool }
+    Back
+    Ahead
+    Up
+    /// One of the places. The one after the last is the trash.
+    Place { ix: u64 }
+    Drive { ix: u64 }
+    Crumb { ix: u64 }
+    WritePath
+    Written { change: ui.FieldChange }
+    Query { change: ui.FieldChange }
+    Accept
+    Cancel
+    SortBy { by: Column }
+    MenuAt { ix: u64 }
+    Choose { ix: u64 }
+    CloseMenu
+    Answer { yes: bool }
+    Undo
+    StopJob { id: u64 }
+    /// Search in the subfolders too, or in this folder alone.
+    Dig { on: bool }
+}
+
+pub const START: u32 = 0x4003u32
+
+/// The list, which has the keyboard unless a field is being written.
+pub fn list_id() -> ui.Id { ui.Id.root().child("root").child("all").child("mid").child("main").child("clip").child("list") }
+pub fn query_id() -> ui.Id { ui.Id.root().child("root").child("all").child("bar").child("query") }
+pub fn path_id() -> ui.Id { ui.Id.root().child("root").child("all").child("bar").child("path") }
+pub fn name_id() -> ui.Id { list_id().child("name").child("field") }
+/// The menu or the question, which take the keyboard while they cover the list.
+pub fn over_id(a: App) -> ui.Id { ui.Id.root().child("root").child(if a.mode is .Menu { .. } { "menu" } else { "confirm" }) }
+
+priv const INK: ui.Color = ui.Color.from_rgb(0x0a0a0au32, 1.0)
+
+priv fn fixed(w: f32, h: f32, style: ui.StyleId) -> ui.Box { ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style } }
+
+/// One line of text, centred between `y` and `y + h`.
+priv fn say(mut v: ui.View<Msg>, text: str, x: f32, y: f32, w: f32, h: f32, color: ui.Color, font: ui.Font) {
+    // In a box much taller than its letters a text is taken for a paragraph, and starts at the top.
+    let tall = std.num.min(h, font.size_pt * 2.0)
+    let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(x, y + ((h - tall) / 2.0).floor(), w, tall), color, font })
+}
+
+/// A small text that ends at `right`.
+priv fn say_right(mut v: ui.View<Msg>, text: str, right: f32, y: f32, h: f32, color: ui.Color) {
+    let w = letters(text).to_f32() * ADVANCE_SMALL
+    say(mut v, text, (right - w).round(), y, w + 4.0, h, color, font(SMALL))
+}
+
+/// A text with its middle in the middle of `x` and `x + w`.
+priv fn say_mid(mut v: ui.View<Msg>, text: str, x: f32, y: f32, w: f32, h: f32, color: ui.Color, font: ui.Font) {
+    let wide = letters(text).to_f32() * font.size_pt * 0.6
+    say(mut v, text, (x + (w - wide) / 2.0).round(), y, wide + 8.0, h, color, font)
+}
+
+priv fn block(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, fill: ui.Color) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill })
+}
+
+/// How wide `text` is. Letters outside Latin may come from another font, so those are measured.
+priv fn width_of(mut v: ui.View<Msg>, text: str, font: ui.Font, advance: f32) -> f32 {
+    let bytes: [u8] = text
+    for i in 0u64..bytes.len { if bytes[i] >= 0xCDu8 { return v.measure_text(text, font) } }
+    letters(text).to_f32() * advance
+}
+
+pub fn draw(a: App, mut v: ui.View<Msg>) {
+    let look = Look {}
+    // Asking for it is what makes a new size draw everything again.
+    let _ = v.width()
+    let paper = v.style(ui.Style { bg: .Some(look.paper), clip_children: true })
+    v.stack("root", ui.Box { h: .Fill, style: paper }) { mut v =>
+        v.col("all", ui.Box { h: .Fill }) { mut v =>
+            bar(a, look, mut v)
+            v.row("mid", ui.Box { h: .Fill }) { mut v =>
+                if a.side() > 0.0 { side(a, look, mut v) }
+                v.col("main", ui.Box { h: .Fill }) { mut v =>
+                    heads(a, look, mut v)
+                    v.stack("clip", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v => list(a, look, mut v) }
+                }
+            }
+            foot(a, look, mut v)
+        }
+        match a.mode {
+            .Menu { x, y, items, at } => menu(look, x, y, items, at, mut v)
+            .Confirm { paths, yes } => confirm(a, look, paths, yes, mut v)
+            _ => ()
+        }
+    }
+    v.key(.Hotkey { id: START }, ui.Mods {}, .Start)
+    // The side buttons of the mouse.
+    v.key(.Hotkey { id: 0x113u32 }, ui.Mods {}, .Back)
+    v.key(.Hotkey { id: 0x114u32 }, ui.Mods {}, .Ahead)
+    v.key(.Escape, ui.Mods {}, .Cancel)
+    v.key(.Char { ch: 108u32 }, ui.Mods { cmd: true }, .WritePath)
+    v.key(.Char { ch: 102u32 }, ui.Mods { cmd: true }, .Key { key: .Char { ch: 102u32 }, mods: ui.Mods { cmd: true } })
+    v.key(.Left, ui.Mods { opt: true }, .Back)
+    v.key(.Right, ui.Mods { opt: true }, .Ahead)
+    v.key(.Up, ui.Mods { opt: true }, .Up)
+}
+
+// The bar at the top
+
+priv fn bar(a: App, look: Look, mut v: ui.View<Msg>) {
+    let ground = v.style(ui.Style { bg: .Some(look.panel) })
+    v.row("bar", ui.Box { h: .Fixed { pt: BAR }, align: .Center, gap: 4.0, pad: ui.Insets.xy(12.0, 0.0), style: ground }) { mut v =>
+        block(mut v, 0.0, BAR - 1.0, a.size.w, 1.0, look.line)
+        arrow(look, "back", "‹", 30.0, a.back.len() > 0u64, .Back, mut v)
+        arrow(look, "ahead", "›", 30.0, a.ahead.len() > 0u64, .Ahead, mut v)
+        arrow(look, "up", "↑", 17.0, a.can_go_up(), .Up, mut v)
+        v.spacer("s1", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
+        if a.mode is .Path {
+            v.text_field("path", "escribe a dónde ir", a.field, field_look(look, .Fill, look.blood, a.field.value.len == 0u64, mut v), { move c => .Written { change: move c } })
+            v.on_key(.Enter, ui.Mods {}, .Accept)
+        } else { crumbs_row(a, look, mut v) }
+        v.spacer("s2", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
+        let wide = if a.size.w < 760.0 { 150.0 } else { 230.0 }
+        let edge = if a.query.value.len > 0u64 || a.hunt.on { look.blood } else { look.line }
+        v.text_field("query", if a.hunt.on { "buscar también dentro" } else { "filtrar" }, a.query, field_look(look, .Fixed { pt: wide }, edge, a.query.value.len == 0u64, mut v), { move c => .Query { change: move c } })
+        v.on_input { move e => match e.kind {
+            .Key { key, .. } => match key { .Enter | .Down | .Up | .Escape | .PageUp | .PageDown => .Send(.Key { key, mods: e.mods }), _ => .Pass }
+            _ => .Pass
+        } }
+    }
+}
+
+/// How a field looks. Empty, what shows is only a hint of what to write.
+priv fn field_look(look: Look, w: ui.Sizing, border: ui.Color, empty: bool, mut v: ui.View<Msg>) -> ui.FieldSpec {
+    let style = v.style(ui.Style {
+        bg: .Some(look.paper), border_w: 1.0, border: .Some(border), hover_border: .Some(border), pressed_border: .Some(look.blood)
+        color: .Some(if empty { look.dim } else { look.text }), caret_ink: .Some(look.bright), radius: 3.0, pad: ui.Insets.xy(10.0, 0.0), font: font(TEXT)
+    })
+    ui.FieldSpec { w, h: .Fixed { pt: 34.0 }, font: .Some(font(TEXT)), style }
+}
+
+priv fn arrow(look: Look, key: str, sign: str, size: f32, on: bool, move msg: Msg, mut v: ui.View<Msg>) {
+    let style = if on { v.style(ui.Style { radius: 3.0, hover_bg: .Some(look.raised), pressed_bg: .Some(look.line) }) } else { ui.StyleId.none() }
+    v.stack(key, fixed(34.0, 34.0, style)) { mut v =>
+        say_mid(mut v, sign, 0.0, if size < 20.0 { 0.0 } else { -1.0 }, 34.0, 34.0, if on { look.text } else { look.edge }, font(size))
+    }
+    if on { v.on_click(move msg) }
+}
+
+/// A step of the path on screen.
+pub struct Crumb { label: str, path: std.path.OsPath }
+
+/// The way to the folder on screen, from the closest place that has a name.
+pub fn App.crumbs(a: App) -> Vec<Crumb> {
+    if a.in_bin() { return [Crumb { label: "papelera", path: std.path.OsPath.new() }] }
+    let path = a.page.path.view_of()
+    let root = Crumb { label: "sistema", path: std.path.OsPath.from_str("/") }
+    for d in a.drives {
+        if d.path.len() > root.path.len() && is_under(path, d.path.view_of()) { root = Crumb { label: d.label.clone(), path: d.path.clone() } }
+    }
+    if a.home.len() > root.path.len() && is_under(path, a.home.view_of()) { root = Crumb { label: "inicio", path: a.home.clone() } }
+    let i = if root.path.len() == 1u64 { 1u64 } else { root.path.len() + 1u64 }
+    let out: Vec<Crumb> = [move root]
+    while i < path.len {
+        let end = std.bytes.find_byte(path, i, path.len, '/')
+        out.push(Crumb { label: line_of(path[i..end]), path: std.path.OsPath.from_bytes(path[0u64..end]) })
+        i = end + 1u64
+    }
+    out
+}
+
+/// Whether `path` is `dir` or something in it.
+pub fn is_under(path: [u8], dir: [u8]) -> bool {
+    std.bytes.starts_with(path, dir) && (path.len == dir.len || dir.len == 1u64 || path[dir.len] == '/')
+}
+
+/// A name on one line: a name may hold a line break, and would then draw over its neighbours.
+pub fn line_of(name: [u8]) -> str {
+    for i in 0u64..name.len {
+        if name[i] < 32u8 || name[i] == 127u8 {
+            let clean = name.to_vec()
+            for k in i..clean.len() { if clean[k] < 32u8 || clean[k] == 127u8 { clean[k] = '?' } }
+            return shown_name(clean[0u64..clean.len()])
+        }
+    }
+    shown_name(name)
+}
+
+/// The most letters of a step that show.
+priv const CRUMB_LETTERS: u64 = 28u64
+
+/// The room a step takes, with the bar after it.
+priv fn crumb_w(c: Crumb) -> f32 { std.num.min(letters(c.label), CRUMB_LETTERS).to_f32() * ADVANCE + 26.0 }
+
+/// Which steps fit in `room`: whether the first does, and from which on all the rest do. The last
+/// one, the folder on screen, always stays.
+pub fn crumbs_that_fit(list: Vec<Crumb>, room: f32) -> (bool, u64) {
+    let from = list.len() - 1u64
+    // Three dots stand for those that are left out.
+    let dots = 4.0 * ADVANCE
+    let used = crumb_w(list[from]) + (if from > 0u64 { crumb_w(list[0u64]) } else { 0.0 })
+    if from == 0u64 || used + (if from > 1u64 { dots } else { 0.0 }) > room { return (false, from) }
+    while from > 1u64 && used + crumb_w(list[from - 1u64]) + (if from > 2u64 { dots } else { 0.0 }) <= room {
+        from -= 1u64
+        used += crumb_w(list[from])
+    }
+    (true, from)
+}
+
+priv fn crumbs_row(a: App, look: Look, mut v: ui.View<Msg>) {
+    let pill = v.style(ui.Style { bg: .Some(look.paper), border_w: 1.0, border: .Some(look.line), hover_border: .Some(look.edge), radius: 3.0, clip_children: true })
+    v.row("crumbs", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, pad: ui.Insets.xy(5.0, 0.0), style: pill }) { mut v =>
+        let list = a.crumbs()
+        let n = list.len()
+        let taken = 12.0 + 3.0 * 38.0 + 8.0 + 8.0 + 12.0 + (if a.size.w < 760.0 { 150.0 } else { 230.0 }) + 12.0
+        let room = a.size.w - taken - 10.0
+        // The last one has no bar after it.
+        let (first, from) = crumbs_that_fit(list, room + ADVANCE + 5.0)
+        let hot = v.style(ui.Style { radius: 2.0, hover_bg: .Some(look.raised), pressed_bg: .Some(look.line) })
+        for i in 0u64..n {
+            if i < from && !(first && i == 0u64) { continue }
+            if i > 0u64 {
+                let gap = if i > from || first && from == 1u64 { "/" } else if first { "/ … /" } else { "… /" }
+                let w = letters(gap).to_f32() * ADVANCE + 5.0
+                v.stack_at("sep", i, fixed(w, 26.0, ui.StyleId.none())) { mut v => say_mid(mut v, gap, 0.0, 0.0, w, 25.0, look.dim, font(TEXT)) }
+            }
+            let last = i + 1u64 == n
+            let most = if last && !first { ((room - 3.0 * ADVANCE - 17.0) / ADVANCE).to_u64() } else { CRUMB_LETTERS }
+            let text = fit(list[i].label, std.num.min(most, CRUMB_LETTERS))
+            let w = width_of(mut v, text, font(TEXT), ADVANCE) + 12.0
+            v.stack_at("crumb", i, fixed(w, 26.0, hot)) { mut v =>
+                say(mut v, text, 6.0, 0.0, w, 25.0, if last { look.text } else { look.soft }, font(TEXT))
+            }
+            v.on_click(.Crumb { ix: i })
+        }
+    }
+    v.on_click(.WritePath)
+}
+
+// The side: places, and the disks as vials
+
+priv fn side(a: App, look: Look, mut v: ui.View<Msg>) {
+    v.col("side", ui.Box { w: .Fixed { pt: SIDE }, h: .Fill, pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        block(mut v, SIDE - 1.0, 0.0, 1.0, a.size.h, look.line)
+        let hot = v.style(ui.Style { hover_bg: .Some(look.hover) })
+        let here = a.page.path.view_of()
+        // The deepest place this folder is in.
+        let inside = NONE
+        for i in 0u64..a.places.len() {
+            let p = a.places[i].path.view_of()
+            if !a.in_bin() && is_under(here, p) && (inside == NONE || p.len > a.places[inside].path.len()) { inside = i }
+        }
+        for i in 0u64..=a.places.len() {
+            let trash = i == a.places.len()
+            if trash { v.spacer("s", .Fill, .Fixed { pt: 8.0 }) }
+            let label = if trash { "papelera" } else { a.places[i].label.clone() }
+            let on = if trash { a.in_bin() } else { i == inside && std.bytes.eq(here, a.places[i].path.view_of()) }
+            v.stack_at("place", i, fixed(SIDE - 1.0, 32.0, hot)) { mut v =>
+                let w = letters(label).to_f32() * ADVANCE
+                if on { paint_stamp(mut v, ui.Rect.new(14.0, 4.0, w + 18.0, 24.0), look.blood, seed_of(label)) }
+                say(mut v, label, 23.0, 0.0, w + 8.0, 31.0, if on { INK } else if i == inside { look.bright } else { look.soft }, if on { font_bold(TEXT) } else { font(TEXT) })
+            }
+            v.on_click(.Place { ix: i })
+        }
+        v.spacer("s3", .Fill, .Fixed { pt: 14.0 })
+        for i in 0u64..a.drives.len() {
+            let d = a.drives[i]
+            let on = !a.in_bin() && std.bytes.eq(here, d.path.view_of())
+            v.stack_at("drive", i, fixed(SIDE - 1.0, 60.0, hot)) { mut v =>
+                let text = fit(d.label, 18u64)
+                let w = letters(text).to_f32() * ADVANCE
+                if on { paint_stamp(mut v, ui.Rect.new(14.0, 3.0, w + 18.0, 24.0), look.blood, seed_of(text)) }
+                say(mut v, text, 23.0, 0.0, w + 8.0, 29.0, if on { INK } else { look.soft }, if on { font_bold(TEXT) } else { font(TEXT) })
+                vial(look, 23.0, 29.0, SIDE - 47.0, d.fill(), mut v)
+                say(mut v, d.state_text(a.now), 23.0, 39.0, SIDE - 47.0, 18.0, look.dim, font(SMALL - 1.0))
+            }
+            v.on_click(.Drive { ix: i })
+        }
+    }
+}
+
+/// What the side bar says under a disk.
+pub fn Drive.state_text(d: Drive, now: u64) -> str {
+    if d.silent(now) { "no contesta" } else if d.used + d.free > 0u64 { "${size_text(d.free)} libres" } else { "" }
+}
+
+/// A glass tube as full as the disk. An empty one says nothing is known.
+priv fn vial(look: Look, x: f32, y: f32, w: f32, fill: f32, mut v: ui.View<Msg>) {
+    let h = 9.0
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: look.wash, radius: h / 2.0 })
+    if fill == 0.0 { return }
+    let full = std.num.max(w * fill, h)
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, full, h), fill: look.blood, radius: h / 2.0 })
+    // Light along the top of the glass.
+    if full > 14.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + 5.0, y + 2.0, full - 10.0, 1.0), fill: look.bright, radius: 0.5 }) }
+}
+
+// The column names
+
+priv struct Columns { name: f32, name_w: f32, size: f32, size_w: f32, time: f32, time_w: f32 }
+
+/// Where each column goes in a list `w` wide. A narrow one leaves out the date, then the size.
+priv fn columns(w: f32) -> Columns {
+    let time_w = if w >= 560.0 { 112.0 } else { 0.0 }
+    let size_w = if w >= 400.0 { 78.0 } else { 0.0 }
+    let right = w - 20.0
+    let time = right - time_w
+    let size = time - (if time_w > 0.0 { 22.0 } else { 0.0 }) - size_w
+    let end = size - (if size_w > 0.0 { 20.0 } else { 0.0 })
+    Columns { name: 48.0, name_w: std.num.max(end - 48.0, 40.0), size, size_w, time, time_w }
+}
+
+priv fn heads(a: App, look: Look, mut v: ui.View<Msg>) {
+    let c = columns(a.size.w - a.side())
+    let hot = v.style(ui.Style { hover_color: .Some(look.text) })
+    v.row("heads", ui.Box { h: .Fixed { pt: HEAD } }) { mut v =>
+        block(mut v, 0.0, HEAD - 1.0, a.size.w, 1.0, look.line)
+        head(a, look, "name", "nombre", .Name, c.name, c.name_w + 10.0, false, hot, mut v)
+        if c.size_w > 0.0 { head(a, look, "size", "tamaño", .Size, 0.0, c.size_w + 10.0, true, hot, mut v) }
+        if c.time_w > 0.0 { head(a, look, "time", if a.in_bin() { "tirado" } else { "modificado" }, .Time, 0.0, c.time_w + 22.0, true, hot, mut v) }
+    }
+}
+
+/// A column's name. The one that orders the list is red and says which way.
+priv fn head(a: App, look: Look, key: str, label: str, by: Column, lead: f32, w: f32, right: bool, style: ui.StyleId, mut v: ui.View<Msg>) {
+    let on = a.sort.by == by
+    let text = if !on { label.clone() } else if a.sort.down { "$label ▾" } else { "$label ▴" }
+    v.stack(key, fixed(lead + w, HEAD, style)) { mut v =>
+        if right { say_right(mut v, text, lead + w, 0.0, HEAD - 1.0, if on { look.bright } else { look.dim }) }
+        else { say(mut v, text, lead, 0.0, w, HEAD - 1.0, if on { look.bright } else { look.dim }, font(SMALL)) }
+    }
+    v.on_click(.SortBy { by })
+}
+
+// The list
+
+priv fn list(a: App, look: Look, mut v: ui.View<Msg>) {
+    let w = a.size.w - a.side()
+    let h = a.list_h()
+    v.stack("list", ui.Box { h: .Fill }) { mut v =>
+        if a.rows.len() == 0u64 { nothing(a, look, w, h, mut v) } else { rows(a, look, w, h, mut v) }
+        if a.mode is .Rename { entry } {
+            let c = columns(w)
+            let y = (a.row_of(entry).to_f64() * ROW.to_f64() - a.scroll).round().to_f32()
+            v.col("name", ui.Box { pad: ui.Insets { left: c.name - 11.0, top: y + 1.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                let spec = field_look(look, .Fixed { pt: std.num.min(std.num.max(letters(a.field.value).to_f32() * ADVANCE + 60.0, 260.0), c.name_w) }, look.blood, a.field.value.len == 0u64, mut v)
+                v.text_field("field", "nombre", a.field, ui.FieldSpec { h: .Fixed { pt: 28.0 }, ..spec }, { move ch => .Written { change: move ch } })
+                v.on_key(.Enter, ui.Mods {}, .Accept)
+            }
+        }
+    }
+    v.on_input { move e => match e.kind {
+        .Down { button, clicks } => .Send(.Press { x: e.x, y: e.y, button, clicks, mods: e.mods })
+        .Up { .. } | .Cancel => .Send(.Release)
+        .Move => if !(a.drag is .None) { .Send(.DragTo { y: e.y }) } else {
+            let row = if a.trip is .None { a.row_at(e.y) } else { NONE }
+            if row == a.over { .Take } else { .Send(.Hover { row }) }
+        }
+        .Leave => if a.over == NONE { .Take } else { .Send(.Hover { row: NONE }) }
+        .Wheel { dy, precise, .. } => .Send(.Wheel { dy, precise })
+        .Key { key, .. } => if uses_key(key, e.mods) { .Send(.Key { key, mods: e.mods }) } else { .Pass }
+        .Text { text } => .Send(.Type { text })
+        _ => .Pass
+    } }
+}
+
+priv fn rows(a: App, look: Look, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let c = columns(w)
+    let step = ROW.to_f64()
+    let first = (a.scroll / step).to_u64()
+    let last = std.num.min(first + (h / ROW).to_u64() + 2u64, a.rows.len())
+    let room = (c.name_w / ADVANCE).to_u64()
+    let words = Words.of(a.query.value)
+    let writing = if a.mode is .Rename { entry } { entry } else { NONE }
+    let found = a.finds()
+    for r in first..last {
+        let e = a.rows[r].to_u64()
+        let m = a.page.list.meta[e]
+        let whole = a.page.list.name(e)
+        let raw = if found { last_part(whole) } else { whole }
+        let y = (r.to_f64() * step - a.scroll).round().to_f32()
+        let on = a.picked[e]
+        let faint = a.faded[e] || (m.flags & IS_HIDDEN) != 0u8
+        if on { block(mut v, 0.0, y, w, ROW, look.wash) } else if r == a.over { block(mut v, 0.0, y, w, ROW, look.hover) }
+
+        // Folders are drops with light in them. A file's shape is not lit until it is chosen.
+        if (m.flags & IS_DIR) != 0u8 {
+            say(mut v, ICON_DROP, 14.0, y + 4.0, 22.0, 22.0, look.blood, font_icon(22.0))
+            say(mut v, ICON_DROP_SHINE, 14.0, y + 4.0, 22.0, 22.0, if faint && !on { look.soft } else { look.shine }, font_icon(22.0))
+        } else {
+            say(mut v, file_icon(raw, m.flags), 14.0, y + 4.0, 22.0, 22.0, if on { look.bright } else { look.unlit }, font_icon(22.0))
+        }
+
+        if e != writing {
+            // The folder of a result goes after its name, in the room the name leaves.
+            let way = if raw.len < whole.len { line_of(whole[0u64..whole.len - raw.len - 1u64]) } else { "" }
+            let text = fit(line_of(raw), room - std.num.min(if way.len > 0u64 { letters(way) + 3u64 } else { 0u64 }, room / 3u64))
+            if way.len > 0u64 {
+                let from = letters(text) + 3u64
+                if from + 4u64 < room { say(mut v, fit(way, room - from), c.name + from.to_f32() * ADVANCE, y, c.name_w, ROW - 1.0, if on { look.soft } else { look.dim }, font(TEXT)) }
+            }
+            if on {
+                let wide = width_of(mut v, text, font_bold(TEXT), ADVANCE)
+                paint_stamp(mut v, ui.Rect.new(c.name - 9.0, y + 3.0, wide + 18.0, ROW - 6.0), look.blood, seed_of(raw))
+                say(mut v, text, c.name, y, wide + 8.0, ROW - 1.0, INK, font_bold(TEXT))
+            } else {
+                if r == a.cursor {
+                    let wide = width_of(mut v, text, font(TEXT), ADVANCE)
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(c.name - 8.0, y + 4.0, wide + 16.0, ROW - 8.0), fill: ui.Color.clear(), border_w: 1.0, border_color: look.edge, radius: 2.0 })
+                }
+                say(mut v, text, c.name, y, c.name_w + 8.0, ROW - 1.0, if faint { look.dim } else { look.text }, font(TEXT))
+            }
+            // What the filter found.
+            for k in 0u64..words.ends.len() {
+                if match_in(text, words, k) is .Some(hit) {
+                    block(mut v, c.name + hit.from.to_f32() * ADVANCE, y + ROW - 7.0, hit.len.to_f32() * ADVANCE, 2.0, if on { INK } else { look.bright })
+                }
+            }
+        }
+        if !m.known { continue }
+        let tone = if on { look.soft } else { look.dim }
+        if c.size_w > 0.0 && (m.flags & (IS_DIR | IS_BROKEN | IS_FAR)) == 0u8 { say_right(mut v, size_text(m.size), c.size + c.size_w, y, ROW - 1.0, tone) }
+        // A server that does not answer has no date.
+        if c.time_w > 0.0 && m.mtime != 0 { say_right(mut v, date_text(m.mtime, a.wall, a.zone), c.time + c.time_w, y, ROW - 1.0, tone) }
+    }
+    if a.thumb() is .Some(t) {
+        let held = a.drag is .Thumb { .. }
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(w - 9.0, t.y + 2.0, 5.0, t.h - 4.0), fill: if held { look.blood } else { look.edge }, radius: 2.5 })
+    }
+}
+
+@derive(Copy)
+pub struct Hit { from: u64, len: u64 }
+
+/// Which letters of `text` match word number `k` of the filter.
+pub fn match_in(text: str, words: Words, k: u64) -> Option<Hit> {
+    let want = words.text.view_range(if k == 0u64 { 0u64 } else { words.ends[k - 1u64].to_u64() }, words.ends[k].to_u64())
+    let raw: [u8] = text
+    let folded = std.bytes.Bytes.new()
+    let n: u64 = 0u64
+    let i: u64 = 0u64
+    while i < raw.len {
+        let c = letter_at(text, i)
+        folded.clear()
+        push_fold(mut folded, raw[i..raw.len])
+        if std.bytes.starts_with(folded.view_of(), want) {
+            let len = c.width
+            let end = c.end
+            while end < raw.len {
+                folded.clear()
+                push_fold(mut folded, raw[i..end])
+                if folded.len() >= want.len { break }
+                let more = letter_at(text, end)
+                len += more.width
+                end = more.end
+            }
+            return .Some(Hit { from: n, len })
+        }
+        n += c.width
+        i = c.end
+    }
+    .None
+}
+
+/// An empty list says why, and what to do about it.
+priv fn nothing(a: App, look: Look, w: f32, h: f32, mut v: ui.View<Msg>) {
+    if !a.opened || (a.waiting && a.page.list.len() == 0u64 && !a.in_bin()) { return }
+    let hidden = a.page.list.len()
+    let query = a.query.value
+    if a.hunt.on {
+        let what = if a.hunt.done { "nada se llama así" } else { "buscando…" }
+        let how = if a.hunt.done { "ni aquí ni en las subcarpetas, esc vuelve a la carpeta" } else { "${count_of(a.hunt.seen, "nombre mirado", "nombres mirados")} en las subcarpetas" }
+        void(look, what, how, w, h, mut v)
+        return
+    }
+    let what = if query.len > 0u64 { "aquí nada se llama así" } else if a.in_bin() { "la papelera está vacía" } else if hidden > 0u64 { "aquí todo está oculto" } else { "carpeta vacía" }
+    let how = if query.len > 0u64 && a.in_bin() { "esc quita el filtro" } else if query.len > 0u64 { "intro lo busca en las subcarpetas, esc quita el filtro" } else if a.in_bin() { "lo que tires vendrá aquí y podrás recuperarlo" } else if hidden > 0u64 { "ctrl h enseña ${count_of(hidden, "archivo oculto", "archivos ocultos")}" } else { "ctrl mayús n crea una carpeta" }
+    void(look, what, how, w, h, mut v)
+}
+
+/// A drop without light over two lines of text.
+priv fn void(look: Look, what: str, how: str, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let size = std.num.min(h * 0.42, 190.0)
+    let top = (h - size - 74.0) / 2.0
+    if size > 60.0 { say(mut v, ICON_HERO_UNLIT, (w - size) / 2.0, top, size, size, look.edge, font_icon(size)) }
+    say_mid(mut v, what, 0.0, top + size + 18.0, w, 28.0, look.text, font_bold(20.0))
+    say_mid(mut v, how, 0.0, top + size + 48.0, w, 22.0, look.dim, font(TEXT))
+}
+
+// The foot
+
+priv fn foot(a: App, look: Look, mut v: ui.View<Msg>) {
+    let ground = v.style(ui.Style { bg: .Some(look.panel), clip_children: true })
+    v.row("foot", ui.Box { h: .Fixed { pt: FOOT }, align: .Center, gap: 8.0, pad: ui.Insets.xy(16.0, 0.0), style: ground }) { mut v =>
+        let job = a.busy()
+        // A long copy fills the foot from the left.
+        if job is .Some(e) && e.total > 0u64 {
+            let part = std.num.min((e.done.to_f64() / e.total.to_f64()).to_f32(), 1.0)
+            block(mut v, 0.0, 0.0, a.size.w * part, FOOT, look.wash)
+            block(mut v, 0.0, 0.0, a.size.w * part, 2.0, look.blood)
+        } else { block(mut v, 0.0, 0.0, a.size.w, 1.0, look.line) }
+
+        let undo = false
+        let color = look.soft
+        // What just happened is told first, also while something else goes on.
+        let text = if a.trip is .Some(t) && a.now >= a.asked_at + SLOW_AFTER {
+                let what = if t.path.is_empty() { "la papelera" } else { line_of(leaf(t.path)) }
+                if a.now < a.asked_at + LATE_AFTER { "leyendo $what…" } else { "$what tarda en contestar, esc para dejarlo" }
+            }
+            else if a.note is .Some(n) {
+                undo = n.undo
+                color = if n.bad { look.bright } else { look.text }
+                n.text.clone()
+            } else if job is .Some(e) { a.progress_text(e) } else { a.summary() }
+        v.stack("say", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v => say(mut v, text, 0.0, 0.0, 4_000.0, FOOT - 1.0, color, font(SMALL)) }
+        if undo { small_button(look, "undo", "deshacer", .Undo, mut v) }
+        if job is .Some(e) { small_button(look, "stop", "parar", .StopJob { id: e.id }, mut v) }
+        if undo || job is .Some(_) { () } else if a.hunt.on { small_button(look, "dig", "solo esta carpeta", .Dig { on: false }, mut v) }
+        else if a.query.value.len > 0u64 && !a.in_bin() { small_button(look, "dig", "buscar en subcarpetas", .Dig { on: true }, mut v) }
+        if a.page.shown > 0u64 {
+            let took = took_text(a.page.shown)
+            let w = letters(took).to_f32() * ADVANCE_SMALL + 14.0
+            v.stack("took", fixed(w, 20.0, ui.StyleId.none())) { mut v =>
+                paint_stamp(mut v, ui.Rect.new(0.0, 0.0, w, 20.0), look.blood, 7u64)
+                say_mid(mut v, took, 0.0, 0.0, w, 19.0, INK, font_bold(SMALL))
+            }
+        }
+    }
+}
+
+priv fn small_button(look: Look, key: str, label: str, move msg: Msg, mut v: ui.View<Msg>) {
+    let w = letters(label).to_f32() * ADVANCE_SMALL + 18.0
+    let style = v.style(ui.Style { bg: .Some(look.raised), hover_bg: .Some(look.line), border_w: 1.0, border: .Some(look.edge), radius: 2.0 })
+    v.stack(key, fixed(w, 21.0, style)) { mut v => say_mid(mut v, label, 0.0, 0.0, w, 20.0, look.text, font(SMALL)) }
+    v.on_click(move msg)
+}
+
+/// How far a job has got, and how many wait behind it.
+pub fn App.progress_text(a: App, e: Errand) -> str {
+    let text = if e.step == SEALING { "todo copiado, el disco está terminando de escribirlo" }
+        else if e.step == ERASED && e.done > 0u64 { "borrando, van ${count_text(e.done)}" }
+        else if e.total == 0u64 { "trabajando" }
+        else { "${size_text(e.done)} de ${size_text(e.total)}" }
+    if a.errands.len() > 1u64 { "$text, y ${count_of(a.errands.len() - 1u64, "tarea", "tareas")} más" } else if e.total > 0u64 && e.step == BYTES { text } else { "$text…" }
+}
+
+/// What is here and what is selected.
+pub fn App.summary(a: App) -> str {
+    let shown = a.rows.len()
+    let here = if a.hunt.on { a.hunt_text() } else if a.query.value.len > 0u64 { "${count_text(shown)} de ${count_of(a.whole, "elemento", "elementos")}" } else { count_of(shown, "elemento", "elementos") }
+    if a.count == 0u64 { return here }
+    let size = if a.weight > 0u64 { ", ${size_text(a.weight)}" } else { "" }
+    "$here   ${count_text(a.count)} ${if a.count == 1u64 { "elegido" } else { "elegidos" }}$size"
+}
+
+// Over everything
+
+priv fn menu(look: Look, x: f32, y: f32, items: Vec<Item>, at: u64, mut v: ui.View<Msg>) {
+    let h = menu_h(items)
+    let top = v.style(ui.Style { overlay: true })
+    v.stack("menu", ui.Box { h: .Fill, style: top }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, MENU_W, h), fill: look.panel, radius: 3.0, border_w: 1.0, border_color: look.edge })
+        let row = y + MENU_PAD
+        for i in 0u64..items.len() {
+            let it = items[i]
+            if it.gap {
+                block(mut v, x + 14.0, row + MENU_GAP / 2.0, MENU_W - 28.0, 1.0, look.line)
+                row += MENU_GAP
+            }
+            let on = i == at && it.on
+            let w = letters(it.label).to_f32() * ADVANCE
+            if on { paint_stamp(mut v, ui.Rect.new(x + 9.0, row + 3.0, w + 18.0, ITEM - 6.0), look.blood, seed_of(it.label)) }
+            say(mut v, it.label, x + 18.0, row, w + 8.0, ITEM - 1.0, if on { INK } else if it.on { look.text } else { look.edge }, if on { font_bold(TEXT) } else { font(TEXT) })
+            say_right(mut v, it.keys, x + MENU_W - 16.0, row, ITEM - 1.0, if it.on { look.dim } else { look.edge })
+            row += ITEM
+        }
+    }
+    v.on_input { move e => match e.kind {
+        .Move => {
+            let ix = item_at(items, e.x - x, e.y - y)
+            if ix == at { .Take } else { .Send(.MenuAt { ix }) }
+        }
+        .Down { button, .. } => {
+            let ix = item_at(items, e.x - x, e.y - y)
+            if ix != NONE { .Send(.Choose { ix }) }
+            else if e.x >= x && e.x < x + MENU_W && e.y >= y && e.y < y + h { .Take }
+            else { .Send(.CloseMenu) }
+        }
+        .Wheel { .. } => .Take
+        .Key { key, .. } => .Send(.Key { key, mods: e.mods })
+        _ => .Pass
+    } }
+}
+
+/// The entry of the menu under a point, if it can be used.
+pub fn item_at(items: Vec<Item>, x: f32, y: f32) -> u64 {
+    if x < 0.0 || x >= MENU_W { return NONE }
+    let top = MENU_PAD
+    for i in 0u64..items.len() {
+        if items[i].gap { top += MENU_GAP }
+        if y >= top && y < top + ITEM { return if items[i].on { i } else { NONE } }
+        top += ITEM
+    }
+    NONE
+}
+
+priv const CARD_W: f32 = 460.0
+priv const CARD_H: f32 = 168.0
+
+priv fn confirm(a: App, look: Look, paths: Vec<std.path.OsPath>, yes: bool, mut v: ui.View<Msg>) {
+    let x = ((a.size.w - CARD_W) / 2.0).round()
+    let y = ((a.size.h - CARD_H) / 2.0).round()
+    let top = v.style(ui.Style { overlay: true })
+    v.stack("confirm", ui.Box { h: .Fill, style: top }) { mut v =>
+        block(mut v, 0.0, 0.0, a.size.w, a.size.h, ui.Color.from_rgb(0x000000u32, 0.66))
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, CARD_W, CARD_H), fill: look.panel, radius: 3.0, border_w: 1.0, border_color: look.edge })
+        let what = if paths.len() == 1u64 { "¿borrar ${fit(line_of(leaf(paths[0u64])), 28u64)}?" } else { "¿borrar ${count_text(paths.len())} elementos?" }
+        say(mut v, what, x + 24.0, y + 20.0, CARD_W - 48.0, 28.0, look.text, font_bold(18.0))
+        say(mut v, "se borra para siempre, no podrás recuperarlo", x + 24.0, y + 52.0, CARD_W - 48.0, 22.0, look.soft, font(SMALL))
+        choice(look, "cancelar", x + CARD_W - 24.0 - 232.0, y + CARD_H - 52.0, 104.0, !yes, mut v)
+        choice(look, "borrar", x + CARD_W - 24.0 - 112.0, y + CARD_H - 52.0, 104.0, yes, mut v)
+    }
+    v.on_input { move e => match e.kind {
+        .Down { .. } => {
+            let row = e.y >= y + CARD_H - 52.0 && e.y < y + CARD_H - 20.0
+            if row && e.x >= x + CARD_W - 136.0 && e.x < x + CARD_W - 32.0 { .Send(.Answer { yes: true }) }
+            else if row && e.x >= x + CARD_W - 256.0 && e.x < x + CARD_W - 152.0 { .Send(.Answer { yes: false }) }
+            else if e.x < x || e.x > x + CARD_W || e.y < y || e.y > y + CARD_H { .Send(.Answer { yes: false }) }
+            else { .Take }
+        }
+        .Move | .Wheel { .. } => .Take
+        .Key { key, .. } => .Send(.Key { key, mods: e.mods })
+        _ => .Pass
+    } }
+}
+
+/// A choice of the card. The one Enter takes is stamped.
+priv fn choice(look: Look, label: str, x: f32, y: f32, w: f32, on: bool, mut v: ui.View<Msg>) {
+    if on { paint_stamp(mut v, ui.Rect.new(x, y, w, 32.0), look.blood, seed_of(label)) }
+    else { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, 32.0), fill: look.raised, border_w: 1.0, border_color: look.edge, radius: 2.0 }) }
+    say_mid(mut v, label, x, y, w, 31.0, if on { INK } else { look.text }, if on { font_bold(TEXT) } else { font(TEXT) })
+}
+
+// What each message does
+
+pub fn App.take(mut a: App, move msg: Msg) {
+    match move msg {
+        // It also stands for a change of focus the loop could not make on its own.
+        .Start => { if a.focus is .Keep { a.focus = .List } }
+        .Key { key, mods } => a.key(key, mods)
+        .Type { text } => a.type_in(text)
+        .Press { x, y, button, clicks, mods } => a.press(x, y, button, clicks, mods)
+        .DragTo { y } => a.drag_to(y)
+        .Release => { a.drag = .None }
+        .Hover { row } => a.hover(row)
+        .Wheel { dy, precise } => a.wheel(dy, precise)
+        .Back => a.go_back()
+        .Ahead => a.go_ahead()
+        .Up => a.go_up()
+        .Place { ix } => a.go(if ix < a.places.len() { a.places[ix].path.clone() } else { std.path.OsPath.new() })
+        .Drive { ix } => { if ix < a.drives.len() { a.go(a.drives[ix].path.clone()) } }
+        .Crumb { ix } => {
+            let list = a.crumbs()
+            if ix + 1u64 == list.len() { a.start_path() } else if ix < list.len() { a.go_to_crumb(list, ix) }
+        }
+        .WritePath => a.start_path()
+        .Written { change } => { let _ = a.field.apply_change(change) }
+        .Query { change } => {
+            let before = a.query.value.clone()
+            let _ = a.query.apply_change(change)
+            if a.query.value != before {
+                a.mode = .Browse
+                a.refilter()
+            }
+        }
+        .Accept => a.accept()
+        .Cancel => a.cancel()
+        .SortBy { by } => {
+            // Sizes and dates start with the largest and the latest, which is what people look for.
+            a.sort = if a.sort.by == by { Sort { by, down: !a.sort.down } } else { Sort { by, down: !(by is .Name) } }
+            a.lay_out()
+            a.scroll = 0.0
+            a.goal = 0.0
+            if a.count > 0u64 { a.reveal(a.cursor) }
+            a.focus = .List
+        }
+        .MenuAt { ix } => a.menu_at(ix)
+        .Choose { ix } => {
+            let what: Option<Act> = if a.mode is .Menu { items, .. } && ix < items.len() { .Some(items[ix].act) } else { .None }
+            if what is .Some(act) { a.act(act) }
+        }
+        .CloseMenu => {
+            a.mode = .Browse
+            a.focus = .List
+        }
+        .Answer { yes } => a.answer(yes)
+        .Undo => {
+            a.focus = .List
+            a.undo()
+        }
+        .StopJob { id } => {
+            a.focus = .List
+            a.wants.push(.Stop { id })
+        }
+        .Dig { on } => {
+            if on { a.dig() } else { a.stop_hunt(true) }
+            a.focus = .Query
+        }
+    }
+}
+
+/// Goes up to a step of the path, with the way back selected.
+priv fn App.go_to_crumb(mut a: App, list: Vec<Crumb>, ix: u64) {
+    a.travel(Trip { path: list[ix].path.clone(), name: bytes_of(leaf(list[ix + 1u64].path)) })
+}

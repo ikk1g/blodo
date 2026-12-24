@@ -1,0 +1,352 @@
+namespace explorer
+
+/// A block with one folder for each text, written "folder: name name". A name that ends with a
+/// slash stands for a folder.
+priv fn block_of(shelves: Vec<str>) -> Block {
+    let b = Block {}
+    for text in shelves {
+        let raw: [u8] = text
+        let colon = std.bytes.find_byte(raw, 0u64, raw.len, ':')
+        b.shelve(raw[0u64..colon])
+        let from = colon + 1u64
+        while from < raw.len {
+            let end = std.bytes.find_byte(raw, from, raw.len, ' ')
+            let name = raw[from..end]
+            from = end + 1u64
+            if name.len == 0u64 { continue }
+            if name[name.len - 1u64] == '/' { b.push(name[0u64..name.len - 1u64], 4u8, 9u64) } else { b.push(name, 8u8, 9u64) }
+        }
+    }
+    b
+}
+
+priv fn index_of(shelves: Vec<str>) -> Index {
+    let ix = Index { whole: true }
+    ix.add(block_of(shelves))
+    ix
+}
+
+/// The results, best first.
+priv fn hunted(ix: Index, query: str) -> str needs { std.tasks.Tasks } {
+    let hits: Vec<Hits> = []
+    in_order(gather(ix, Words.of(query), mut hits))
+}
+
+priv fn in_order(l: Listing) -> str { shown(l, view_order(l, Sort {}, true, "")) }
+
+test "the best results go first, and among those the nearest" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let ix = index_of([":la.vista revista vista.txt vistas", "src:vista.blood", "src/a:VISTA/ previstas mi-vista"])
+        assert hunted(ix, "vista") == "vista.txt src/vista.blood src/a/VISTA vistas la.vista src/a/mi-vista revista src/a/previstas"
+        assert hunted(ix, "nada") == ""
+        assert hunted(ix, "") == ""
+    }
+}
+
+test "a search ignores case and accents and sorts numbers by value" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let ix = index_of([":Canción10.mp3 cancion2.mp3 CANCIÓN1.mp3 can.mp3", "ñu:ñandú"])
+        assert hunted(ix, "cancion") == "CANCIÓN1.mp3 cancion2.mp3 Canción10.mp3"
+        assert hunted(ix, "CIÓN1") == "CANCIÓN1.mp3 Canción10.mp3"
+        assert hunted(ix, "ñandu") == "ñu/ñandú"
+        assert hunted(ix, "nandu") == ""
+    }
+}
+
+test "words may be in the folder, but one has to be in the name" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let ix = index_of([":ui-linux.txt", "pkg/ui:linux/ field.blood", "pkg/ui/linux:shell.c ui.h", "otra:linux"])
+        assert hunted(ix, "ui linux") == "ui-linux.txt pkg/ui/linux pkg/ui/linux/ui.h"
+        assert hunted(ix, "linux/shell") == "pkg/ui/linux/shell.c"
+        assert hunted(ix, "pkg ui") == "pkg/ui/linux/ui.h"
+    }
+}
+
+test "names that are the same go by their folder" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let ix = index_of(["b:index.js", "a10:index.js", "a9:index.js", "b/c:index.js"])
+        assert hunted(ix, "index") == "a9/index.js a10/index.js b/index.js b/c/index.js"
+    }
+}
+
+/// Made-up names from few letters, so that a search finds many of them.
+priv fn some_name(seed: u64) -> str {
+    let letters = ["a", "b", "ab", "B", "á", "-", ".", "1", "12", "ñ"]
+    let x = seed_of("nombre $seed")
+    let out = ""
+    for k in 0u64..(3u64 + x % 9u64) { out.push(letters[(x >> (k * 5u64)) % 10u64]) }
+    out
+}
+
+test "looking through all the names at once finds the same as going one by one" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let ix = Index { whole: true }
+        for k in 0u64..5u64 {
+            let b = Block {}
+            for s in 0u64..7u64 {
+                b.shelve(if s == 0u64 { "" } else { "d$k/s$s" })
+                for i in 0u64..(s * 13u64) { b.push(some_name(k * 10_000u64 + s * 1_000u64 + i), 8u8, i) }
+            }
+            ix.add(move b)
+        }
+        for q in ["a", "ab", "b1", "aba", "-", ".", "ñ", "12", "bb1", "zz"] {
+            let words = Words.of(q)
+            let total: u64 = 0u64
+            for b in ix.blocks {
+                let expect: Vec<u32> = []
+                for i in 0u64..b.len() {
+                    let name = std.bytes.Bytes.new()
+                    push_fold(mut name, b.name(i))
+                    if words.rank(name.view_of(), 0u32) < 8u32 { expect.push(i.to_u32()) }
+                }
+                let got = b.search(0u64, words)
+                assert got.len() == expect.len()
+                for k in 0u64..got.len() { assert got[k].entry == expect[k] }
+                total += got.len()
+            }
+            let hits: Vec<Hits> = []
+            assert gather(ix, words, mut hits).len() == total
+        }
+    }
+}
+
+test "eight letters at a time read like one by one" {
+    // Every plain letter, in every place of a word.
+    for shift in 0u64..9u64 {
+        let text = std.bytes.Bytes.new()
+        for _k in 0u64..shift { text.push_byte('x') }
+        for b in 1u64..128u64 { if b != '/' { text.push_byte(b.to_u8()) } }
+        let whole = std.bytes.Bytes.new()
+        push_fold(mut whole, text.view_of())
+        let parts = std.bytes.Bytes.new()
+        for i in 0u64..text.len() { push_fold(mut parts, text.view_range(i, i + 1u64)) }
+        assert std.bytes.eq(whole.view_of(), parts.view_of())
+    }
+    let key = std.bytes.Bytes.new()
+    push_key(mut key, "CARPETA GRANDE numero 12 Y MAS LETRAS")
+    assert std.bytes.eq(key.view_of(), b"carpeta grande numero 212 y mas letras\x00")
+}
+
+test "of too many results the best stay" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let ix = Index { whole: true }
+        for k in 0u64..4u64 {
+            let b = Block {}
+            b.shelve("lejos/muy")
+            for i in 0u64..4_000u64 { b.push("copia de nota ${k * 4_000u64 + i}", 8u8, i) }
+            ix.add(move b)
+        }
+        ix.add(block_of(["cerca:nota.txt"]))
+        let hits: Vec<Hits> = []
+        let l = gather(ix, Words.of("nota"), mut hits)
+        let total: u64 = 0u64
+        for h in hits { total += h.at.len() }
+        assert total == 16_001u64
+        assert l.len() == MOST
+        assert shown_name(l.name(l.by_name[0u64].to_u64())) == "cerca/nota.txt"
+        assert shown_name(l.name(l.by_name[1u64].to_u64())) == "lejos/muy/copia de nota 0"
+        assert shown_name(l.name(l.by_name[2u64].to_u64())) == "lejos/muy/copia de nota 1"
+    }
+}
+
+test "results that start the same are told apart at the cut" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        // The same names in many folders, in an order that says nothing.
+        let ix = Index { whole: true }
+        for k in 0u64..6u64 {
+            let b = Block {}
+            for s in 0u64..3u64 {
+                b.shelve("fotos del viaje/dia ${(k * 7u64 + s * 5u64) % 18u64}")
+                for i in 0u64..700u64 { b.push("IMG_2019 vacaciones ${i * 311u64 % 700u64}.jpg", 8u8, i) }
+            }
+            ix.add(move b)
+        }
+        let hits: Vec<Hits> = []
+        look_through(ix, Words.of("img"), mut hits)
+        let all = list_of(ix, best_of(ix, hits, 100_000u64))
+        assert all.len() == 12_600u64
+        for most in [1u64, 17u64, 18u64, 19u64, 5_000u64, 12_599u64, 12_600u64] {
+            let some = list_of(ix, best_of(ix, hits, most))
+            assert some.len() == most
+            for i in 0u64..most { assert std.bytes.eq(some.name(some.by_name[i].to_u64()), all.name(all.by_name[i].to_u64())) }
+        }
+    }
+}
+
+priv const MOUNTS: str = "42 1 259:5 / / rw shared:1 - ext4 /dev/nvme0n1p5 rw
+51 42 0:26 / /proc rw - proc proc rw
+61 42 0:54 / /tmp rw - tmpfs tmpfs rw
+73 42 8:18 / /mnt/ssd rw - ntfs3 /dev/sdb2 rw
+74 73 8:18 /sub /mnt/ssd/otra rw - ntfs3 /dev/sdb2 rw
+80 42 8:33 / /mnt/mi\\040disco rw - exfat /dev/sdc1 rw
+81 42 0:61 / /mnt/nas rw - nfs4 nas:/datos rw
+82 42 0:80 / /casa/.cosas/nube rw - fuse.rclone nube: rw
+83 42 0:40 / /mnt/ssd rw - autofs systemd-1 rw
+"
+
+priv fn edge_text(root: str) -> str {
+    let e = edges(MOUNTS, root)
+    let out = ""
+    for a in e.all { out.push("${shown_name(a.view_of())}${if holds_name(e.disks, a.view_of()) { "+" } else { "" }} ") }
+    out
+}
+
+test "a search goes on in other disks, but not in the network nor in what is not files" {
+    assert edge_text("/") == "proc mnt/ssd+ mnt/ssd/otra+ mnt/mi disco+ mnt/nas casa/.cosas/nube "
+    assert edge_text("/mnt") == "ssd+ ssd/otra+ mi disco+ nas "
+    assert edge_text("/mnt/ssd") == "otra+ "
+    assert edge_text("/mnt/ss") == ""
+    assert edge_text("/casa") == ".cosas/nube "
+}
+
+/// The next thing a search says that is not about details.
+priv fn find_said(l: Line, quest: u64) -> Said {
+    while true {
+        match move l.said.recv_timeout(5_000_000_000u64) {
+            .Ok(s) => if s is .Found { quest: q, done, .. } && q == quest && done { return move s }
+            .Err(_) => {
+                assert false
+                break
+            }
+        }
+    }
+    .Dropped { watch: -1 }
+}
+
+priv fn ask_find(l: Line, quest: u64, root: str, query: str, hidden: bool, fresh: bool) {
+    l.quest.store(quest, .Release)
+    let _ = l.finds.send(.Seek { seek: Seek { quest, root: std.path.OsPath.from_str(root), query: query.clone(), hidden, fresh, began: std.perf.now_ns() } })
+}
+
+priv fn found_text(s: Said) -> str {
+    if s is .Found { page, total, .. } { "$total: ${in_order(page.list)}" } else { "nada" }
+}
+
+test "the finder reads every folder once and answers from memory" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, Wake, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        for d in ["a", "a/b", "a/b/c", ".oculta", "vacía"] { std.sys.Fs.create_dir("$root/$d")? }
+        for f in ["nota.txt", "a/nota 2.txt", "a/b/c/otra nota.md", ".oculta/nota.txt", "a/b/.nota"] { std.sys.Fs.write("$root/$f", b"12345")? }
+        // A link back up is not followed, or this would never end.
+        let _ = Sys.symlinkat(c_path(b"..").view_of(), FROM_CWD, c_path("$root/a/notas arriba").view_of())?
+        let l = Line.new(at(root, "Trash"))
+        defer Line.release(move l)
+        scope {
+            let one = fork { finder(l, false) }
+            defer {
+                l.hang_up()
+                one.join_ok()
+            }
+            ask_find(l, 1u64, root, "nota", false, false)
+            let first = find_said(l, 1u64)
+            assert found_text(first) == "4: nota.txt a/nota 2.txt a/notas arriba a/b/c/otra nota.md"
+            if first is .Found { page, seen, .. } {
+                // Five folders or files on top and what is in them, without what is hidden.
+                assert seen == 8u64
+                assert page.whole
+                let i = page.list.find(b"a/nota 2.txt") ?? 99u64
+                assert page.list.meta[i].size == 5u64
+                assert page.entry(i).to_str_lossy() == "$root/a/nota 2.txt"
+                assert page.list.is_dir(page.list.find(b"a/notas arriba") ?? 0u64)
+            }
+            // Other words, and the same folder.
+            ask_find(l, 2u64, root, "nota md", false, false)
+            assert found_text(find_said(l, 2u64)) == "1: a/b/c/otra nota.md"
+            // Now with what is hidden, which was not read before.
+            ask_find(l, 3u64, root, "nota", true, false)
+            assert found_text(find_said(l, 3u64)) == "6: nota.txt .oculta/nota.txt a/nota 2.txt a/notas arriba a/b/.nota a/b/c/otra nota.md"
+            // What changes is seen when the folders are read again.
+            std.sys.Fs.write("$root/vacía/nota nueva", b"1")?
+            let _ = Sys.unlink(c_path("$root/nota.txt").view_of())?
+            ask_find(l, 4u64, root, "nota", false, false)
+            assert found_text(find_said(l, 4u64)) == "4: a/nota 2.txt vacía/nota nueva a/notas arriba a/b/c/otra nota.md"
+            std.sys.Fs.write("$root/a/nota 1.txt", b"1")?
+            let _ = Sys.unlink(c_path("$root/vacía/nota nueva").view_of())?
+            ask_find(l, 5u64, root, "nota", false, false)
+            // Memory does not know of the new one, but it does not show what is gone.
+            assert found_text(find_said(l, 5u64)) == "3: a/nota 2.txt a/notas arriba a/b/c/otra nota.md"
+            ask_find(l, 6u64, root, "nota", false, true)
+            assert found_text(find_said(l, 6u64)) == "4: a/nota 1.txt a/nota 2.txt a/notas arriba a/b/c/otra nota.md"
+        }
+    }
+}
+
+test "a very long folder comes in parts and nothing is lost" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, Wake, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        std.sys.Fs.create_dir("$root/larga")?
+        std.sys.Fs.create_dir("$root/larga/dentro")?
+        std.sys.Fs.write("$root/larga/dentro/pieza última", b"")?
+        // One more than two parts, so the last one is short.
+        let n = BLOCK_FULL * 2u64 + 1u64
+        for i in 0u64..n { std.sys.Fs.write("$root/larga/pieza $i", b"")? }
+        let l = Line.new(at(root, "Trash"))
+        defer Line.release(move l)
+        scope {
+            let one = fork { finder(l, false) }
+            defer {
+                l.hang_up()
+                one.join_ok()
+            }
+            ask_find(l, 1u64, root, "pieza", false, false)
+            if find_said(l, 1u64) is .Found { page, total, seen, .. } {
+                assert total == n + 1u64
+                assert seen == n + 3u64
+                assert page.list.len() == MOST
+                // They all start the same, and still none of the first ones is missing.
+                for i in [0u64, 1u64, 4_999u64, MOST - 1u64] { assert shown_name(page.list.name(page.list.by_name[i].to_u64())) == "larga/pieza $i" }
+            } else { assert false }
+            // The whole number is the best place to be found, and it is there only once.
+            ask_find(l, 2u64, root, "32768", false, false)
+            assert found_text(find_said(l, 2u64)) == "1: larga/pieza 32768"
+        }
+    }
+}
+
+test "a search in a folder that is not there finds nothing and does not wait" {
+    provide { std.sys.Host, std.os.Libc, Sys, Wake, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let l = Line.new(std.path.OsPath.from_str("/tmp/papelera que no existe"))
+        defer Line.release(move l)
+        scope {
+            let one = fork { finder(l, false) }
+            defer {
+                l.hang_up()
+                one.join_ok()
+            }
+            ask_find(l, 1u64, "/no existe/esto", "nota", false, false)
+            assert found_text(find_said(l, 1u64)) == "0: "
+        }
+    }
+}
+
+test "changing the question many times ends with the answer to the last one" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, Wake, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        for d in 0u64..40u64 {
+            std.sys.Fs.create_dir("$root/d$d")?
+            for f in 0u64..5u64 { std.sys.Fs.write("$root/d$d/f$f", b"")? }
+        }
+        let l = Line.new(at(root, "Trash"))
+        defer Line.release(move l)
+        scope {
+            let one = fork { finder(l, false) }
+            defer {
+                l.hang_up()
+                one.join_ok()
+            }
+            // Other folders, other words and reading again, all before the first answer.
+            for k in 1u64..=60u64 { ask_find(l, k, if k % 3u64 == 0u64 { "$root/d1" } else { root }, if k % 2u64 == 0u64 { "f3" } else { "f" }, k % 5u64 == 0u64, k % 7u64 == 0u64) }
+            ask_find(l, 61u64, root, "f3", false, false)
+            if find_said(l, 61u64) is .Found { total, seen, .. } {
+                assert total == 40u64
+                assert seen == 240u64
+            } else { assert false }
+        }
+    }
+}

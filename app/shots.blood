@@ -1,0 +1,183 @@
+/// Drives the real window off screen, with the same events a mouse and a keyboard send, and saves
+/// what it shows. It is how the design is looked at without a desktop:
+/// `blood build explorer.shots.main -o shots && ./shots OUT_DIR HOME_DIR`.
+namespace explorer
+
+/// The window under test and all that moves it.
+priv struct Rig { st: Stage, out: str, count: u64 = 0u64 }
+
+priv const CTRL: u32 = 1u32
+priv const SHIFT: u32 = 2u32
+priv const DOWN: i32 = 0xF701
+priv const RIGHT_BUTTON: u32 = 0x0001_0000u32
+
+/// Lets the window work until nothing is left to do.
+priv fn settle(l: Line, mut g: Rig, mut sh: ui.Window, mut w: ui.Scene<Msg>, mut a: App)
+    needs { ui.WindowHost, Desktop, Sys, std.os.Libc, std.sys.Clock, std.sys.Stdio }
+{
+    let quiet: u64 = 0u64
+    let until = std.perf.now_ns() + 3_000u64 * MS
+    while quiet < 6u64 && std.perf.now_ns() < until {
+        let _ = sh.post_event(ui.engine.EV_TICK, 0u32, 0, 0)
+        if !turn(l, mut g.st, mut sh, mut w, mut a) {
+            std.sys.Stdio.eprintln("la ventana se cerró sola")
+            return
+        }
+        if a.waiting || a.moving() || a.errands.len() > 0u64 || a.hunt.on && !(a.hunt.answered && a.hunt.done) { quiet = 0u64 } else { quiet += 1u64 }
+    }
+}
+
+priv fn snap(l: Line, mut g: Rig, mut sh: ui.Window, mut w: ui.Scene<Msg>, mut a: App, name: str)
+    needs { ui.WindowHost, Desktop, Sys, std.os.Libc, std.sys.Clock, std.sys.Stdio }
+{
+    settle(l, mut g, mut sh, mut w, mut a)
+    g.count += 1u64
+    let path = "${g.out}/${g.count}-$name.png"
+    let ok = sh.screenshot(path)
+    std.sys.Stdio.eprintln("$path ${if ok { "bien" } else { "FALLO" }}")
+}
+
+priv fn send(sh: ui.Window, kind: u32, mods: u32, a: i32, b: i32) needs { ui.WindowHost } { let _ = sh.post_event(kind, mods, a, b) }
+
+priv fn point(sh: ui.Window, x: f32, y: f32) needs { ui.WindowHost } { send(sh, ui.engine.EV_MOVE, 0u32, (x * 16.0).to_i32(), (y * 16.0).to_i32()) }
+
+priv fn click(sh: ui.Window, x: f32, y: f32, mods: u32) needs { ui.WindowHost } {
+    point(sh, x, y)
+    send(sh, ui.engine.EV_DOWN, mods, (x * 16.0).to_i32(), (y * 16.0).to_i32())
+    send(sh, ui.engine.EV_UP, mods, (x * 16.0).to_i32(), (y * 16.0).to_i32())
+}
+
+priv fn write(sh: ui.Window, text: str) needs { ui.WindowHost } {
+    let bytes: [u8] = text
+    for i in 0u64..bytes.len { send(sh, ui.engine.EV_TEXT, 0u32, 0, bytes[i].to_i32()) }
+}
+
+/// The height of row `n` in the window.
+priv fn row_y(n: u64) -> f32 { BAR + HEAD + n.to_f32() * ROW + ROW / 2.0 }
+
+fn take_shots() -> u8
+    needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.os.Libc, std.sys.FsSys, Sys, Wake, Desktop, ui.WindowHost, std.tasks.Tasks }
+{
+    let out = std.sys.Env.arg(0u64) ?? "."
+    let home_text = std.sys.Env.arg(1u64) ?? "/tmp"
+    let home = std.path.OsPath.from_str(home_text)
+    let bin = home.join(b".local/share/Trash")
+    let a = App.new(home, bin)
+    a.places = places(home_text, [])
+    a.zone = Zone.load(std.sys.Clock.wall().ns / 1_000_000_000)
+    a.now = std.perf.now_ns()
+    a.go(home)
+    a.weigh()
+    let l = Line.new(move bin)
+    defer Line.release(move l)
+    scope {
+        let one = fork { reader(l) }
+        let two = fork { movers(l) }
+        let three = fork { finder(l, false) }
+        defer {
+            l.hang_up()
+            one.join_ok()
+            two.join_ok()
+            three.join_ok()
+        }
+        let sh = ui.Window.open(a.size.w, a.size.h, "explorer", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: .Scale1x })
+        if !sh.is_open() || !load_fonts(mut sh, assets() ?? std.path.OsPath.from_str("assets")) {
+            std.sys.Stdio.eprintln("no se pudo abrir")
+            return 2u8
+        }
+        defer sh.close()
+        let w = ui.Scene.new<Msg>(a.size.w, a.size.h)
+        let g = Rig { st: Stage.new(l, sh, true), out: out.clone() }
+        snap(l, mut g, mut sh, mut w, mut a, "inicio")
+        // By hand, as people do: the path of a project.
+        send(sh, ui.engine.EV_KEY, CTRL, 108, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        write(sh, "~/Projects/latido")
+        send(sh, ui.engine.EV_KEY, 0u32, 13, 0)
+        snap(l, mut g, mut sh, mut w, mut a, "proyecto")
+        click(sh, SIDE + 120.0, row_y(5u64), 0u32)
+        snap(l, mut g, mut sh, mut w, mut a, "proyecto-elegido")
+        write(sh, "lat")
+        snap(l, mut g, mut sh, mut w, mut a, "proyecto-filtro")
+        send(sh, ui.engine.EV_KEY, 0u32, 27, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        click(sh, 60.0, BAR + 26.0, 0u32)
+        settle(l, mut g, mut sh, mut w, mut a)
+        click(sh, SIDE + 200.0, row_y(1u64), 0u32)
+        snap(l, mut g, mut sh, mut w, mut a, "elegida")
+        click(sh, SIDE + 200.0, row_y(1u64), 0u32)
+        snap(l, mut g, mut sh, mut w, mut a, "dentro")
+        click(sh, SIDE + 100.0, row_y(2u64), 0u32)
+        click(sh, SIDE + 100.0, row_y(5u64), SHIFT)
+        click(sh, SIDE + 100.0, row_y(8u64), CTRL)
+        snap(l, mut g, mut sh, mut w, mut a, "varias")
+        click(sh, SIDE + 130.0, row_y(5u64), RIGHT_BUTTON)
+        settle(l, mut g, mut sh, mut w, mut a)
+        point(sh, SIDE + 200.0, row_y(7u64))
+        snap(l, mut g, mut sh, mut w, mut a, "menu")
+        send(sh, ui.engine.EV_KEY, 0u32, 27, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        write(sh, "foto")
+        snap(l, mut g, mut sh, mut w, mut a, "filtro")
+        send(sh, ui.engine.EV_KEY, 0u32, 27, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        write(sh, "zzzz")
+        snap(l, mut g, mut sh, mut w, mut a, "nada")
+        send(sh, ui.engine.EV_KEY, 0u32, 27, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        send(sh, ui.engine.EV_KEY, 0u32, DOWN, 0)
+        send(sh, ui.engine.EV_KEY, 0u32, DOWN, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        send(sh, ui.engine.EV_KEY, 0u32, 0xF705, 0)
+        snap(l, mut g, mut sh, mut w, mut a, "nombre")
+        send(sh, ui.engine.EV_KEY, 0u32, 27, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        send(sh, ui.engine.EV_KEY, CTRL, 108, 0)
+        snap(l, mut g, mut sh, mut w, mut a, "ruta")
+        send(sh, ui.engine.EV_KEY, 0u32, 27, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        send(sh, ui.engine.EV_KEY, CTRL | SHIFT, 110, 0)
+        snap(l, mut g, mut sh, mut w, mut a, "carpeta-nueva")
+        send(sh, ui.engine.EV_KEY, 0u32, 13, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        send(sh, ui.engine.EV_KEY, 0u32, 0xF728, 0)
+        snap(l, mut g, mut sh, mut w, mut a, "tirada")
+        click(sh, 60.0, BAR + 10.0 + a.places.len().to_f32() * 32.0 + 24.0, 0u32)
+        snap(l, mut g, mut sh, mut w, mut a, "papelera")
+        send(sh, ui.engine.EV_KEY, 0u32, DOWN, 0)
+        send(sh, ui.engine.EV_KEY, 0u32, 0xF728, 0)
+        snap(l, mut g, mut sh, mut w, mut a, "borrar")
+        send(sh, ui.engine.EV_KEY, 0u32, 27, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        // Searching from the home folder.
+        click(sh, 60.0, BAR + 26.0, 0u32)
+        settle(l, mut g, mut sh, mut w, mut a)
+        write(sh, "lati")
+        snap(l, mut g, mut sh, mut w, mut a, "filtro-sin-nada")
+        send(sh, ui.engine.EV_KEY, 0u32, 13, 0)
+        snap(l, mut g, mut sh, mut w, mut a, "busqueda")
+        click(sh, SIDE + 130.0, row_y(2u64), RIGHT_BUTTON)
+        settle(l, mut g, mut sh, mut w, mut a)
+        point(sh, SIDE + 200.0, row_y(3u64))
+        snap(l, mut g, mut sh, mut w, mut a, "busqueda-menu")
+        send(sh, ui.engine.EV_KEY, 0u32, 27, 0)
+        send(sh, ui.engine.EV_KEY, 0u32, 27, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        send(sh, ui.engine.EV_KEY, CTRL, 102, 0)
+        snap(l, mut g, mut sh, mut w, mut a, "busqueda-vacia")
+        write(sh, "foto 1")
+        snap(l, mut g, mut sh, mut w, mut a, "busqueda-fotos")
+        write(sh, "zz")
+        snap(l, mut g, mut sh, mut w, mut a, "busqueda-nada")
+    }
+    0u8
+}
+
+namespace explorer.shots
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, std.sys.FsSys
+        explorer.Sys, explorer.Wake, explorer.Desktop, ui.WindowHost, std.tasks.Tasks = std.tasks.PoolTasks
+    } { explorer.take_shots() }
+}

@@ -1,0 +1,36 @@
+namespace explorer
+
+priv const TABLE: str = "42 1 259:5 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p5 rw,stripe=8
+51 42 0:26 / /proc rw,nosuid shared:11 - proc proc rw
+61 42 0:54 / /tmp rw,noatime shared:191 - tmpfs tmpfs rw
+67 42 259:4 / /boot/efi rw,relatime shared:197 - vfat /dev/nvme0n1p4 rw
+73 42 8:18 / /mnt/ssd rw,noatime shared:203 - ntfs3 /dev/sdb2 rw
+74 42 8:18 /sub /mnt/ssd/otra/vez rw,noatime - ntfs3 /dev/sdb2 rw
+80 42 8:33 / /run/media/ana/mi\\040disco rw - exfat /dev/sdc1 rw
+81 42 0:61 / /mnt/nas rw shared:9 master:3 - nfs4 nas:/datos rw
+82 42 7:1 / /snap/core/1 ro - squashfs /dev/loop1 ro
+83 42 0:80 / /run/user/1000/doc rw - fuse.portal portal rw
+basura
+"
+
+test "only disks and network folders are shown, once each" {
+    let out = ""
+    for m in useful_mounts(TABLE) { out.push("${m.path.to_str_lossy()} ${m.kind}; ") }
+    assert out == "/ ext4; /mnt/nas nfs4; /mnt/ssd ntfs3; /run/media/ana/mi disco exfat; "
+}
+
+test "user folders come from the file, or from their usual names" {
+    let list = user_dirs("# nota\nXDG_DOWNLOAD_DIR=\"$$HOME/Bajadas\"\nXDG_MUSIC_DIR=\"/mnt/ssd/Música\"\n", "/home/ana")
+    let out = ""
+    for p in list { out.push("${p.label}=${p.path.to_str_lossy()} ") }
+    assert out == "escritorio=/home/ana/Desktop descargas=/home/ana/Bajadas documentos=/home/ana/Documents imágenes=/home/ana/Pictures música=/mnt/ssd/Música vídeos=/home/ana/Videos proyectos=/home/ana/Projects "
+}
+
+test "this machine has a system disk that is neither empty nor overfull" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let all = drives(mount_table().view_of())
+        assert all.len() >= 1u64
+        assert all[0u64].label == "sistema"
+        for d in all { assert d.fill() > 0.0 && d.fill() <= 1.0 }
+    }
+}

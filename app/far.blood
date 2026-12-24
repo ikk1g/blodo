@@ -1,0 +1,193 @@
+/// Folders that come from another computer. A server gone silent holds whoever asks it anything,
+/// maybe for ever, so where they hang is known beforehand and only threads kept for it ask there.
+namespace explorer
+
+priv const NETWORK: [str; 9] = ["nfs", "nfs4", "cifs", "smb3", "9p", "ceph", "afs", "coda", "autofs"]
+
+/// Whether what is mounted may be a server's. A program can pretend to be a disk (`fuse`), and most
+/// of those bring something from the network. The one every desktop has, for programs kept in a
+/// sandbox, does not.
+fn is_far(m: Mount) -> bool {
+    for n in NETWORK { if m.kind == n { return true } }
+    if m.kind == "fuse.portal" { return false }
+    (m.kind == "fuse" || std.text.starts_with(m.kind, "fuse.")) && !std.text.starts_with(m.source, "/dev/")
+}
+
+/// Where the folders of other computers hang.
+pub fn far_roots(table: [u8]) -> Vec<std.bytes.Bytes> {
+    let out: Vec<std.bytes.Bytes> = []
+    let from: u64 = 0u64
+    while from < table.len {
+        let end = std.bytes.find_byte(table, from, table.len, '\n')
+        if read_mount(table[from..end]) is .Some(m) && is_far(m) && m.path.len() > 1u64 && !holds_name(out, m.path.view_of()) { out.push(bytes_of(m.path.view_of())) }
+        from = end + 1u64
+    }
+    out
+}
+
+fn mount_table() -> std.bytes.Bytes needs { std.os.Libc } {
+    let table = std.bytes.Bytes.new()
+    let _ = try { std.os.read_file("/proc/self/mountinfo", mut table)?; true } catch { _ => false }
+    table
+}
+
+/// What to keep in mind while asking about the entries of a folder.
+pub struct Guard {
+    /// The folder is a server's itself.
+    far: bool = false
+    /// Where servers hang. Nothing there is asked for, not even through a link.
+    nets: Vec<std.bytes.Bytes> = []
+    /// The folder, with every link on the way to it followed.
+    here: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+/// Where a path leads: which of the servers, and whether it is the very top of it.
+@derive(Copy)
+struct Reach { net: u64, top: bool }
+
+/// Goes along paths by hand, link by link, so it sees a server coming and does not knock.
+struct Feeler {
+    /// The way so far, with nothing at its end. The root is empty.
+    done: std.bytes.Bytes = std.bytes.Bytes.new()
+    left: std.bytes.Bytes = std.bytes.Bytes.new()
+    link: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+/// Whether `way`, from the folder `here`, leads to one of `nets`.
+fn Feeler.feel(mut f: Feeler, here: [u8], way: [u8], nets: Vec<std.bytes.Bytes>) -> Option<Reach> needs { Sys } {
+    if nets.len() == 0u64 { return .None }
+    if f.link.len() == 0u64 { f.link = std.bytes.Bytes.zeroed(4_096u64) }
+    f.done.clear()
+    if here.len > 1u64 { f.done.push_bytes(here) }
+    f.left.clear()
+    f.left.push_bytes(way)
+    let at: u64 = 0u64
+    let links: u64 = 0u64
+    while true {
+        while at < f.left.len() && f.left.byte(at) == '/' { at += 1u64 }
+        if at == f.left.len() { return .None }
+        let end = std.bytes.find_byte(f.left.view_of(), at, f.left.len(), '/')
+        let from = at
+        at = end
+        if end - from == 1u64 && f.left.byte(from) == '.' { continue }
+        let had = f.done.len()
+        if end - from == 2u64 && f.left.byte(from) == '.' && f.left.byte(from + 1u64) == '.' {
+            f.done.truncate(std.bytes.rfind_byte(f.done.view_of(), '/') ?? 0u64)
+            continue
+        }
+        f.done.push_byte('/')
+        f.done.push_bytes(f.left.view_range(from, end))
+        for i in 0u64..nets.len() {
+            if std.bytes.eq(nets[i].view_of(), f.done.view_of()) {
+                let more = false
+                for k in end..f.left.len() { if f.left.byte(k) != '/' { more = true } }
+                return .Some(Reach { net: i, top: !more })
+            }
+        }
+        f.done.push_byte(0u8)
+        let n = try { Sys.readlinkat(FROM_CWD, f.done.view_of(), mut f.link.slice_mut(0u64, 4_096u64))?.to_u64() } catch { _ => 0u64 }
+        f.done.truncate(f.done.len() - 1u64)
+        if n == 0u64 { continue }
+        links += 1u64
+        if links > 40u64 { return .None }
+        // Where the link points takes its place.
+        let next = std.bytes.Bytes.with_capacity(n + f.left.len() - end)
+        next.push_bytes(f.link.view_range(0u64, n))
+        next.push_bytes(f.left.view_range(end, f.left.len()))
+        f.done.truncate(if f.link.byte(0u64) == '/' { 0u64 } else { had })
+        f.left = move next
+        at = 0u64
+    }
+    .None
+}
+
+/// Which of `nets` an absolute path leads to.
+fn far_net(path: std.path.OsPath, nets: Vec<std.bytes.Bytes>) -> Option<u64> needs { Sys } {
+    let f = Feeler {}
+    if f.feel(b"", path.view_of(), nets) is .Some(r) { .Some(r.net) } else { .None }
+}
+
+/// Where an open folder really is.
+fn whereabouts(dir: std.os.DirFd) -> std.bytes.Bytes needs { Sys } {
+    let link = c_path("/proc/self/fd/${dir.raw_fd()}")
+    let buf = std.bytes.Bytes.zeroed(4_096u64)
+    let n = try { Sys.readlinkat(FROM_CWD, link.view_of(), mut buf.slice_mut(0u64, 4_096u64))?.to_u64() } catch { _ => 0u64 }
+    buf.truncate(n)
+    buf
+}
+
+// Letters: questions for servers
+
+/// A question for whoever is at `net`.
+struct Letter { net: std.bytes.Bytes, ask: Ask }
+
+/// The questions for servers that wait their turn. A server gets one at a time, so one that never
+/// answers keeps a single thread, and the others go on.
+struct Post {
+    todo: Vec<Letter> = []
+    busy: Vec<std.bytes.Bytes> = []
+}
+
+/// How many servers can be waited for at the same time.
+priv const POSTMEN: u64 = 6u64
+
+/// The number of the question about a folder that `ask` is or belongs to, or 0.
+fn turn_of(ask: Ask) -> u64 {
+    match ask {
+        .Folder { turn, .. } | .Bin { turn, .. } | .Links { turn, .. } | .DiskBin { turn, .. } => turn
+        _ => 0u64
+    }
+}
+
+fn Line.write_to(l: Line, net: [u8], move ask: Ask) {
+    let letter = Letter { net: bytes_of(net), ask: move ask }
+    let now = l.turn.load(.Relaxed)
+    l.post.with({ mut p =>
+        // Nobody waits for the older ones any more.
+        p.todo.retain({ t => turn_of(t.ask) == 0u64 || turn_of(t.ask) >= now })
+        let twice = false
+        for t in p.todo { if letter.ask is .Weigh { .. } && t.ask is .Weigh { .. } && std.bytes.eq(t.net.view_of(), letter.net.view_of()) { twice = true } }
+        if !twice { p.todo.push(letter.clone()) }
+    })
+    let _ = l.bell.send(true)
+}
+
+/// The next question for a server nobody is waiting for.
+fn Line.next_letter(l: Line) -> Option<Letter> {
+    l.post.with({ mut p =>
+        let at = NONE
+        for i in 0u64..p.todo.len() { if at == NONE && !holds_name(p.busy, p.todo[i].net.view_of()) { at = i } }
+        let letter = p.todo.try_remove(at)
+        if letter is .Some(x) { p.busy.push(x.net.clone()) }
+        letter
+    })
+}
+
+/// Attends to servers until the line is hung up. Its threads start with the first question, since
+/// most people have none.
+pub fn far_readers(l: Line) needs { Sys, Wake, std.os.Libc, std.tasks.Tasks, std.sys.Process } {
+    let _ = try { l.bell.recv()? } catch { _ => return }
+    let _ = l.bell.send(true)
+    scope {
+        let hands = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        let search: std.tasks.Task<(), std.tasks.NoError> = fork { finder(l, true) }
+        hands.push_linear(move search)
+        for _i in 0u64..POSTMEN {
+            let hand: std.tasks.Task<(), std.tasks.NoError> = fork { postman(l) }
+            hands.push_linear(move hand)
+        }
+        for hand in move hands { hand.join_ok() }
+    }
+}
+
+priv fn postman(l: Line) needs { Sys, Wake, std.os.Libc, std.tasks.Tasks, std.sys.Process } {
+    while true {
+        let _ = try { l.bell.recv()? } catch { _ => return }
+        let .Some(letter) = l.next_letter() else { continue }
+        let Letter { net, ask } = move letter
+        l.answer(move ask, true)
+        l.post.with({ mut p => p.busy.retain({ b => !std.bytes.eq(b.view_of(), net.view_of()) }) })
+        // Another question for the same server may have been waiting.
+        let _ = l.bell.send(true)
+    }
+}

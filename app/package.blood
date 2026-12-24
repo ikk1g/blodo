@@ -1,0 +1,41 @@
+/// A file explorer built for speed: a native window drawn on the GPU with `pkg/ui`.
+Package {
+    name: "explorer"
+    entry: "explorer.main"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.tokens" }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "FcInit"
+            "access"
+            "faccessat"
+            "blood_linux_files_held"
+            "blood_linux_files_read"
+            "blood_linux_stage_files"
+            "blood_linux_title_colors"
+            "blood_linux_window_icon"
+            "blood_ui_post_event"
+            "fchmodat"
+            "fgetxattr"
+            "flistxattr"
+            "fsetxattr"
+            "getuid"
+            "inotify_add_watch"
+            "inotify_init1"
+            "inotify_rm_watch"
+            "mkdir"
+            "read"
+            "readlinkat"
+            "renameat2"
+            "rmdir"
+            "statvfs"
+            "statx"
+            "symlinkat"
+            "syncfs"
+            "syscall"
+            "unlink"
+        ]
+    }
+}

@@ -1,0 +1,757 @@
+/// Searching in a folder and everything under it. Several threads read all the names once and
+/// they stay in memory while the search lasts, so a letter typed costs a look through memory.
+namespace explorer
+
+pub enum Find {
+    Seek { seek: Seek }
+    /// The details of these results before those of the rest.
+    Look { quest: u64, at: Vec<u32> }
+    /// What a walker has read. The last one is its goodbye.
+    Part { walk: u64, block: Block, last: bool }
+    /// Nobody is searching any more.
+    Rest
+}
+
+/// What to search for, and where.
+pub struct Seek {
+    quest: u64 = 0u64
+    root: std.path.OsPath = std.path.OsPath.new()
+    query: str = ""
+    hidden: bool = false
+    /// Something changed, so the folders have to be read again.
+    fresh: bool = false
+    /// When it was asked.
+    began: u64 = 0u64
+}
+
+/// The most results in the list. How many there are is told apart.
+pub const MOST: u64 = 10_000u64
+/// How long the names are kept after a search, in case the user comes back to it.
+priv const KEEP_FOR: u64 = 120_000u64 * MS
+/// The time between two answers while the folders are being read.
+priv const TELL_EVERY: u64 = 60u64 * MS
+priv const BLOCK_FULL: u64 = 16_384u64
+/// How long a walker keeps what it has read to itself.
+priv const HAND_IN_EVERY: u64 = 25u64 * MS
+/// How many threads read a disk. More only wait for each other, and one alone leaves a disk that
+/// turns without a choice of what to read next.
+priv const WALKERS: u64 = 8u64
+
+// The names in memory
+
+/// Names as a walker read them, grouped by the folder they are in. It never changes once handed in.
+pub struct Block {
+    names: std.bytes.Bytes = std.bytes.Bytes.new()
+    start: Vec<u32> = []
+    width: Vec<u16> = []
+    flags: Vec<u8> = []
+    /// The inode numbers, for reading details in the order of the disk.
+    spot: Vec<u32> = []
+    /// The names again, without case or accents and each ended with a zero, and where each starts.
+    folded: std.bytes.Bytes = std.bytes.Bytes.new()
+    fold_at: Vec<u32> = []
+    shelves: Vec<Shelf> = []
+    /// The path of each shelf from the root of the search.
+    paths: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+/// A folder and where its entries start. They end where those of the next one do.
+@derive(Copy)
+pub struct Shelf { at: u32, len: u32, depth: u32, first: u32 }
+
+pub fn Block.len(b: Block) -> u64 { b.start.len() }
+
+pub fn Block.name(b: Block, i: u64) -> [u8] {
+    let from = b.start[i].to_u64()
+    b.names.view_range(from, from + b.width[i].to_u64())
+}
+
+pub fn Block.path(b: Block, s: Shelf) -> [u8] { b.paths.view_range(s.at.to_u64(), s.at.to_u64() + s.len.to_u64()) }
+
+/// What follows goes in the folder `path`.
+pub fn Block.shelve(mut b: Block, path: [u8]) {
+    let depth: u32 = if path.len == 0u64 { 0u32 } else { 1u32 }
+    for i in 0u64..path.len { if path[i] == '/' { depth += 1u32 } }
+    b.shelves.push(Shelf { at: b.paths.len().to_u32(), len: path.len.to_u32(), depth, first: b.len().to_u32() })
+    b.paths.push_bytes(path)
+}
+
+pub fn Block.push(mut b: Block, name: [u8], dtype: u8, ino: u64) {
+    b.start.push(b.names.len().to_u32())
+    b.width.push(name.len.to_u16())
+    b.flags.push(first_flags(name, dtype))
+    b.spot.push(ino.to_u32())
+    b.names.push_bytes(name)
+    b.fold_at.push(b.folded.len().to_u32())
+    push_fold(mut b.folded, name)
+    b.folded.push_byte(0u8)
+}
+
+/// Where the folded name of entry `i` ends.
+priv fn Block.fold_end(b: Block, i: u64) -> u64 {
+    if i + 1u64 < b.fold_at.len() { b.fold_at[i + 1u64].to_u64() - 1u64 } else { b.folded.len() - 1u64 }
+}
+
+/// Everything under a folder.
+pub struct Index {
+    blocks: Vec<Block> = []
+    count: u64 = 0u64
+    /// Every folder was read.
+    whole: bool = false
+}
+
+pub fn Index.add(mut ix: Index, move b: Block) {
+    ix.count += b.len()
+    if b.len() > 0u64 { ix.blocks.push(move b) }
+}
+
+// Matching
+
+/// A result: how it sorts, and the block and the entry it is.
+@derive(Copy)
+priv struct Hit1 { key: u64, block: u32, entry: u32 }
+
+/// What a search found in one block.
+priv struct Hits { at: Vec<Hit1> = [] }
+
+/// How well `name` fits, from 0 for the best, or 8 if it does not. `near` has a bit for each word
+/// that is already in the path of its folder; the name has to have the others, and at least one.
+pub fn Words.rank(w: Words, name: [u8], near: u32) -> u32 {
+    let from: u64 = 0u64
+    let best: u32 = 8u32
+    let lacks = false
+    for i in 0u64..w.ends.len() {
+        let to = w.ends[i].to_u64()
+        let len = to - from
+        let at = std.bytes.find(name, 0u64, name.len, w.text.view_range(from, to))
+        from = to
+        if at == name.len {
+            if (near & (1u32 << (i & 31u64).to_u32())) == 0u32 { return 8u32 }
+            lacks = true
+            continue
+        }
+        if best == 8u32 { best = rank_at(name, at, len) }
+    }
+    if best < 8u32 && lacks { best + 4u32 } else { best }
+}
+
+/// How well a word fits a name it is in, `len` letters from `at`: it is the whole name but for the
+/// extension, the name starts with it, a word of the name does, or it is only inside.
+@inline
+priv fn rank_at(name: [u8], at: u64, len: u64) -> u32 {
+    if at == 0u64 { if len == name.len || name[len] == '.' { 0u32 } else { 1u32 } }
+    else if is_letter(name[at - 1u64]) { 3u32 }
+    else { 2u32 }
+}
+
+priv fn is_letter(b: u8) -> bool { b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b >= 0x80u8 }
+
+/// A bit for each word that is somewhere in `path`, already folded.
+pub fn Words.bits_in(w: Words, path: [u8]) -> u32 {
+    let from: u64 = 0u64
+    let bits: u32 = 0u32
+    for i in 0u64..std.num.min(w.ends.len(), 32u64) {
+        let to = w.ends[i].to_u64()
+        if std.bytes.find(path, 0u64, path.len, w.text.view_range(from, to)) < path.len { bits = bits | (1u32 << i.to_u32()) }
+        from = to
+    }
+    bits
+}
+
+/// What results sort by: how well they fit, then how far down they are, then their name.
+priv fn push_rank(mut out: std.bytes.Bytes, rank: u32, depth: u32, name: [u8]) {
+    out.push_byte((rank + 1u32).to_u8())
+    out.push_byte((std.num.min(depth, 30u32) + 1u32).to_u8())
+    push_folded(mut out, name, true)
+}
+
+fn Block.search(b: Block, number: u64, words: Words) -> Vec<Hit1> {
+    let out: Vec<Hit1> = []
+    let key = std.bytes.Bytes.with_capacity(256u64)
+    if words.ends.len() == 1u64 {
+        b.search_one(number, words.text.view_of(), mut key, mut out)
+        return out
+    }
+    let way = std.bytes.Bytes.with_capacity(256u64)
+    for s in 0u64..b.shelves.len() {
+        let shelf = b.shelves[s]
+        way.clear()
+        push_fold(mut way, b.path(shelf))
+        let near = words.bits_in(way.view_of())
+        for i in shelf.first.to_u64()..b.shelf_end(s) {
+            let rank = words.rank(b.folded.view_range(b.fold_at[i].to_u64(), b.fold_end(i)), near)
+            if rank < 8u32 { out.push(b.hit(number, i, rank, shelf.depth, mut key)) }
+        }
+    }
+    out
+}
+
+/// With a single word all the names are one text to look through, and only those that have it are
+/// ever touched.
+priv fn Block.search_one(b: Block, number: u64, word: [u8], mut key: std.bytes.Bytes, mut out: Vec<Hit1>) {
+    let text = b.folded.view_of()
+    let n = b.len()
+    let s: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        let at = std.bytes.find(text, b.fold_at[i].to_u64(), text.len, word)
+        if at == text.len { return }
+        i = b.entry_with(i, at)
+        while s + 1u64 < b.shelves.len() && b.shelves[s + 1u64].first.to_u64() <= i { s += 1u64 }
+        let from = b.fold_at[i].to_u64()
+        let rank = rank_at(text[from..b.fold_end(i)], at - from, word.len)
+        out.push(b.hit(number, i, rank, b.shelves[s].depth, mut key))
+        i += 1u64
+    }
+}
+
+/// The entry whose folded name holds place `at`, which is `from` or a later one.
+priv fn Block.entry_with(b: Block, from: u64, at: u64) -> u64 {
+    let low = from
+    let high = b.len()
+    // It is usually near, so the first steps are short.
+    let step: u64 = 1u64
+    while low + step < high && b.fold_at[low + step].to_u64() <= at {
+        low += step
+        step *= 2u64
+    }
+    high = std.num.min(low + step, high)
+    while low + 1u64 < high {
+        let mid = (low + high) / 2u64
+        if b.fold_at[mid].to_u64() <= at { low = mid } else { high = mid }
+    }
+    low
+}
+
+priv fn Block.shelf_end(b: Block, s: u64) -> u64 { if s + 1u64 < b.shelves.len() { b.shelves[s + 1u64].first.to_u64() } else { b.len() } }
+
+priv fn Block.hit(b: Block, number: u64, i: u64, rank: u32, depth: u32, mut key: std.bytes.Bytes) -> Hit1 {
+    key.clear()
+    push_rank(mut key, rank, depth, b.name(i))
+    key.push_u64_be(0u64)
+    Hit1 { key: std.bytes.load_u64_be(key.view_of(), 0u64), block: number.to_u32(), entry: i.to_u32() }
+}
+
+/// Looks for `words` in the blocks that have come since last time. `hits` has one entry for each
+/// block already looked at.
+priv fn look_through(ix: Index, words: Words, mut hits: Vec<Hits>) needs { std.tasks.Tasks } {
+    let from = hits.len()
+    let n = ix.blocks.len() - from
+    if n == 0u64 { return }
+    for _k in 0u64..n { hits.push(Hits {}) }
+    std.tasks.par_for_chunks_mut<Hits>(mut hits[from..from + n], 1u64, |c: u64, mut part: [Hits]| -> () {
+        part[0u64].at = ix.blocks[from + c].search(from + c, words)
+    })
+}
+
+/// Results fall in groups by the first three bytes of their key, best first.
+priv fn group_of(key: u64) -> u64 {
+    ((((key >> 56u64) - 1u64) & 7u64) << 13u64) | ((((key >> 48u64) - 1u64) & 31u64) << 8u64) | ((key >> 40u64) & 255u64)
+}
+
+/// The best results, at most `most`, in no particular order when there are fewer.
+priv fn best_of(ix: Index, hits: Vec<Hits>, most: u64) -> Vec<Hit1> {
+    let total: u64 = 0u64
+    for h in hits { total += h.at.len() }
+    let out: Vec<Hit1> = Vec.with_capacity<Hit1>(std.num.min(total, most * 2u64))
+    if total <= most {
+        for h in hits { out.append_copy(h.at) }
+        return out
+    }
+    let counts = Vec.filled<u32>(65_536u64, 0u32)
+    for h in hits { for x in h.at { counts[group_of(x.key)] += 1u32 } }
+    let last: u64 = 0u64
+    let sum: u64 = counts[0u64].to_u64()
+    while sum < most {
+        last += 1u64
+        sum += counts[last].to_u64()
+    }
+    for h in hits { for x in h.at { if group_of(x.key) <= last { out.push(x) } } }
+    let from = cut_at(mut out, 0u64, most)
+    // A key has only the first letters. Those that tie at the cut go by the letters that follow, or
+    // a folder of photos that all start the same would be shown with holes.
+    let tied = from
+    let key = out[most - 1u64].key
+    let next = key
+    let text = std.bytes.Bytes.with_capacity(512u64)
+    let read: u64 = 0u64
+    while out.len() > most && next != 0u64 {
+        read += 8u64
+        for i in from..out.len() {
+            text.clear()
+            ix.push_text(mut text, out[i], key)
+            text.resize(std.num.max(text.len(), read) + 8u64, 0u8)
+            out[i].key = std.bytes.load_u64_be(text.view_of(), read)
+        }
+        from = cut_at(mut out, from, most)
+        next = out[most - 1u64].key
+    }
+    out.truncate(most)
+    for i in tied..out.len() { out[i].key = key }
+    out
+}
+
+/// Puts what is after `from` in the order of its keys and drops what is worse than number `most`.
+/// Returns where those as good as that one start.
+priv fn cut_at(mut xs: Vec<Hit1>, from: u64, most: u64) -> u64 {
+    let n = xs.len()
+    std.sort.sort_by_key<Hit1, u64>(mut xs[from..n], { x => x.key })
+    if n <= most { return n }
+    let key = xs[most - 1u64].key
+    let to = most
+    while to < n && xs[to].key == key { to += 1u64 }
+    xs.truncate(to)
+    let at = most - 1u64
+    while at > from && xs[at - 1u64].key == key { at -= 1u64 }
+    at
+}
+
+/// All that a result sorts by: names that are the same go by their folder. `key` has its first letters.
+priv fn Index.push_text(ix: Index, mut out: std.bytes.Bytes, hit: Hit1, key: u64) {
+    let b = hit.block.to_u64()
+    let s = ix.blocks[b].shelf_of(hit.entry.to_u64())
+    push_rank(mut out, ((key >> 56u64) - 1u64).to_u32(), s.depth, ix.blocks[b].name(hit.entry.to_u64()))
+    out.push_byte(1u8)
+    push_folded(mut out, ix.blocks[b].path(s), true)
+    out.push_byte(0u8)
+}
+
+/// The results as a folder's entries, each named by its path from the root of the search.
+priv fn list_of(ix: Index, best: Vec<Hit1>) -> Listing {
+    let n = best.len()
+    let l = Listing {}
+    let keys = std.bytes.Bytes.with_capacity(n * 64u64)
+    let at: Vec<u32> = Vec.with_capacity<u32>(n)
+    let order: Vec<u32> = Vec.with_capacity<u32>(n)
+    for k in 0u64..n {
+        let b = best[k].block.to_u64()
+        let i = best[k].entry.to_u64()
+        let s = ix.blocks[b].shelf_of(i)
+        let name = ix.blocks[b].name(i)
+        let path = ix.blocks[b].path(s)
+        l.start.push(l.names.len().to_u32())
+        if path.len > 0u64 {
+            l.names.push_bytes(path)
+            l.names.push_byte('/')
+        }
+        l.names.push_bytes(name)
+        l.width.push((l.names.len() - l.start[k].to_u64()).to_u16())
+        l.names.push_byte(0u8)
+        l.meta.push(Meta { flags: ix.blocks[b].flags[i] })
+        l.spot.push(ix.blocks[b].spot[i])
+        order.push(k.to_u32())
+        at.push(keys.len().to_u32())
+        ix.push_text(mut keys, best[k], best[k].key)
+    }
+    keys.push_u64_be(0u64)
+    sort_by_text(mut order, l, keys.view_of(), at)
+    l.by_name = move order
+    l
+}
+
+/// The folder entry `i` is in.
+priv fn Block.shelf_of(b: Block, i: u64) -> Shelf {
+    let from: u64 = 0u64
+    let to = b.shelves.len()
+    while from + 1u64 < to {
+        let mid = (from + to) / 2u64
+        if b.shelves[mid].first.to_u64() <= i { from = mid } else { to = mid }
+    }
+    b.shelves[from]
+}
+
+// Reading the folders
+
+/// What the walkers of one search share.
+struct Walk {
+    id: u64
+    /// For the finder that searches in servers.
+    far: bool
+    hidden: bool
+    stop: std.sync.Atomic<bool>
+    /// Where other disks begin, as paths from the root.
+    edges: Vec<std.bytes.Bytes>
+    /// One for each disk, so that a slow one does not hold up the rest.
+    lanes: Vec<Lane>
+}
+
+/// The folders of a disk still to read, as paths from the root: those nearest to it go first.
+struct Lane {
+    todo: std.sync.Channel<std.bytes.Bytes>
+    /// How many are in `todo` or being read.
+    left: std.sync.Atomic<u64>
+}
+
+fn Walk.new(id: u64, far: bool, hidden: bool, edges: Edges) -> Walk {
+    let lanes = Vec.new_linear<Lane>()
+    let starts: Vec<std.bytes.Bytes> = [std.bytes.Bytes.new()]
+    for d in edges.disks { starts.push(d.clone()) }
+    for s in starts {
+        // Hidden folders stay out, also when there is a disk in one.
+        if !hidden && has_hidden(s.view_of()) { continue }
+        let todo = std.sync.Channel.unbounded<std.bytes.Bytes>()
+        let _ = todo.send(s.clone())
+        lanes.push_linear(Lane { todo, left: std.sync.Atomic.new(1u64) })
+    }
+    Walk { id, far, hidden, stop: std.sync.Atomic.new(false), edges: edges.all.clone(), lanes }
+}
+
+priv fn has_hidden(path: [u8]) -> bool {
+    for i in 0u64..path.len { if path[i] == '.' && (i == 0u64 || path[i - 1u64] == '/') { return true } }
+    false
+}
+
+/// Makes the walkers come back.
+fn Walk.call_off(w: Walk) {
+    w.stop.store(true, .Relaxed)
+    for i in 0u64..w.lanes.len() { w.lanes[i].todo.close() }
+}
+
+fn Walk.release(move w: Walk) {
+    let Walk { lanes, .. } = move w
+    for lane in move lanes {
+        let Lane { todo, .. } = move lane
+        std.sync.Channel.release(move todo)
+    }
+}
+
+/// Reads one folder into `block` and adds the folders in it to `kids`. One that cannot be read is
+/// passed over, and a very long one is handed in by parts.
+priv fn Walk.read(w: Walk, l: Line, top: std.os.DirFd, path: std.bytes.Bytes, mut block: Block, mut buf: std.bytes.Bytes, mut kids: Vec<std.bytes.Bytes>)
+    needs { std.os.Libc }
+{
+    let _ = try {
+        let here: [u8] = b"."
+        let dir = top.open_dir_at_bytes(if path.len() == 0u64 { here } else { path.view_of() })?
+        defer std.os.DirFd.close_quiet(move dir)
+        block.shelve(path.view_of())
+        let stx = std.os.zero_statx()
+        let cur = std.os.DirCursor.new()
+        while cur.next(dir, mut buf, DENTS_CHUNK)? is .Some(e) {
+            let name = buf.view_range(e.name_off, e.name_off + e.name_len)
+            if !w.hidden && name[0u64] == '.' { continue }
+            let dtype = e.dtype
+            // Some disks do not say what each entry is.
+            if dtype == 0u8 && is_folder(dir, buf, e.name_off, e.name_len, mut stx) { dtype = DT_DIR }
+            block.push(name, dtype, e.ino)
+            if dtype == DT_DIR {
+                let kid = std.bytes.Bytes.with_capacity(path.len() + name.len + 1u64)
+                if path.len() > 0u64 {
+                    kid.push_bytes(path.view_of())
+                    kid.push_byte('/')
+                }
+                kid.push_bytes(name)
+                if !holds_name(w.edges, kid.view_of()) { kids.push(move kid) }
+            }
+            if (block.len() & 0xFFFu64) != 0u64 { continue }
+            if w.stop.load(.Relaxed) { break }
+            if block.len() >= BLOCK_FULL {
+                w.hand_in(l, mut block)
+                block.shelve(path.view_of())
+            }
+        }
+        true
+    } catch { _ => false }
+}
+
+priv fn is_folder(dir: std.os.DirFd, names: std.bytes.Bytes, at: u64, len: u64, mut stx: std.os.StatxBuf) -> bool needs { std.os.Libc } {
+    let ok = try { dir.borrow_dir().statx_in(names, at, len, std.os.AT_SYMLINK_NOFOLLOW, std.os.STATX_TYPE, mut stx)?; true } catch { _ => false }
+    ok && (stx.mode.to_u32() & S_IFMT) == S_IFDIR
+}
+
+/// Takes folders from a lane until every one in it has been read.
+fn walker(l: Line, w: Walk, lane: Lane, top: std.os.DirFd) needs { std.os.Libc } {
+    let block = Block {}
+    let buf = std.bytes.Bytes.with_capacity(DENTS_CHUNK)
+    let kids: Vec<std.bytes.Bytes> = []
+    // The first folder goes out at once: the next one may be in a disk that has to wake up.
+    let since: u64 = 0u64
+    while true {
+        let next: Option<std.bytes.Bytes> = match lane.todo.recv_timeout(HAND_IN_EVERY) {
+            .Ok(path) => .Some(path)
+            .Err(_) => {
+                // The others are busy with long folders, so what is known goes out meanwhile.
+                if block.len() > 0u64 { w.hand_in(l, mut block) }
+                try { .Some(lane.todo.recv()?) } catch { _ => .None }
+            }
+        }
+        let .Some(path) = move next else { break }
+        if w.stop.load(.Relaxed) { break }
+        w.read(l, top, path, mut block, mut buf, mut kids)
+        if kids.len() > 0u64 {
+            let _ = lane.left.fetch_add(kids.len(), .AcqRel)
+            for k in std.mem.replace(mut kids, []) { let _ = lane.todo.send(k.clone()) }
+        }
+        if lane.left.fetch_sub(1u64, .AcqRel) == 1u64 { lane.todo.close() }
+        let now = std.perf.now_ns()
+        if block.len() >= BLOCK_FULL || now - since > HAND_IN_EVERY {
+            w.hand_in(l, mut block)
+            since = now
+        }
+    }
+    l.tell_finder(w.far, .Part { walk: w.id, block: move block, last: true })
+}
+
+priv fn Walk.hand_in(w: Walk, l: Line, mut block: Block) {
+    l.tell_finder(w.far, .Part { walk: w.id, block: std.mem.replace(mut block, Block {}), last: false })
+}
+
+// The finder
+
+/// Sends something to one of the two finders.
+fn Line.tell_finder(l: Line, far: bool, move what: Find) { let _ = if far { l.far_finds.send(move what) } else { l.finds.send(move what) } }
+
+/// The next thing for a finder, or nothing if it does not come in `wait` nanoseconds.
+priv fn Line.for_finder(l: Line, far: bool, wait: u64) -> Option<Find> {
+    if wait == 0u64 { return if far { l.far_finds.try_recv().ok() } else { l.finds.try_recv().ok() } }
+    if far { l.far_finds.recv_timeout(wait).ok() } else { l.finds.recv_timeout(wait).ok() }
+}
+
+/// What the thread that searches keeps from one question to the next.
+struct Finder {
+    /// It searches in servers.
+    far: bool = false
+    /// The other finder has the last question, because it was about a server.
+    away: bool = false
+    seek: Seek = Seek {}
+    /// The names under `seek.root`, as they were last read to the end.
+    index: Index = Index {}
+    /// The same, as they are being read now.
+    coming: Index = Index {}
+    /// What was found in each block of the one that answers.
+    hits: Vec<Hits> = []
+    /// The results told last, and those that lack details in the order of the disk. The first
+    /// `read` of these have been asked for.
+    list: Listing = Listing {}
+    rest: Vec<u32> = []
+    read: u64 = 0u64
+    step: u64 = 16u64
+    /// The folders have to be read.
+    wanted: bool = false
+    /// The number of the walk under way, and how many of its walkers are still out.
+    walk: u64 = 0u64
+    out: u64 = 0u64
+    /// When to answer again, or 0. While the folders are read there is always more to tell.
+    tell_at: u64 = 0u64
+    /// When the last answer was, and how long it took.
+    told: u64 = 0u64
+    cost: u64 = 0u64
+    open: bool = true
+}
+
+/// Answers searches until the line is hung up. There is one for this computer, which hears every
+/// question, and another for servers.
+pub fn finder(l: Line, far: bool) needs { Sys, Wake, std.os.Libc, std.tasks.Tasks } {
+    let f = Finder { far }
+    while f.open { if f.wanted { f.send_out(l) } else { f.attend(l) } }
+}
+
+/// Sends out the walkers and attends to the window until they are all back, or nobody needs them.
+fn Finder.send_out(mut f: Finder, l: Line) needs { Sys, Wake, std.os.Libc, std.tasks.Tasks } {
+    f.wanted = false
+    f.walk += 1u64
+    f.coming = Index {}
+    f.told = std.perf.now_ns()
+    let table = mount_table()
+    let there = try {
+        let top = std.os.DirFd.open_dir_bytes(f.seek.root.view_of())?
+        defer std.os.DirFd.close_quiet(move top)
+        let w = Walk.new(f.walk, f.far, f.seek.hidden, edges(table.view_of(), f.seek.root.view_of()))
+        defer Walk.release(move w)
+        let each = if w.lanes.len() == 1u64 { WALKERS } else { WALKERS / 2u64 }
+        scope {
+            let hands = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            for i in 0u64..w.lanes.len() {
+                for _k in 0u64..each {
+                    let hand: std.tasks.Task<(), std.tasks.NoError> = fork { walker(l, w, w.lanes[i], top) }
+                    hands.push_linear(move hand)
+                }
+            }
+            f.out = hands.len()
+            f.attend(l)
+            w.call_off()
+            for hand in move hands { hand.join_ok() }
+        }
+        true
+    } catch { _ => false }
+    f.out = 0u64
+    if !there {
+        // The folder is gone, and nothing can be in it.
+        f.index = Index { whole: true }
+        f.hits.clear()
+        f.answer(l)
+    }
+}
+
+/// Takes what comes until the folders have to be read, or the last walker is back.
+fn Finder.attend(mut f: Finder, l: Line) needs { Sys, Wake, std.os.Libc, std.tasks.Tasks } {
+    let walking = f.out > 0u64
+    while f.open && !f.wanted && (!walking || f.out > 0u64) {
+        let .Some(what) = f.next(l) else { continue }
+        match move what {
+            .Seek { seek } => {
+                f.let_go(l)
+                if f.far || far_net(seek.root, l.net_list()) is .None { f.start(l, move seek) } else {
+                    f.away = true
+                    l.tell_finder(true, .Seek { seek })
+                    // In case it is still asleep.
+                    let _ = l.bell.send(true)
+                    f.rest_now()
+                    if walking { return }
+                }
+            }
+            .Look { quest, at } => { if quest == f.seek.quest { f.look(l, at) } else if f.away { l.tell_finder(true, .Look { quest, at }) } }
+            .Part { walk, block, last } => { if walk == f.walk && f.out > 0u64 { f.take_in(l, move block, last) } }
+            .Rest => {
+                f.let_go(l)
+                f.rest_now()
+                if walking { return }
+            }
+        }
+    }
+}
+
+/// The question the other finder has is over.
+priv fn Finder.let_go(mut f: Finder, l: Line) {
+    if f.away { l.tell_finder(true, .Rest) }
+    f.away = false
+}
+
+/// Nobody is asking this finder anything.
+priv fn Finder.rest_now(mut f: Finder) {
+    f.seek.quest = 0u64
+    f.rest.clear()
+    f.tell_at = 0u64
+}
+
+/// The next message, or nothing if there was something else to do first.
+fn Finder.next(mut f: Finder, l: Line) -> Option<Find> needs { Sys, Wake, std.os.Libc, std.tasks.Tasks } {
+    if l.for_finder(f.far, 0u64) is .Some(m) { return .Some(m) }
+    let wait: u64 = KEEP_FOR
+    if f.tell_at != 0u64 {
+        let now = std.perf.now_ns()
+        if now >= f.tell_at {
+            f.answer(l)
+            return .None
+        }
+        wait = f.tell_at - now
+    } else if f.out == 0u64 && f.read < f.rest.len() {
+        f.read_on(l)
+        return .None
+    }
+    if l.for_finder(f.far, wait) is .Some(m) { return .Some(m) }
+    if (if f.far { l.far_finds.is_closed() } else { l.finds.is_closed() }) { f.open = false }
+    else if wait == KEEP_FOR && f.out == 0u64 && f.seek.quest == 0u64 {
+        // Nobody came back to the search.
+        f.index = Index {}
+        f.hits = []
+        f.list = Listing {}
+    }
+    .None
+}
+
+/// A new question. The names already read answer it, unless they are of another folder.
+fn Finder.start(mut f: Finder, l: Line, move seek: Seek) needs { Sys, Wake, std.os.Libc, std.tasks.Tasks } {
+    let same = seek.root == f.seek.root && seek.hidden == f.seek.hidden
+    f.seek = move seek
+    f.hits.clear()
+    f.rest.clear()
+    f.read = 0u64
+    f.tell_at = 0u64
+    if !same { f.index = Index {} }
+    f.wanted = !same || f.seek.fresh || !f.index.whole && f.out == 0u64
+    if f.index.whole || !f.wanted { f.answer(l) }
+}
+
+/// What a walker read.
+fn Finder.take_in(mut f: Finder, l: Line, move block: Block, last: bool) needs { Sys, Wake, std.os.Libc, std.tasks.Tasks } {
+    f.coming.add(move block)
+    if !f.index.whole && f.tell_at == 0u64 { f.tell_at = f.told + std.num.max(TELL_EVERY, f.cost * 8u64) }
+    if !last { return }
+    f.out -= 1u64
+    if f.out > 0u64 { return }
+    // What was found in the names of before does not count for these.
+    if f.index.whole { f.hits.clear() }
+    f.index = std.mem.replace(mut f.coming, Index {})
+    f.index.whole = true
+    f.answer(l)
+}
+
+/// Tells what the names read so far have for the question.
+fn Finder.answer(mut f: Finder, l: Line) needs { Sys, Wake, std.os.Libc, std.tasks.Tasks } {
+    f.tell_at = 0u64
+    // A newer question is already on its way.
+    if l.quest.load(.Relaxed) > f.seek.quest || f.seek.quest == 0u64 { return }
+    let began = std.perf.now_ns()
+    let words = Words.of(f.seek.query)
+    let whole = f.index.whole
+    f.list = Listing {}
+    let total: u64 = 0u64
+    if !words.is_empty() {
+        if whole { f.list = gather(f.index, words, mut f.hits) } else { f.list = gather(f.coming, words, mut f.hits) }
+        for h in f.hits { total += h.at.len() }
+        total -= f.first_look(l)
+    }
+    f.rest = f.list.missing()
+    f.read = 0u64
+    f.told = std.perf.now_ns()
+    f.cost = f.told - began
+    let page = Page { path: f.seek.root.clone(), roots: [f.seek.root.clone()], list: f.list.clone(), took: f.cost, shown: f.told - std.num.min(f.seek.began, f.told), whole: f.rest.len() == 0u64 }
+    page.list.spot = []
+    l.say(.Found { quest: f.seek.quest, page: move page, total, seen: if whole { f.index.count } else { f.coming.count }, done: f.out == 0u64 && !f.wanted })
+}
+
+priv fn gather(ix: Index, words: Words, mut hits: Vec<Hits>) -> Listing needs { std.tasks.Tasks } {
+    look_through(ix, words, mut hits)
+    list_of(ix, best_of(ix, hits, MOST))
+}
+
+/// The details of the first results, if memory has them. Returns how many are no longer there.
+priv fn Finder.first_look(mut f: Finder, l: Line) -> u64 needs { Sys, std.os.Libc, std.tasks.Tasks } {
+    let _ = try {
+        let top = std.os.DirFd.open_dir_bytes(f.seek.root.view_of())?
+        defer std.os.DirFd.close_quiet(move top)
+        f.list.guard = l.guard(top, f.far)
+        f.list.look_first(top, l.pace)
+        true
+    } catch { _ => false }
+    let gone: u64 = 0u64
+    for i in 0u64..f.list.len() { if (f.list.meta[i].flags & IS_GONE) != 0u8 { gone += 1u64 } }
+    gone
+}
+
+/// Reads the details of the results on screen, a few at a time so that a newer question does not wait.
+priv fn Finder.look(mut f: Finder, l: Line, at: Vec<u32>) needs { Sys, Wake, std.os.Libc, std.tasks.Tasks } {
+    let left: Vec<u32> = []
+    for i in at { if i.to_u64() < f.list.len() && !f.list.meta[i.to_u64()].known { left.push(i) } }
+    left.sort_by({ a, b => f.list.spot[a.to_u64()].cmp(f.list.spot[b.to_u64()]) })
+    let i: u64 = 0u64
+    while i < left.len() && l.quest.load(.Relaxed) <= f.seek.quest {
+        let to = std.num.min(i + 8u64, left.len())
+        f.read_these(l, left[i..to].to_vec(), false)
+        i = to
+    }
+}
+
+/// Reads the next details nobody has asked for yet.
+priv fn Finder.read_on(mut f: Finder, l: Line) needs { Sys, Wake, std.os.Libc, std.tasks.Tasks } {
+    let before = std.perf.now_ns()
+    let to = std.num.min(f.read + f.step, f.rest.len())
+    let part = f.rest[f.read..to].to_vec()
+    f.read = to
+    f.read_these(l, move part, to == f.rest.len())
+    let spent = std.perf.now_ns() - before
+    if spent < 8u64 * MS && f.step < 4_096u64 { f.step *= 4u64 } else if spent > 45u64 * MS && f.step > 4u64 { f.step /= 2u64 }
+}
+
+priv fn Finder.read_these(mut f: Finder, l: Line, move at: Vec<u32>, last: bool) needs { Sys, Wake, std.os.Libc, std.tasks.Tasks } {
+    let n = at.len()
+    let _ = try {
+        let top = std.os.DirFd.open_dir_bytes(f.seek.root.view_of())?
+        defer std.os.DirFd.close_quiet(move top)
+        let meta = f.list.look_at(top, at[0u64..n], true, std.u64.MAX)
+        f.list.put(at[0u64..n], meta)
+        l.say(.Looked { quest: f.seek.quest, at: move at, meta: move meta, last })
+        true
+    } catch { _ => false }
+}

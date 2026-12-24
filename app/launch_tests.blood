@@ -1,0 +1,18 @@
+namespace explorer
+
+test "files on the clipboard, in both ways" {
+    let p = Parcel.of([std.path.OsPath.from_str("/a b"), std.path.OsPath.from_bytes(b"/c\xFF")], true)
+    assert shown_name(p.list.view_of()) == "file:///a%20b\r\nfile:///c%FF\r\n"
+    assert shown_name(p.gnome.view_of()) == "cut\nfile:///a%20b\nfile:///c%FF"
+    // What we write is what we read.
+    let back = held_in(shown_name(p.gnome.view_of()))
+    assert back.cut
+    assert back.paths.len() == 2u64
+    assert back.paths[1u64] == std.path.OsPath.from_bytes(b"/c\xFF")
+}
+
+test "an address carries any file name" {
+    assert address(b"/home/yo/a b.txt") == "file:///home/yo/a%20b.txt"
+    assert address("/tmp/año #1?.png") == "file:///tmp/a%C3%B1o%20%231%3F.png"
+    assert address(b"/x/\xFF%41") == "file:///x/%FF%2541"
+}

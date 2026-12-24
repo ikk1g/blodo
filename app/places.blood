@@ -1,0 +1,212 @@
+/// The side bar's contents: the user's own folders and the disks.
+namespace explorer
+
+pub struct Place { label: str, path: std.path.OsPath }
+
+pub struct Drive {
+    label: str
+    path: std.path.OsPath
+    used: u64
+    /// What the user may still fill.
+    free: u64
+    /// It is another computer's, which is asked apart how full it is.
+    far: bool = false
+    /// When it was asked, until it answers. 0 once it has.
+    asked: u64 = 0u64
+}
+
+/// How full the disk is, from 0 to 1, as `df` counts it: space kept for root is not free.
+pub fn Drive.fill(d: Drive) -> f32 {
+    let all = d.used + d.free
+    if all == 0u64 { 0.0 } else { (d.used.to_f64() / all.to_f64()).to_f32() }
+}
+
+/// A server that takes longer than this to say how full it is seems not to be there.
+pub const SILENT_AFTER: u64 = 3_000u64 * MS
+
+/// Whether nothing is heard of a server.
+pub fn Drive.silent(d: Drive, now: u64) -> bool { d.asked != 0u64 && now >= d.asked + SILENT_AFTER }
+
+/// One line of `/proc/self/mountinfo`.
+pub struct Mount { path: std.path.OsPath, kind: str, source: str }
+
+/// The mounts worth showing: real disks and network folders, once each, the system first.
+pub fn useful_mounts(table: [u8]) -> Vec<Mount> {
+    let out: Vec<Mount> = []
+    let from: u64 = 0u64
+    while from < table.len {
+        let end = std.bytes.find_byte(table, from, table.len, '\n')
+        if read_mount(table[from..end]) is .Some(m) && is_useful(m) {
+            let seen = false
+            for i in 0u64..out.len() {
+                if out[i].source == m.source {
+                    seen = true
+                    // The same disk can be mounted twice: its shortest path stands for it.
+                    if m.path.len() < out[i].path.len() { out[i] = m.clone() }
+                }
+            }
+            if !seen { out.push(m.clone()) }
+        }
+        from = end + 1u64
+    }
+    out.sort_by({ a, b => std.bytes.cmp(a.path.view_of(), b.path.view_of()) })
+    out
+}
+
+/// Fields: id, parent, device, root, path, options, any number of extras, "-", kind, source.
+fn read_mount(line: [u8]) -> Option<Mount> {
+    let words: Vec<std.bytes.Bytes> = []
+    let i: u64 = 0u64
+    while i < line.len {
+        let end = std.bytes.find_byte(line, i, line.len, ' ')
+        words.push(from_octal(line[i..end]))
+        i = end + 1u64
+    }
+    let dash: u64 = 6u64
+    while dash < words.len() && !std.bytes.eq(words[dash].view_of(), b"-") { dash += 1u64 }
+    if dash + 2u64 >= words.len() { return .None }
+    .Some(Mount {
+        path: std.path.OsPath.from_bytes(words[4u64].view_of())
+        kind: shown_name(words[dash + 1u64].view_of())
+        source: shown_name(words[dash + 2u64].view_of())
+    })
+}
+
+/// The kernel writes a space in a path as \040.
+priv fn from_octal(text: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(text.len)
+    let i: u64 = 0u64
+    while i < text.len {
+        if text[i] == '\\' && i + 3u64 < text.len {
+            let n = ((text[i + 1u64] & 7u8) << 6u8) | ((text[i + 2u64] & 7u8) << 3u8) | (text[i + 3u64] & 7u8)
+            out.push_byte(n)
+            i += 4u64
+        } else {
+            out.push_byte(text[i])
+            i += 1u64
+        }
+    }
+    out
+}
+
+/// What is mounted under a folder, as paths from it.
+pub struct Edges {
+    /// Every place where something else begins.
+    all: Vec<std.bytes.Bytes> = []
+    /// Those among them that are disks of this computer.
+    disks: Vec<std.bytes.Bytes> = []
+}
+
+/// Where a search in `root` meets other disks. It goes on in those of this computer, and leaves out
+/// what the system only pretends are files and what comes through the network.
+pub fn edges(table: [u8], root: [u8]) -> Edges {
+    let out = Edges {}
+    let from: u64 = 0u64
+    while from < table.len {
+        let end = std.bytes.find_byte(table, from, table.len, '\n')
+        let line = table[from..end]
+        from = end + 1u64
+        let .Some(m) = read_mount(line) else { continue }
+        let path = m.path.view_of()
+        // What the system keeps in memory is like any other folder.
+        if m.kind == "tmpfs" || path.len <= root.len || !is_under(path, root) { continue }
+        let rel = path[(if root.len == 1u64 { 1u64 } else { root.len + 1u64 })..path.len]
+        if !holds_name(out.all, rel) { out.all.push(bytes_of(rel)) }
+        if std.text.starts_with(m.source, "/dev/") && m.kind != "squashfs" && !holds_name(out.disks, rel) { out.disks.push(bytes_of(rel)) }
+    }
+    out
+}
+
+fn holds_name(list: Vec<std.bytes.Bytes>, name: [u8]) -> bool {
+    for b in list { if std.bytes.eq(b.view_of(), name) { return true } }
+    false
+}
+
+priv fn is_useful(m: Mount) -> bool {
+    let p = m.path.view_of()
+    for hidden in ["/boot", "/efi", "/snap/", "/var/lib/"] {
+        if std.bytes.starts_with(p, hidden) { return false }
+    }
+    if std.bytes.starts_with(p, b"/run/") && !std.bytes.starts_with(p, b"/run/media/") { return false }
+    if m.kind == "squashfs" { return false }
+    std.text.starts_with(m.source, "/dev/") || is_far(m) && m.kind != "autofs"
+}
+
+/// How full what hangs at `path` is, or nothing if it does not say.
+fn fullness(path: std.path.OsPath) -> Option<(u64, u64)> needs { Sys } {
+    let st = StatVfs {}
+    let ok = try { let _ = Sys.statvfs(c_path(path.view_of()).view_of(), mut st)?; true } catch { _ => false }
+    if ok { .Some(((st.blocks - st.bfree) * st.frsize, st.bavail * st.frsize)) } else { .None }
+}
+
+/// Asks each disk how full it is. A disk that does not answer is left out, and servers are not asked.
+pub fn drives(table: [u8]) -> Vec<Drive> needs { Sys } {
+    let out: Vec<Drive> = []
+    for m in useful_mounts(table) {
+        let d = Drive { label: if m.path.len() == 1u64 { "sistema" } else { shown_name(leaf(m.path)) }, path: m.path.clone(), used: 0u64, free: 0u64, far: is_far(m) }
+        if !d.far {
+            let .Some((used, free)) = fullness(m.path) else { continue }
+            if used + free == 0u64 { continue }
+            d.used = used
+            d.free = free
+        }
+        out.push(move d)
+    }
+    out
+}
+
+/// The user's folders that exist, under the names Spanish desktops give them. One that is in a
+/// server is taken for granted.
+pub fn places(home: str, nets: Vec<std.bytes.Bytes>) -> Vec<Place> needs { Sys, std.os.Libc } {
+    let text = std.bytes.Bytes.new()
+    let _ = try { std.os.read_file("$home/.config/user-dirs.dirs", mut text)?; true } catch { _ => false }
+    let out: Vec<Place> = [Place { label: "inicio", path: std.path.OsPath.from_str(home) }]
+    for p in user_dirs(text.view_of(), home) {
+        if p.path.view_of().len <= home.len { continue }
+        if far_net(p.path, nets) is .Some(_) || look(p.path.view_of(), true) is .Some(_) { out.push(p.clone()) }
+    }
+    out
+}
+
+priv struct UserDir { key: str, label: str, usual: str }
+
+/// Reads `user-dirs.dirs`, whose lines are like XDG_DOWNLOAD_DIR="$HOME/Downloads".
+pub fn user_dirs(text: [u8], home: str) -> Vec<Place> {
+    let out: Vec<Place> = []
+    for d in [
+        UserDir { key: "DESKTOP", label: "escritorio", usual: "Desktop" }
+        UserDir { key: "DOWNLOAD", label: "descargas", usual: "Downloads" }
+        UserDir { key: "DOCUMENTS", label: "documentos", usual: "Documents" }
+        UserDir { key: "PICTURES", label: "imágenes", usual: "Pictures" }
+        UserDir { key: "MUSIC", label: "música", usual: "Music" }
+        UserDir { key: "VIDEOS", label: "vídeos", usual: "Videos" }
+        UserDir { key: "PROJECTS", label: "proyectos", usual: "Projects" }
+    ] {
+        let path = "$home/${d.usual}"
+        let mark = "XDG_${d.key}_DIR=\""
+        let at = std.bytes.find(text, 0u64, text.len, mark)
+        if at < text.len {
+            let from = at + mark.len
+            let value = std.text.from_utf8_lossy(text[from..std.bytes.find_byte(text, from, text.len, '"')])
+            path = std.text.replace(value, "$$HOME", home)
+        }
+        out.push(Place { label: d.label.clone(), path: std.path.OsPath.from_str(path) })
+    }
+    out
+}
+
+/// The folders where each disk of this computer keeps what was thrown away. `own` is the user's own trash.
+pub fn bins(own: std.path.OsPath, disks: Vec<Drive>) -> Vec<std.path.OsPath> needs { Sys } {
+    let mine = own.join(b"files")
+    let out: Vec<std.path.OsPath> = if look(mine.view_of(), true) is .Some(_) { [mine] } else { [] }
+    for d in disks { if !d.far { for b in disk_bins(d.path) { out.push(b.clone()) } } }
+    out
+}
+
+/// The trashes at the top of a disk.
+fn disk_bins(top: std.path.OsPath) -> Vec<std.path.OsPath> needs { Sys } {
+    let uid = Sys.getuid()
+    let out: Vec<std.path.OsPath> = []
+    for way in [".Trash-$uid/files", ".Trash/$uid/files"] { if look(top.join(way).view_of(), true) is .Some(_) { out.push(top.join(way)) } }
+    out
+}

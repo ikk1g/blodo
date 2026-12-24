@@ -1,0 +1,175 @@
+/// Searching in subfolders, as the window sees it. What is found takes the place of the folder on
+/// screen while the folder's own page waits aside, so everything that works on a list works on it.
+namespace explorer
+
+pub struct Hunt {
+    /// The filter goes through every folder under this one too.
+    on: bool = false
+    /// The folder itself, while what was found is in its place.
+    under: Option<Page> = .None
+    /// The entry the user was on in the folder, and how far down.
+    name: std.bytes.Bytes = std.bytes.Bytes.new()
+    scroll: f64 = 0.0
+    /// The same in what will be found, when the user comes back to a search.
+    aim: std.bytes.Bytes = std.bytes.Bytes.new()
+    aim_scroll: f64 = 0.0
+    /// The next answer is for other words, so it is shown from its top.
+    top: bool = true
+    /// The newest question has an answer.
+    answered: bool = false
+    /// How many were found, how many names were looked at, and whether that is all.
+    total: u64 = 0u64
+    seen: u64 = 0u64
+    done: bool = false
+}
+
+/// Whether the list holds what a search found, and not the folder itself. Its names are paths then.
+pub fn App.finds(a: App) -> bool { a.hunt.under is .Some(_) }
+
+/// Whether the filter says anything to look for.
+priv fn App.has_words(a: App) -> bool { !Words.of(a.query.value).is_empty() }
+
+/// The last part of a name that may be a path.
+pub fn last_part(name: [u8]) -> [u8] {
+    if std.bytes.rfind_byte(name, '/') is .Some(slash) { name[slash + 1u64..name.len] } else { name }
+}
+
+/// Takes the filter to every folder under this one.
+pub fn App.dig(mut a: App) {
+    if a.in_bin() || a.hunt.on || !(a.trip is .None) { return }
+    let e = if a.count > 0u64 { a.entry_at(a.cursor) } else { NONE }
+    a.hunt = Hunt { on: true, name: if e == NONE { std.bytes.Bytes.new() } else { bytes_of(a.page.list.name(e)) }, scroll: a.scroll }
+    a.seek(false)
+}
+
+/// Asks for what the filter says now. `fresh` reads the folders again.
+fn App.seek(mut a: App, fresh: bool) {
+    a.quest += 1u64
+    a.hunt.answered = false
+    a.first.clear()
+    a.wants.push(.Seek { seek: Seek { quest: a.quest, root: a.page.path.clone(), query: a.query.value.clone(), hidden: a.hidden, fresh, began: a.now } })
+}
+
+/// Other words to look for.
+fn App.seek_words(mut a: App) {
+    if !a.has_words() { a.surface() }
+    a.hunt.top = true
+    a.seek(false)
+}
+
+/// Puts the folder itself back on screen, where the user left it.
+priv fn App.surface(mut a: App) {
+    if a.hunt.under.take() is .Some(page) {
+        a.page = move page
+        a.start_over()
+        a.cursor = NONE
+        a.anchor = NONE
+        a.lay_out()
+        if a.hunt.name.len() > 0u64 && a.page.list.find(a.hunt.name.view_of()) is .Some(e) && a.row_of(e) != NONE { a.pick_only(a.row_of(e)) }
+        a.scroll = a.hunt.scroll
+        a.goal = a.scroll
+        a.reveal(a.cursor)
+        a.clamp()
+        // It may have been left before its details came.
+        if !a.page.whole && !a.waiting { a.read_again() }
+    } else { a.lay_out() }
+}
+
+/// Back to this folder alone. The filter goes, unless it `stays`.
+pub fn App.stop_hunt(mut a: App, stays: bool) {
+    if !a.hunt.on { return }
+    if !stays { a.query.set("") }
+    a.surface()
+    a.forget_hunt()
+}
+
+/// Nobody waits for what is being searched.
+fn App.forget_hunt(mut a: App) {
+    if !a.hunt.on { return }
+    a.hunt = Hunt {}
+    a.quest += 1u64
+    a.wants.push(.Rest)
+}
+
+/// Shows what a search has found. True if the window has to be drawn again.
+fn App.found(mut a: App, quest: u64, move page: Page, total: u64, seen: u64, done: bool) -> bool {
+    if quest != a.quest || !a.hunt.on { return false }
+    a.hunt.total = total
+    a.hunt.seen = seen
+    a.hunt.done = done
+    a.hunt.answered = true
+    if !a.has_words() { return true }
+    a.first.clear()
+    // While the user has not moved, the best result is the one chosen, even if a better one comes.
+    let still = a.cursor == 0u64 && a.count == 1u64 && a.scroll == 0.0 && a.goal == 0.0 && a.expect.len() == 0u64 && a.mode is .Browse
+    if a.finds() && !a.hunt.top && !still {
+        // What an operation left may only be found once the folders have been read again.
+        let later: Vec<std.bytes.Bytes> = if done { [] } else { a.expect.clone() }
+        a.renew(move page)
+        a.expect = move later
+        return true
+    }
+    let old = std.mem.replace(mut a.page, move page)
+    if !a.finds() {
+        a.hunt.under = .Some(move old)
+        a.partial = false
+    }
+    a.hunt.top = false
+    a.start_over()
+    a.cursor = NONE
+    a.anchor = NONE
+    a.lay_out()
+    a.scroll = 0.0
+    a.goal = 0.0
+    if a.hunt.aim.len() > 0u64 {
+        if a.page.list.find(a.hunt.aim.view_of()) is .Some(e) && a.row_of(e) != NONE {
+            a.pick_only(a.row_of(e))
+            a.scroll = a.hunt.aim_scroll
+            a.goal = a.scroll
+            a.reveal(a.cursor)
+            a.hunt.aim.clear()
+            return true
+        }
+        // It may still come.
+        if done { a.hunt.aim.clear() } else { a.hunt.top = true }
+    }
+    if a.rows.len() > 0u64 { a.pick_only(0u64) }
+    true
+}
+
+/// Takes in details of what was found.
+fn App.looked(mut a: App, quest: u64, at: Vec<u32>, meta: Vec<Meta>, last: bool) -> bool {
+    if quest != a.quest || !a.finds() { return false }
+    let before = a.missing_here()
+    let gone = false
+    for m in meta { if (m.flags & IS_GONE) != 0u8 { gone = true } }
+    a.page.list.put(at[0u64..at.len()], meta)
+    if a.count > 0u64 { a.tally() }
+    if last {
+        a.page.whole = true
+        // Now they can be put in order.
+        if !(a.sort.by is .Name) { gone = true }
+    }
+    if gone { a.lay_out() }
+    gone || a.missing_here() != before
+}
+
+/// To the folder a result is in, with the result selected.
+pub fn App.go_to_result(mut a: App) {
+    if !a.finds() || a.count == 0u64 { return }
+    let path = a.page.entry(a.picks()[0u64])
+    a.travel(Trip { path: parent_of(path), name: bytes_of(leaf(path)) })
+}
+
+/// What the foot says of a search.
+pub fn App.hunt_text(a: App) -> str {
+    let seen = count_text(a.hunt.seen)
+    if !a.has_words() {
+        return if a.hunt.done { "escribe qué buscar entre los $seen nombres de esta carpeta y sus subcarpetas" } else { "leyendo las subcarpetas, $seen nombres…" }
+    }
+    if !a.finds() { return "buscando en las subcarpetas…" }
+    let found = count_of(a.hunt.total, "encontrado", "encontrados")
+    if !a.hunt.done { return "$found por ahora, buscando entre $seen…" }
+    let list = a.page.list.len()
+    if a.hunt.total > list { "$found entre $seen, se ven los ${count_text(list)} mejores" } else { "$found entre $seen" }
+}

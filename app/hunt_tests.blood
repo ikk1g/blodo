@@ -1,0 +1,248 @@
+namespace explorer
+
+/// What the finder says to the newest question: these results, as paths, best first.
+priv fn found_now(mut a: App, names: Vec<str>, done: bool) -> bool {
+    let page = page_of("/casa", names)
+    // The finder's order is its own.
+    for i in 0u64..page.list.len() { page.list.by_name[i] = i.to_u32() }
+    page.list.dirs = 0u64
+    a.hear(.Found { quest: a.quest, page: move page, total: names.len(), seen: 1_000u64, done })
+}
+
+/// A search for "nota" from the home folder.
+priv fn hunting() -> App {
+    let a = opened(["docs/", "fotos/", "lista", "zeta"])
+    a.press(100.0, row_top(1u64), .Left, 1u32, PLAIN_KEYS)
+    a.wants.clear()
+    a.key(.Char { ch: 102u32 }, ui.Mods { cmd: true })
+    for c in ["n", "o", "t", "a"] { a.type_in(c) }
+    a.wants.clear()
+    let _ = found_now(mut a, ["nota", "docs/nota 1", "docs/nota 2", "fotos/mi nota"], true)
+    a
+}
+
+test "nothing here is called that, so enter looks in the subfolders" {
+    let a = opened(["docs/", "zeta"])
+    a.type_in("nota")
+    assert screen(a) == ""
+    a.key(.Enter, PLAIN_KEYS)
+    assert wishes(mut a) == "busca 'nota' en /casa"
+    assert a.hunt.on
+    // Until there is an answer the folder is still the one on screen.
+    assert !a.finds()
+    assert a.hunt_text() == "buscando en las subcarpetas…"
+    assert found_now(mut a, ["docs/nota"], false)
+    assert screen(a) == "[docs/nota]"
+    assert a.summary() == "1 encontrado por ahora, buscando entre 1000…   1 elegido, 9 B"
+    let _ = found_now(mut a, ["docs/nota"], true)
+    assert a.summary() == "1 encontrado entre 1000   1 elegido, 9 B"
+}
+
+test "searching starts empty, answers each letter, and escape brings the folder back" {
+    let a = opened(["docs/", "fotos/", "lista", "zeta"])
+    a.press(100.0, row_top(1u64), .Left, 1u32, PLAIN_KEYS)
+    a.wants.clear()
+    a.key(.Char { ch: 102u32 }, ui.Mods { cmd: true })
+    assert a.focus is .Query
+    assert wishes(mut a) == "busca '' en /casa"
+    // With no words yet the folder stays.
+    assert found_now(mut a, [], true)
+    assert screen(a) == "docs [fotos] lista zeta"
+    a.type_in("n")
+    assert wishes(mut a) == "busca 'n' en /casa"
+    let _ = found_now(mut a, ["nota", "docs/nota"], true)
+    assert screen(a) == "[nota] docs/nota"
+    a.type_in("x")
+    // What was found before stays until the next answer.
+    assert screen(a) == "[nota] docs/nota"
+    let _ = found_now(mut a, [], true)
+    assert screen(a) == ""
+    // Taking the letters away brings the folder back, and the search goes on.
+    a.key(.Backspace, PLAIN_KEYS)
+    a.key(.Backspace, PLAIN_KEYS)
+    assert screen(a) == "docs [fotos] lista zeta"
+    assert a.hunt.on
+    a.type_in("z")
+    let _ = found_now(mut a, ["zeta"], true)
+    a.wants.clear()
+    a.key(.Escape, PLAIN_KEYS)
+    assert screen(a) == "docs [fotos] lista zeta"
+    assert !a.hunt.on
+    assert a.query.value == ""
+    assert wishes(mut a) == "deja de buscar"
+}
+
+test "an old answer does not show" {
+    let a = hunting()
+    let old = a.quest
+    a.type_in(" 1")
+    assert !a.hear(.Found { quest: old, page: page_of("/casa", ["vieja"]), total: 1u64, seen: 1u64, done: true })
+    assert screen(a) == "[nota] docs/nota 1 docs/nota 2 fotos/mi nota"
+    a.key(.Escape, PLAIN_KEYS)
+    // Nor one that comes once the search is over.
+    assert !a.hear(.Found { quest: old + 1u64, page: page_of("/casa", ["vieja"]), total: 1u64, seen: 1u64, done: true })
+    assert screen(a) == "docs [fotos] lista zeta"
+}
+
+test "while better results come, the first stays chosen unless the user moved" {
+    let a = hunting()
+    let _ = found_now(mut a, ["notas/", "nota", "docs/nota 1"], false)
+    assert screen(a) == "[notas] nota docs/nota 1"
+    a.key(.Down, PLAIN_KEYS)
+    a.key(.Down, PLAIN_KEYS)
+    assert screen(a) == "notas nota [docs/nota 1]"
+    let _ = found_now(mut a, ["a/nota", "docs/nota 1", "nota"], true)
+    assert screen(a) == "a/nota [docs/nota 1] nota"
+    // Other words start from the top again.
+    a.type_in(" 1")
+    let _ = found_now(mut a, ["docs/nota 1", "nota 10"], true)
+    assert screen(a) == "[docs/nota 1] nota 10"
+}
+
+test "every action takes a result by its whole path" {
+    let a = hunting()
+    a.key(.Down, PLAIN_KEYS)
+    a.key(.Enter, PLAIN_KEYS)
+    assert wishes(mut a) == "abre /casa/docs/nota 1"
+    assert said(a) == "abriendo nota 1"
+    a.key(.Char { ch: 99u32 }, ui.Mods { cmd: true })
+    assert wishes(mut a) == "guarda /casa/docs/nota 1 para copiar"
+    a.key(.Down, ui.Mods { shift: true })
+    a.key(.Delete, PLAIN_KEYS)
+    assert wishes(mut a) == "tira /casa/docs/nota 1+/casa/docs/nota 2"
+    // A result that was cut looks cut, and so does the folder's own entry.
+    a.pick_only(3u64)
+    a.key(.Char { ch: 120u32 }, ui.Mods { cmd: true })
+    assert a.faded[3u64] && !a.faded[0u64]
+}
+
+test "renaming a result changes only its last part" {
+    let a = hunting()
+    a.pick_only(3u64)
+    a.act(.Rename)
+    assert a.field.value == "mi nota"
+    a.field.set("tu/nota")
+    a.accept()
+    assert said(a) == "el nombre no puede llevar /"
+    a.field.set("tu nota")
+    a.accept()
+    assert wishes(mut a) == "renombra /casa/fotos/mi nota a tu nota"
+    // Once done, the folder and its subfolders are read again, and the new name ends up selected.
+    let _ = a.hear(.Done { id: 1u64, outcome: Outcome { text: "hecho", bad: false, undo: .Move { pairs: [Moved { from: path("/casa/fotos/mi nota"), to: path("/casa/fotos/tu nota") }] }, dir: path("/casa/fotos"), names: [bytes_of("tu nota")] } })
+    assert wishes(mut a) == "lee /casa, busca 'nota' en /casa otra vez, discos"
+    // The first answer comes from what was in memory.
+    let _ = found_now(mut a, ["nota", "docs/nota 1", "docs/nota 2"], false)
+    assert screen(a) == "nota docs/nota 1 docs/nota 2"
+    let _ = found_now(mut a, ["nota", "docs/nota 1", "docs/nota 2", "fotos/tu nota"], true)
+    assert screen(a) == "nota docs/nota 1 docs/nota 2 [fotos/tu nota]"
+}
+
+test "going to a result and back brings the search back" {
+    let a = hunting()
+    a.key(.Down, PLAIN_KEYS)
+    a.key(.Down, PLAIN_KEYS)
+    a.key(.Enter, ui.Mods { cmd: true })
+    assert wishes(mut a) == "lee /casa/docs"
+    answer(mut a, "/casa/docs", ["nota 1", "nota 2"], 2)
+    assert screen(a) == "nota 1 [nota 2]"
+    assert !a.hunt.on
+    assert a.query.value == ""
+    a.wants.clear()
+
+    a.go_back()
+    assert a.page.path == path("/casa")
+    assert a.query.value == "nota"
+    assert wishes(mut a) == "busca 'nota' en /casa otra vez, lee /casa"
+    // The folder's own list, not what was found in it, is what was remembered.
+    assert screen(a) == "docs fotos lista zeta"
+    let _ = found_now(mut a, ["nota", "docs/nota 1"], false)
+    // The one the user was on has not come yet.
+    assert screen(a) == "[nota] docs/nota 1"
+    let _ = found_now(mut a, ["nota", "docs/nota 1", "docs/nota 2"], true)
+    assert screen(a) == "nota docs/nota 1 [docs/nota 2]"
+    a.key(.Escape, PLAIN_KEYS)
+    assert screen(a) == "docs fotos lista zeta"
+    a.go_ahead()
+    assert a.page.path == path("/casa/docs")
+}
+
+test "a result in the folder itself can be gone to" {
+    let a = hunting()
+    a.act(.Reveal)
+    assert wishes(mut a) == "lee /casa"
+    answer(mut a, "/casa", ["docs/", "nota"], 1)
+    assert screen(a) == "docs [nota]"
+    a.go_back()
+    assert a.query.value == "nota"
+}
+
+test "the folder read again under a search waits for its turn" {
+    let a = hunting()
+    a.changed([1])
+    a.now += 200u64 * MS
+    let _ = a.tick(0u64)
+    // Only the folder: going through all its subfolders each time would never end.
+    assert wishes(mut a) == "lee /casa"
+    answer(mut a, "/casa", ["docs/", "fotos/", "lista", "nueva", "zeta"], 1)
+    assert screen(a) == "[nota] docs/nota 1 docs/nota 2 fotos/mi nota"
+    a.key(.Escape, PLAIN_KEYS)
+    assert screen(a) == "docs [fotos] lista nueva zeta"
+    // Asked for by hand, everything is read.
+    let b = hunting()
+    b.key(.F { n: 5u8 }, PLAIN_KEYS)
+    assert wishes(mut b) == "lee /casa, busca 'nota' en /casa otra vez"
+}
+
+test "what is made during a search shows in the folder" {
+    let a = hunting()
+    a.act(.NewFolder)
+    assert !a.hunt.on
+    assert screen(a) == "docs [fotos] lista zeta"
+    assert wishes(mut a) == "deja de buscar, crea en /casa"
+}
+
+test "the foot's button takes the search to the subfolders and back to a filter" {
+    let a = opened(["docs/", "nota", "nota b"])
+    a.type_in("nota")
+    assert screen(a) == "[nota] nota b"
+    a.take(.Dig { on: true })
+    let _ = found_now(mut a, ["nota", "nota b", "docs/nota"], true)
+    assert a.rows.len() == 3u64
+    a.take(.Dig { on: false })
+    assert !a.hunt.on
+    assert a.query.value == "nota"
+    assert a.rows.len() == 2u64
+}
+
+test "details of results come later, and then the order by size holds" {
+    let a = hunting()
+    let page = page_of("/casa", ["a/nota", "nota", "b/c/nota"])
+    for i in 0u64..3u64 { page.list.meta[i] = Meta {} }
+    page.whole = false
+    let _ = a.hear(.Found { quest: a.quest, page: move page, total: 3u64, seen: 9u64, done: true })
+    a.look_first()
+    assert wishes(mut a) == "detalles de 3 hallados"
+    a.look_first()
+    assert wishes(mut a) == ""
+    a.sort = Sort { by: .Size, down: true }
+    assert a.hear(.Looked { quest: a.quest, at: [0u32, 1u32], meta: [Meta { size: 5u64, known: true }, Meta { size: 7u64, known: true }], last: false })
+    assert a.hear(.Looked { quest: a.quest, at: [2u32], meta: [Meta { size: 9u64, known: true }], last: true })
+    assert a.page.whole
+    assert shown_name(a.page.list.name(a.entry_at(0u64))) == "b/c/nota"
+    // One that is no longer there leaves the list.
+    let _ = a.hear(.Looked { quest: a.quest, at: [1u32], meta: [Meta { flags: IS_GONE, known: true }], last: true })
+    assert a.rows.len() == 2u64
+}
+
+test "searching is not for the trash" {
+    let a = opened(["a"])
+    a.go(std.path.OsPath.new())
+    let _ = a.hear(.Folder { turn: a.turn, page: Page { path: std.path.OsPath.new(), roots: [], list: Listing {}, whole: true }, watch: -1 })
+    a.wants.clear()
+    a.key(.Char { ch: 102u32 }, ui.Mods { cmd: true })
+    assert a.focus is .Query
+    assert !a.hunt.on
+    a.type_in("x")
+    a.key(.Enter, PLAIN_KEYS)
+    assert wishes(mut a) == ""
+}

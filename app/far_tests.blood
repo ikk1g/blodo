@@ -1,0 +1,154 @@
+namespace explorer
+
+priv const SERVERS: str = "42 1 259:5 / / rw,noatime shared:1 - ext4 /dev/nvme0n1p5 rw
+80 42 8:33 / /run/media/ana/mi\\040disco rw - fuseblk /dev/sdc1 rw
+81 42 0:61 / /mnt/nas rw shared:9 - nfs4 nas:/datos rw
+82 42 0:62 / /home/ana/mi\\040nube rw - fuse.rclone nube: rw
+83 42 0:80 / /run/user/1000/doc rw - fuse.portal portal rw
+84 42 0:81 / /mnt/nas rw - nfs4 nas:/otra rw
+"
+
+test "servers are told from disks" {
+    let out = ""
+    for n in far_roots(SERVERS) { out.push("${shown_name(n.view_of())}; ") }
+    assert out == "/mnt/nas; /home/ana/mi nube; "
+}
+
+priv fn reaches(root: str, way: str, nets: Vec<std.bytes.Bytes>) -> str needs { Sys } {
+    let f = Feeler {}
+    if f.feel(root, way, nets) is .Some(r) { "${r.net}${if r.top { " arriba" } else { "" }}" } else { "aquí" }
+}
+
+test "a path is seen to lead to a server without going there" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = real_dir(tmp.path())?.to_str_lossy()
+        for d in ["casa", "casa/dentro", "red", "red2"] { std.sys.Fs.create_dir("$root/$d")? }
+        for (to, from) in [
+            ("../red/fotos", "casa/fotos"), ("$root/red", "casa/nas"), ("nas", "casa/otro nas"), ("nas/../red2/x", "casa/rodeo")
+            ("dentro", "casa/cerca"), ("bucle", "casa/bucle"), ("../casa", "casa/yo"), ("no existe", "casa/roto"), ("/", "casa/raíz")
+        ] { std.sys.Fs.symlink(to, "$root/$from")? }
+        let nets: Vec<std.bytes.Bytes> = [bytes_of("$root/red"), bytes_of("$root/red2")]
+        let home = "$root/casa"
+        assert reaches(home, "fotos", nets) == "0"
+        assert reaches(home, "nas", nets) == "0 arriba"
+        assert reaches(home, "nas/", nets) == "0 arriba"
+        assert reaches(home, "otro nas/x", nets) == "0"
+        assert reaches(home, "rodeo", nets) == "0"
+        assert reaches(home, "yo/yo/./dentro/../fotos", nets) == "0"
+        assert reaches(home, "raíz/$root/red2", nets) == "1 arriba"
+        for near in ["dentro", "cerca", "bucle", "yo", "roto", "../red3", "..", "../../../../../../..", ""] { assert reaches(home, near, nets) == "aquí" }
+        assert reaches("/", "$root/casa/fotos/1.jpg", nets) == "0"
+        assert reaches("", "$root/red20", nets) == "aquí"
+        assert reaches(home, "fotos", []) == "aquí"
+    }
+}
+
+test "links into a server are told apart, and what they are comes when it answers" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, Wake, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = real_dir(tmp.path())?.to_str_lossy()
+        // What every Linux keeps in memory is another disk, so it can pass for a server.
+        let far = "/dev/shm/explorer-${shown_name(leaf(std.path.OsPath.from_str(root)))}"
+        std.sys.Fs.create_dir("$root/casa")?
+        std.sys.Fs.create_dir(far)?
+        std.sys.Fs.create_dir("$far/fotos")?
+        std.sys.Fs.write("$far/lista", b"12345")?
+        defer {
+            let _ = try {
+                let _ = Sys.unlink(c_path("$far/lista").view_of())?
+                let _ = Sys.rmdir(c_path("$far/fotos").view_of())?
+                let _ = Sys.rmdir(c_path(far).view_of())?
+                true
+            } catch { _ => false }
+        }
+        for (to, from) in [("$far/fotos", "a fotos"), ("$far/lista", "a lista"), ("$far/nada", "a nada"), ("/dev/shm", "nas"), ("../casa", "yo"), ("$far", "z")] { std.sys.Fs.symlink(to, "$root/casa/$from")? }
+        let l = Line.new(at(root, "Trash"))
+        defer Line.release(move l)
+        l.nets.with({ mut n => n = [bytes_of("/dev/shm")] })
+        scope {
+            let one = fork { reader(l) }
+            let two = fork { far_readers(l) }
+            defer {
+                l.hang_up()
+                one.join_ok()
+                two.join_ok()
+            }
+            l.turn.store(1u64, .Relaxed)
+            l.ask(.Folder { turn: 1u64, path: at(root, "casa") })
+            let list = Listing {}
+            if hear(l) is .Folder { page, .. } { list = page.list.clone() }
+            // The top of the server is a folder for sure. The others are only links for now.
+            assert names_of(list) == "nas yo a fotos a lista a nada z"
+            assert list.far_links().len() == 4u64
+            match move hear(l) {
+                .Linked { turn, at: which, meta } => {
+                    assert turn == 1u64
+                    assert which == list.far_links()
+                    list.put(which[0u64..which.len()], meta)
+                }
+                _ => { assert false }
+            }
+            list.sort()
+            assert names_of(list) == "a fotos nas yo z a lista a nada"
+            assert list.meta[list.find(b"a lista") ?? 0u64].size == 5u64
+            assert list.meta[list.find(b"a nada") ?? 0u64].flags == (IS_LINK | IS_BROKEN)
+
+            // Reading there is for the threads kept for it, also through a link.
+            l.turn.store(2u64, .Relaxed)
+            l.ask(.Ahead { path: at(root, "casa/z") })
+            l.ask(.Folder { turn: 2u64, path: at(root, "casa/z") })
+            match move hear(l) {
+                .Folder { page, .. } => {
+                    assert names_of(page.list) == "fotos lista"
+                    assert page.list.guard.far
+                }
+                _ => { assert false }
+            }
+            l.write_to(b"/dev/shm", .Weigh { path: std.path.OsPath.from_str("/dev/shm") })
+            match move hear(l) {
+                .Weighed { space, .. } => { assert space is .Some(_) }
+                _ => { assert false }
+            }
+            // A search in the server is for the other finder.
+            let near = fork { finder(l, false) }
+            defer near.join_ok()
+            l.tell_finder(false, .Seek { seek: Seek { quest: 1u64, root: at(root, "casa/z"), query: "lis" } })
+            match move hear(l) {
+                .Found { page, .. } => { assert names_of(page.list) == "lista" }
+                _ => { assert false }
+            }
+            l.hang_up()
+        }
+    }
+}
+
+priv fn folder(turn: u64) -> Ask { .Folder { turn, path: std.path.OsPath.from_str("/x") } }
+
+test "a server gets one question at a time, and the others do not wait for it" {
+    provide { Sys, std.os.Libc } {
+        let l = Line.new(std.path.OsPath.from_str("/casa/Trash"))
+        defer Line.release(move l)
+        l.turn.store(1u64, .Relaxed)
+        l.write_to(b"/uno", folder(1u64))
+        l.write_to(b"/uno", .Weigh { path: std.path.OsPath.from_str("/uno") })
+        l.write_to(b"/uno", .Weigh { path: std.path.OsPath.from_str("/uno") })
+        l.write_to(b"/dos", folder(1u64))
+        let first = l.next_letter()
+        assert first is .Some(a) && std.bytes.eq(a.net.view_of(), b"/uno") && turn_of(a.ask) == 1u64
+        let second = l.next_letter()
+        assert second is .Some(b) && std.bytes.eq(b.net.view_of(), b"/dos")
+        assert l.next_letter() is .None
+        // A newer question about a folder takes the place of those that wait, and how full it is
+        // is only asked once.
+        l.turn.store(3u64, .Relaxed)
+        l.write_to(b"/uno", folder(2u64))
+        l.write_to(b"/uno", folder(3u64))
+        assert l.post.with({ mut p => p.todo.len() }) == 2u64
+        l.post.with({ mut p => p.busy.clear() })
+        let third = l.next_letter()
+        assert third is .Some(c) && c.ask is .Weigh { .. }
+    }
+}

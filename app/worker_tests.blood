@@ -1,0 +1,167 @@
+namespace explorer
+
+/// The next answer, or a stop if none comes in five seconds.
+fn hear(l: Line) -> Said {
+    match move l.said.recv_timeout(5_000_000_000u64) {
+        .Ok(s) => s
+        .Err(_) => {
+            assert false
+            .Dropped { watch: -1 }
+        }
+    }
+}
+
+test "a reader answers with the folder, sorted, and with a watch on it" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, Wake, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        std.sys.Fs.create_dir("$root/z")?
+        std.sys.Fs.write("$root/a10", b"1234")?
+        std.sys.Fs.write("$root/a9", b"1")?
+        let l = Line.new(at(root, "Trash"))
+        defer Line.release(move l)
+        scope {
+            let one = fork { reader(l) }
+            let two = fork { reader(l) }
+            let three = fork { movers(l) }
+            defer {
+                l.hang_up()
+                one.join_ok()
+                two.join_ok()
+                three.join_ok()
+            }
+            let watched = -1
+            l.turn.store(1u64, .Relaxed)
+            l.ask(.Folder { turn: 1u64, path: std.path.OsPath.from_str(root) })
+            match move hear(l) {
+                .Folder { turn, page, watch } => {
+                    assert turn == 1u64
+                    assert names_of(page.list) == "z a9 a10"
+                    assert page.list.meta[page.list.find(b"a10") ?? 0u64].size == 4u64
+                    assert page.took > 0u64
+                    assert watch > 0
+                    watched = watch
+                    assert page.entry(page.list.find(b"a9") ?? 0u64).to_str_lossy() == "$root/a9"
+                }
+                _ => { assert false }
+            }
+            // A change in the folder reaches its watch, once however many events there are.
+            assert l.changed().len() == 0u64
+            std.sys.Fs.write("$root/nuevo", b"x")?
+            std.sys.Fs.write("$root/otro", b"x")?
+            assert l.changed() == [watched]
+            assert l.changed().len() == 0u64
+            l.forget(watched)
+            std.sys.Fs.write("$root/tarde", b"x")?
+            assert l.changed().len() == 0u64
+
+            l.ask(.Folder { turn: 1u64, path: at(root, "no existe") })
+            match move hear(l) {
+                .Failed { code, .. } => { assert code == std.os.ENOENT }
+                _ => { assert false }
+            }
+
+            // What is thrown away shows in the trash.
+            l.hire(Task.new(1u64, std.bytes.Bytes.new(), .Trash { paths: [at(root, "a9")] }))
+            match move hear(l) {
+                .Done { outcome, .. } => { assert !outcome.bad }
+                _ => { assert false }
+            }
+            l.ask(.Bin { turn: 1u64, own: at(root, "Trash") })
+            match move hear(l) {
+                .Folder { page, .. } => {
+                    let i = page.list.find(b"a9") ?? 99_999u64
+                    assert page.entry(i).to_str_lossy() == "$root/Trash/files/a9"
+                }
+                _ => { assert false }
+            }
+
+            // A folder nobody wants any more is not read, but the question still gets its answer.
+            l.turn.store(9u64, .Relaxed)
+            l.ask(.Folder { turn: 2u64, path: std.path.OsPath.from_str(root) })
+            assert hear(l) is .Dropped { watch: -1 }
+            l.ask(.Drives)
+            assert hear(l) is .Drives { .. }
+        }
+        assert l.said.len() == 0u64
+    }
+}
+
+test "a slow disk: the names, then the rows on screen, then everything" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, Wake, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        for i in 0u64..40u64 { std.sys.Fs.write("$root/n$i", b"0123456789")? }
+        std.sys.Fs.create_dir("$root/z")?
+        std.sys.Fs.symlink("z", "$root/enlace")?
+        let l = Line.new(at(root, "Trash"))
+        defer Line.release(move l)
+        l.pace = 0u64
+        scope {
+            let one = fork { reader(l) }
+            defer {
+                l.hang_up()
+                one.join_ok()
+            }
+            l.turn.store(3u64, .Relaxed)
+            l.first(3u64, [30u32, 31u32])
+            l.ask(.Folder { turn: 3u64, path: std.path.OsPath.from_str(root) })
+            match move hear(l) {
+                .Names { turn, page } => {
+                    assert turn == 3u64
+                    assert page.list.len() == 42u64
+                    assert !page.whole
+                    assert page.shown > 0u64
+                    // A link to a folder is with the folders already.
+                    assert page.list.dirs == 2u64
+                    assert page.list.missing_count() > 30u64
+                }
+                _ => { assert false }
+            }
+            match move hear(l) {
+                .Details { turn, at, meta } => {
+                    assert turn == 3u64
+                    assert at.len() == 2u64
+                    assert at.contains(30u32) && at.contains(31u32)
+                    assert meta[0u64].known && meta[1u64].known
+                }
+                _ => { assert false }
+            }
+            match move hear(l) {
+                .Folder { page, .. } => {
+                    assert page.whole
+                    assert page.list.missing_count() == 0u64
+                    assert page.list.meta[page.list.find(b"n7") ?? 0u64].size == 10u64
+                }
+                _ => { assert false }
+            }
+            // Read ahead in the same way, without telling what is in between.
+            l.ask(.Ahead { path: std.path.OsPath.from_str(root) })
+            match move hear(l) {
+                .Ahead { page } => { assert page.whole && page.list.missing_count() == 0u64 }
+                _ => { assert false }
+            }
+        }
+    }
+}
+
+priv fn Listing.missing_count(l: Listing) -> u64 {
+    let n: u64 = 0u64
+    for m in l.meta { if !m.known { n += 1u64 } }
+    n
+}
+
+test "what was thrown away has the date of its note" {
+    let part = Listing {}
+    for n in ["b", "a", "sin nota"] { part.push(n, 8u8) }
+    let notes = Listing {}
+    for n in ["a.trashinfo", "b.trashinfo", "c.trashinfo"] { notes.push(n, 8u8) }
+    for i in 0u64..3u64 { notes.meta[i] = Meta { mtime: 100 + i.to_i64(), known: true } }
+    for i in 0u64..3u64 { part.meta[i].mtime = 7 }
+    date_by_note(mut part, notes)
+    assert part.meta[0u64].mtime == 101
+    assert part.meta[1u64].mtime == 100
+    assert part.meta[2u64].mtime == 7
+}

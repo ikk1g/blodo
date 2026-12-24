@@ -1,0 +1,129 @@
+namespace explorer
+
+priv fn way(text: str) -> std.path.OsPath { std.path.OsPath.from_str(text) }
+
+priv fn rename_job(dir: str, from: str, to: str) -> Job { .Rename { dir: way(dir), from: bytes_of(from), to: bytes_of(to) } }
+
+/// The number of the next job someone could start, or 0.
+priv fn next_id(l: Line) -> u64 {
+    let more = false
+    if l.next_task(mut more) is .Some(t) { t.claim.id } else { 0u64 }
+}
+
+priv fn done_with(l: Line, id: u64) { l.shop.with({ mut s => s.busy.retain({ c => c.id != id }) }) }
+
+test "short jobs do not wait for a long one, unless it has their things in hand" {
+    provide { Sys, std.os.Libc } {
+        let l = Line.new(way("/casa/Trash"))
+        defer Line.release(move l)
+        let here = std.bytes.Bytes.new()
+        let id: u64 = 0u64
+        for job in [
+            Job.Put { from: [way("/casa/pelis"), way("/casa/a")], into: way("/mnt/hdd/copias"), copy: true }
+            // This one is copied too, so it waits.
+            Job.Put { from: [way("/casa/b")], into: way("/mnt/ssd"), copy: true }
+            rename_job("/casa", "c", "d")
+            // These are being copied, or are where the copies go.
+            rename_job("/casa/pelis/viejas", "uno", "dos")
+            rename_job("/mnt/hdd/copias", "a", "z")
+            rename_job("/mnt", "hdd", "otro")
+            Job.Trash { paths: [way("/casa/x"), way("/casa/a")] }
+            Job.NewFolder { dir: way("/mnt/hdd/copias") }
+            rename_job("/casa", "x", "y")
+            Job.Undo { what: .Copy { paths: [way("/casa/otra")] } }
+        ] {
+            id += 1u64
+            l.hire(Task.new(id, here, job.clone()))
+        }
+        assert next_id(l) == 1u64
+        assert next_id(l) == 3u64
+        assert next_id(l) == 10u64
+        assert next_id(l) == 0u64
+        done_with(l, 3u64)
+        assert next_id(l) == 0u64
+        done_with(l, 1u64)
+        assert next_id(l) == 2u64
+        assert next_id(l) == 4u64
+        assert next_id(l) == 5u64
+        assert next_id(l) == 7u64
+        assert next_id(l) == 0u64
+        done_with(l, 7u64)
+        assert next_id(l) == 9u64
+        // The whole disk is to be renamed once its copy has been, and only then comes the new folder.
+        assert next_id(l) == 0u64
+        done_with(l, 5u64)
+        assert next_id(l) == 6u64
+        assert next_id(l) == 0u64
+        done_with(l, 6u64)
+        assert next_id(l) == 8u64
+    }
+}
+
+test "a server that never answers keeps only its own jobs waiting" {
+    provide { Sys, std.os.Libc } {
+        let l = Line.new(way("/casa/Trash"))
+        defer Line.release(move l)
+        let nas = bytes_of("/mnt/nas")
+        let id: u64 = 0u64
+        for (net, job) in [
+            (nas.clone(), Job.Put { from: [way("/mnt/nas/a")], into: way("/casa"), copy: true })
+            (nas.clone(), rename_job("/mnt/nas", "b", "c"))
+            (nas.clone(), rename_job("/mnt/nas", "d", "e"))
+            (std.bytes.Bytes.new(), Job.Put { from: [way("/casa/x")], into: way("/mnt/hdd"), copy: true })
+            (bytes_of("/mnt/otro"), rename_job("/mnt/otro", "d", "e"))
+        ] {
+            id += 1u64
+            l.hire(Task.new(id, net, job.clone()))
+        }
+        assert next_id(l) == 1u64
+        assert next_id(l) == 2u64
+        assert next_id(l) == 4u64
+        assert next_id(l) == 5u64
+        assert next_id(l) == 0u64
+    }
+}
+
+test "jobs that depend on each other are done in order by however many threads" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, Wake, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        for k in 0u64..4u64 { std.sys.Fs.write("$root/$k-0", b"x")? }
+        let l = Line.new(at(root, "Trash"))
+        defer Line.release(move l)
+        scope {
+            let one = fork { movers(l) }
+            defer {
+                l.hang_up()
+                one.join_ok()
+            }
+            let id: u64 = 0u64
+            for step in 0u64..25u64 {
+                for k in 0u64..4u64 {
+                    id += 1u64
+                    l.hire(Task.new(id, std.bytes.Bytes.new(), rename_job(root, "$k-$step", "$k-${step + 1u64}")))
+                }
+            }
+            let seen: Vec<u64> = []
+            for _i in 0u64..id {
+                match move hear(l) {
+                    .Done { id: which, outcome } => {
+                        assert !outcome.bad
+                        seen.push(which)
+                    }
+                    _ => { assert false }
+                }
+            }
+            for k in 0u64..4u64 {
+                assert std.sys.Fs.exists("$root/$k-25")?
+                // Each chain came in its own order.
+                let last: u64 = 0u64
+                for s in seen {
+                    if s % 4u64 != (k + 1u64) % 4u64 { continue }
+                    assert s > last
+                    last = s
+                }
+            }
+        }
+    }
+}

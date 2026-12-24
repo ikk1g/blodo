@@ -1,0 +1,35 @@
+namespace explorer
+
+test "long names lose their middle" {
+    assert fit("corto.txt", 20u64) == "corto.txt"
+    assert fit("una-foto-de-las-vacaciones-2024.jpg", 20u64) == "una-foto-de-…24.jpg"
+    assert letters(fit("una-foto-de-las-vacaciones-2024.jpg", 20u64)) == 20u64
+    assert fit("ñañañañañañaña", 10u64) == "ñañañ…aña"
+    assert fit("abcdefgh", 3u64) == "abc"
+    assert fit("abc", 0u64) == ""
+}
+
+test "letters are counted as wide as they are drawn" {
+    assert letters("") == 0u64
+    assert letters("canción.mp3") == 11u64
+    // An accent on its own goes over the letter before it, as names from a Mac have them.
+    assert letters("cancio\u{301}n.mp3") == 11u64
+    assert letters("Queen — Innuendo") == 17u64
+    assert letters("日本.txt") == 8u64
+    assert letters("👩‍🚀🇪🇸") == 4u64
+    for text in ["日本語の長い名前のファイル.txt", "a — b — c — d — e", "cancio\u{301}n nº 1 ★★★★★.flac", "👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀👩‍🚀"] {
+        for room in 0u64..30u64 { assert letters(fit(text, room)) <= room }
+        assert fit(text, letters(text)) == text
+    }
+}
+
+test "each kind of file has its shape" {
+    assert file_icon(b"a.JPG", 0u8) == "\u{E012}"
+    assert file_icon(b"a.tar.zst", 0u8) == "\u{E016}"
+    assert file_icon(b"main.blood", 0u8) == "\u{E015}"
+    assert file_icon(b"LICENSE", 0u8) == "\u{E011}"
+    assert file_icon(b"blood", IS_EXEC) == "\u{E018}"
+    assert file_icon(b"script.sh", IS_EXEC) == "\u{E015}"
+    assert file_icon(b"raro.\xFF", 0u8) == "\u{E011}"
+    assert file_icon(b"a.png", IS_LINK | IS_BROKEN) == ICON_BROKEN
+}

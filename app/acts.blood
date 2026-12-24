@@ -1,0 +1,553 @@
+/// Keys, the menu and what each entry of it does.
+namespace explorer
+
+@derive(Copy, Eq, Show)
+pub enum Act { Open, Reveal, Copy, Cut, Paste, Rename, CopyPath, NewFolder, Terminal, Trash, Restore, Erase, EraseAll }
+
+/// An entry of the menu. `gap` leaves a space before it.
+pub struct Item { act: Act, label: str, keys: str, on: bool, gap: bool = false }
+
+pub const ITEM: f32 = 30.0
+pub const MENU_W: f32 = 290.0
+pub const MENU_PAD: f32 = 7.0
+pub const MENU_GAP: f32 = 9.0
+
+pub fn menu_h(items: Vec<Item>) -> f32 {
+    let h = MENU_PAD * 2.0
+    for it in items { h += ITEM + (if it.gap { MENU_GAP } else { 0.0 }) }
+    h
+}
+
+/// What can be done with what is selected, or with the folder when nothing is.
+pub fn App.menu_items(a: App) -> Vec<Item> {
+    let some = a.count > 0u64
+    if a.in_bin() {
+        return [
+            Item { act: .Restore, label: "recuperar", keys: "intro", on: some }
+            Item { act: .Erase, label: "borrar para siempre", keys: "supr", on: some, gap: true }
+            Item { act: .EraseAll, label: "vaciar la papelera", keys: "", on: a.page.list.len() > 0u64 }
+        ]
+    }
+    if some && a.finds() {
+        return [
+            Item { act: .Open, label: "abrir", keys: "intro", on: true }
+            Item { act: .Reveal, label: "ir a su carpeta", keys: "ctrl intro", on: a.count == 1u64 }
+            Item { act: .Copy, label: "copiar", keys: "ctrl c", on: true, gap: true }
+            Item { act: .Cut, label: "cortar", keys: "ctrl x", on: true }
+            Item { act: .Rename, label: "cambiar el nombre", keys: "f2", on: a.count == 1u64, gap: true }
+            Item { act: .CopyPath, label: "copiar la ruta", keys: "", on: true }
+            Item { act: .Trash, label: "tirar a la papelera", keys: "supr", on: true, gap: true }
+        ]
+    }
+    let paste = Item { act: .Paste, label: "pegar", keys: "ctrl v", on: true }
+    if !some {
+        return [
+            Item { act: .NewFolder, label: "carpeta nueva", keys: "ctrl mayús n", on: true }
+            move paste
+            Item { act: .Terminal, label: "abrir una terminal aquí", keys: "f4", on: true, gap: true }
+            Item { act: .CopyPath, label: "copiar la ruta", keys: "", on: true }
+        ]
+    }
+    [
+        Item { act: .Open, label: "abrir", keys: "intro", on: true }
+        Item { act: .Copy, label: "copiar", keys: "ctrl c", on: true, gap: true }
+        Item { act: .Cut, label: "cortar", keys: "ctrl x", on: true }
+        move paste
+        Item { act: .Rename, label: "cambiar el nombre", keys: "f2", on: a.count == 1u64, gap: true }
+        Item { act: .CopyPath, label: "copiar la ruta", keys: "", on: true }
+        Item { act: .Trash, label: "tirar a la papelera", keys: "supr", on: true, gap: true }
+    ]
+}
+
+/// Opens the menu with its corner at `x`, `y` of the window, or as near as it fits.
+pub fn App.open_menu(mut a: App, x: f32, y: f32) {
+    let items = a.menu_items()
+    let h = menu_h(items)
+    let left = std.num.max(std.num.min(x, a.size.w - MENU_W - 8.0), 8.0)
+    let top = std.num.max(std.num.min(y, a.size.h - h - 8.0), 8.0)
+    a.mode = .Menu { x: left, y: top, items: move items, at: NONE }
+    a.over = NONE
+    a.focus = .Over
+}
+
+/// Asks before erasing for good. The answer starts at "no".
+priv fn App.doubt(mut a: App, move paths: Vec<std.path.OsPath>) {
+    a.mode = .Confirm { paths, yes: false }
+    a.over = NONE
+    a.focus = .Over
+}
+
+pub fn App.act(mut a: App, what: Act) {
+    if a.mode is .Menu { .. } { a.mode = .Browse }
+    a.focus = .List
+    let bin = a.in_bin()
+    // What is made here shows in the folder, not among what was found in it.
+    if what is .Paste || what is .NewFolder { a.stop_hunt(false) }
+    match what {
+        .Open => a.open_picked()
+        .Reveal => a.go_to_result()
+        .Copy => a.hold(false)
+        .Cut => a.hold(true)
+        .Paste => { if !bin { a.wants.push(.Read) } }
+        .Rename => a.start_rename()
+        .CopyPath => a.copy_path()
+        .NewFolder => { if !bin && a.trip is .None { a.start(.NewFolder { dir: a.page.path.clone() }, Errand { rename: true }) } }
+        .Terminal => { if !bin { a.wants.push(.Ask { what: .Terminal { path: a.page.path.clone() } }) } }
+        .Trash => {
+            if bin { a.act(.Erase) } else if a.count > 0u64 { a.start(.Trash { paths: a.pick_paths() }, Errand {}) }
+        }
+        .Restore => { if bin && a.count > 0u64 { a.start(.Restore { paths: a.pick_paths() }, Errand {}) } }
+        .Erase => { if bin && a.count > 0u64 { a.doubt(a.pick_paths()) } }
+        .EraseAll => {
+            if bin && a.page.list.len() > 0u64 { a.doubt(Vec.from_fn<std.path.OsPath>(a.page.list.len(), { i => a.page.entry(i) })) }
+        }
+    }
+}
+
+/// Goes into the folder or opens the files that are selected.
+pub fn App.open_picked(mut a: App) {
+    if a.in_bin() {
+        a.act(.Restore)
+        return
+    }
+    let list = a.picks()
+    if list.len() == 0u64 {
+        // Nothing here is called that, so the subfolders are next.
+        if a.rows.len() == 0u64 && a.query.value.len > 0u64 { a.dig() }
+        return
+    }
+    if list.len() == 1u64 && (a.page.list.meta[list[0u64]].flags & (IS_DIR | IS_FAR)) != 0u8 {
+        a.travel(Trip { path: a.page.entry(list[0u64]) })
+        return
+    }
+    // A stray Enter with a whole folder selected should not start a hundred programs.
+    let opened: u64 = 0u64
+    for e in list {
+        if a.page.list.is_dir(e) { continue }
+        if opened == 12u64 { break }
+        opened += 1u64
+        a.wants.push(.Ask { what: .Open { path: a.page.entry(e) } })
+    }
+    if opened == 1u64 { a.tell("abriendo ${shown_name(last_part(a.page.list.name(list[0u64])))}", false) }
+    else if opened > 1u64 { a.tell("abriendo $opened archivos", false) }
+}
+
+/// Copies or cuts what is selected, for here and for other programs.
+priv fn App.hold(mut a: App, cut: bool) {
+    if a.in_bin() || a.count == 0u64 { return }
+    a.clip = a.pick_paths()
+    a.cut = cut
+    a.held += 1u64
+    a.clip_text = lines_of(a.clip)
+    a.wants.push(.Hold { paths: a.clip.clone(), cut, text: a.clip_text.clone() })
+    a.fade()
+    let what = count_of(a.clip.len(), "elemento", "elementos")
+    a.tell(if cut { "$what para mover: ve a otra carpeta y pega" } else { "$what para copiar: ve a otra carpeta y pega" }, false)
+}
+
+priv fn lines_of(paths: Vec<std.path.OsPath>) -> str {
+    let out = ""
+    for p in paths {
+        if out.len > 0u64 { out.push("\n") }
+        out.push(p.to_str_lossy())
+    }
+    out
+}
+
+priv fn App.copy_path(mut a: App) {
+    let paths = a.pick_paths()
+    if paths.len() == 0u64 { paths.push(a.page.path.clone()) }
+    a.wants.push(.Write { text: lines_of(paths) })
+    a.tell("ruta copiada", false)
+}
+
+/// What is on the clipboard has come. It is ours if it says what we put there.
+pub fn App.pasted(mut a: App, text: str) {
+    if a.in_bin() || !(a.trip is .None) { return }
+    let ours = a.clip.len() > 0u64 && (text == a.clip_text || text.len == 0u64)
+    let list = if ours { Held { paths: a.clip.clone(), cut: a.cut } } else { held_in(text) }
+    if list.paths.len() == 0u64 {
+        a.tell("no hay archivos que pegar", true)
+        return
+    }
+    a.start(.Put { from: list.paths.clone(), into: a.page.path.clone(), copy: !list.cut }, Errand { uncut: if ours && a.cut { a.held } else { 0u64 } })
+}
+
+/// Files another program copied or cut.
+pub struct Held { paths: Vec<std.path.OsPath> = [], cut: bool = false }
+
+/// The files a text lists, or none if any line is something else. Each line is an address or a
+/// whole path, and the first may say what to do with them.
+pub fn held_in(text: str) -> Held {
+    let bytes: [u8] = text
+    let cut = std.bytes.starts_with(bytes, b"cut\n")
+    let out: Vec<std.path.OsPath> = []
+    let i: u64 = if cut { 4u64 } else if std.bytes.starts_with(bytes, b"copy\n") { 5u64 } else { 0u64 }
+    while i < bytes.len {
+        let end = std.bytes.find_byte(bytes, i, bytes.len, '\n')
+        let stop = if end > i && bytes[end - 1u64] == '\r' { end - 1u64 } else { end }
+        let line = bytes[i..stop]
+        i = end + 1u64
+        if line.len == 0u64 { continue }
+        if std.bytes.starts_with(line, b"file:///") { out.push(std.path.OsPath.from_bytes(from_percent(line[7u64..line.len]).view_of())) }
+        else if line[0u64] == '/' { out.push(std.path.OsPath.from_bytes(line)) }
+        else { return Held {} }
+    }
+    Held { paths: out, cut }
+}
+
+// Names
+
+pub fn App.start_rename(mut a: App) {
+    if a.in_bin() || a.count != 1u64 { return }
+    let e = a.picks()[0u64]
+    let name = last_part(a.page.list.name(e))
+    a.reveal(a.row_of(e))
+    a.mode = .Rename { entry: e }
+    let text = shown_name(name)
+    a.field.set(text)
+    // The extension usually stays, so it is left out of what typing replaces.
+    let ext = extension(name).len
+    let stem = if a.page.list.is_dir(e) || ext == 0u64 || ext + 1u64 >= text.len { text.len } else { text.len - ext - 1u64 }
+    a.field.select(0u64, stem)
+    a.focus = .Field
+}
+
+pub fn App.start_path(mut a: App) {
+    a.mode = .Path
+    a.field.set(if a.in_bin() { "" } else { a.page.path.to_str_lossy() })
+    a.field.select_all()
+    a.focus = .Field
+}
+
+/// Enter in the path or the name being written.
+pub fn App.accept(mut a: App) {
+    let text = a.field.value.clone()
+    if a.mode is .Path {
+        a.mode = .Browse
+        a.focus = .List
+        if text.len > 0u64 { a.go(path_from(text, a.home, a.page.path)) }
+        return
+    }
+    let .Rename { entry } = a.mode else { return }
+    let old = bytes_of(last_part(a.page.list.name(entry)))
+    if text == shown_name(old.view_of()) {
+        a.cancel()
+        return
+    }
+    if name_problem(text) is .Some(why) {
+        a.tell(why, true)
+        return
+    }
+    a.mode = .Browse
+    a.focus = .List
+    let dir = parent_of(a.page.entry(entry))
+    a.start(.Rename { dir, from: move old, to: bytes_of(text) }, Errand {})
+}
+
+/// A path as people write it: from the home folder with `~`, or from the folder on screen.
+pub fn path_from(text: str, home: std.path.OsPath, here: std.path.OsPath) -> std.path.OsPath {
+    let raw: [u8] = text
+    let from: u64 = 0u64
+    let to = raw.len
+    while from < to && raw[from] == ' ' { from += 1u64 }
+    while to > from && raw[to - 1u64] == ' ' { to -= 1u64 }
+    let b = raw[from..to]
+    let whole = if std.bytes.starts_with(b, b"file:///") { std.path.OsPath.from_bytes(from_percent(b[7u64..b.len]).view_of()) }
+        else if std.bytes.eq(b, b"~") { home.clone() }
+        else if std.bytes.starts_with(b, b"~/") { home.join(b[2u64..b.len]) }
+        else if b.len > 0u64 && b[0u64] == '/' { std.path.OsPath.from_bytes(b) }
+        else if here.is_empty() { home.join(b) }
+        else { here.join(b) }
+    whole.normalize()
+}
+
+/// Escape: leaves whatever is most recent.
+pub fn App.cancel(mut a: App) {
+    a.focus = .List
+    if !(a.mode is .Browse) {
+        a.mode = .Browse
+        return
+    }
+    if a.trip is .Some(_) && a.now >= a.asked_at + SLOW_AFTER {
+        a.stay()
+        return
+    }
+    if a.hunt.on {
+        a.stop_hunt(false)
+        return
+    }
+    if a.query.value.len > 0u64 {
+        a.query.set("")
+        a.refilter()
+        return
+    }
+    if a.note is .Some(_) { a.note = .None }
+    a.pick_none()
+}
+
+/// Gives up on the folder on its way, which may never come.
+priv fn App.stay(mut a: App) {
+    // At the start there is nothing to stay in.
+    if !a.opened {
+        a.travel(Trip { path: a.home.clone() })
+        return
+    }
+    a.trip = .None
+    a.waiting = false
+    a.partial = false
+    // Its answer is for a question nobody asks any more.
+    a.turn += 1u64
+    a.settle()
+}
+
+pub fn App.undo(mut a: App) {
+    if a.undos.try_pop() is .Some(what) { a.start(.Undo { what: move what }, Errand {}) } else { a.tell("no hay nada que deshacer", false) }
+}
+
+/// The answer to "erase for good?".
+pub fn App.answer(mut a: App, yes: bool) {
+    if a.mode is .Confirm { paths, .. } && yes { a.start(.Erase { paths: paths.clone() }, Errand {}) }
+    a.mode = .Browse
+    a.focus = .List
+}
+
+// Keys
+
+/// Whether the list does something with a key. Any other is left to the window.
+pub fn uses_key(key: ui.KeyIn, mods: ui.Mods) -> bool {
+    if mods.ctrl { return false }
+    match key {
+        .Char { ch } => mods.cmd && !mods.opt && (match letter(ch) { 'a' | 'c' | 'x' | 'v' | 'z' | 'n' | 'l' | 'f' | 'h' | 'r' => true, _ => false })
+        .F { n } => n == 2u8 || n == 4u8 || n == 5u8 || n == 10u8
+        .Hotkey { .. } => false
+        .Tab => false
+        _ => true
+    }
+}
+
+priv fn letter(ch: u32) -> u8 { if ch < 128u32 { lower(ch.to_u8()) } else { 0u8 } }
+
+pub fn App.key(mut a: App, key: ui.KeyIn, mods: ui.Mods) {
+    if a.mode is .Menu { .. } {
+        a.menu_key(key)
+        return
+    }
+    if a.mode is .Confirm { paths, yes } {
+        match key {
+            .Escape => a.answer(false)
+            .Enter => a.answer(yes)
+            .Left | .Right | .Tab => { a.mode = .Confirm { paths: paths.clone(), yes: !yes } }
+            _ => ()
+        }
+        return
+    }
+    let last = a.rows.len()
+    let page = std.num.max((a.list_h() / ROW).to_u64(), 2u64) - 1u64
+    match key {
+        .Up => { if mods.opt { a.go_up() } else { a.step_to(if a.cursor == NONE { last } else { a.cursor }, 1u64, true, mods) } }
+        .Down => { if mods.opt { a.open_picked() } else { a.step_to(a.cursor, 1u64, false, mods) } }
+        .PageUp => a.step_to(if a.cursor == NONE { 0u64 } else { a.cursor }, page, true, mods)
+        .PageDown => a.step_to(a.cursor, page, false, mods)
+        .Home => a.step_to(0u64, last, true, mods)
+        .End => a.step_to(0u64, last, false, mods)
+        .Left => { if mods.opt { a.go_back() } else { a.go_up() } }
+        .Right => { if mods.opt { a.go_ahead() } else if a.count == 1u64 && a.page.list.is_dir(a.picks()[0u64]) { a.open_picked() } }
+        .Enter => { if mods.cmd { a.go_to_result() } else { a.open_picked() } }
+        .Escape => a.cancel()
+        .Backspace => {
+            if a.query.value.len > 0u64 {
+                let text = a.query.value.clone()
+                a.query.set(text[0u64..std.text.prev_grapheme(text, text.len)])
+                a.refilter()
+            } else { a.go_up() }
+        }
+        .Space => { if a.query.value.len > 0u64 { a.type_in(" ") } else if a.cursor != NONE { a.pick_toggle(a.cursor) } }
+        .Delete => a.act(.Trash)
+        .Insert => a.act(if mods.shift { .Paste } else { .Copy })
+        .F { n } => {
+            if n == 2u8 { a.act(.Rename) }
+            else if n == 4u8 { a.act(.Terminal) }
+            else if n == 5u8 { a.reread() }
+            else if n == 10u8 { a.menu_at_cursor() }
+        }
+        .Char { ch } => {
+            if !mods.cmd { return }
+            match letter(ch) {
+                'a' => a.pick_all()
+                'c' => a.act(.Copy)
+                'x' => a.act(.Cut)
+                'v' => a.act(.Paste)
+                'z' => a.undo()
+                'n' => a.act(.NewFolder)
+                'r' => a.reread()
+                'l' => a.start_path()
+                'f' => {
+                    a.dig()
+                    a.query.select_all()
+                    a.focus = .Query
+                }
+                'h' => {
+                    a.hidden = !a.hidden
+                    if a.hunt.on { a.seek(false) }
+                    a.lay_out()
+                    a.reveal(a.cursor)
+                    a.tell(if a.hidden { "se ven los archivos ocultos" } else { "los archivos ocultos no se ven" }, false)
+                }
+                _ => ()
+            }
+        }
+        _ => ()
+    }
+}
+
+/// Moves the cursor `n` rows from `from`. With shift it selects on the way.
+priv fn App.step_to(mut a: App, from: u64, n: u64, up: bool, mods: ui.Mods) {
+    let last = a.rows.len()
+    if last == 0u64 { return }
+    let row = if from == NONE { 0u64 } else if up { from.saturating_sub(n) } else { std.num.min(from + n, last - 1u64) }
+    if mods.shift { a.pick_to(row) } else { a.pick_only(row) }
+    a.reveal(row)
+    a.over = NONE
+    a.peek(a.entry_at(row), false)
+}
+
+priv fn App.menu_at_cursor(mut a: App) {
+    let y = if a.cursor == NONE { 0.0 } else { ((a.cursor + 1u64).to_f64() * ROW.to_f64() - a.scroll).to_f32() }
+    a.open_menu(a.side() + 46.0, BAR + HEAD + std.num.max(std.num.min(y, a.list_h()), 0.0))
+    a.menu_key(.Down)
+}
+
+priv fn App.menu_key(mut a: App, key: ui.KeyIn) {
+    let .Menu { items, at, .. } = a.mode else { return }
+    let n = items.len()
+    let chosen: Option<Act> = if at < n && items[at].on { .Some(items[at].act) } else { .None }
+    // The next one that can be used, going round.
+    let next = at
+    for _k in 0u64..n {
+        next = if key is .Up { if next == NONE || next == 0u64 { n - 1u64 } else { next - 1u64 } } else { if next == NONE || next + 1u64 >= n { 0u64 } else { next + 1u64 } }
+        if items[next].on { break }
+    }
+    match key {
+        .Escape => a.cancel()
+        .Enter | .Space => { if chosen is .Some(what) { a.act(what) } }
+        .Up | .Down => a.menu_at(next)
+        _ => ()
+    }
+}
+
+/// Marks an entry of the menu.
+pub fn App.menu_at(mut a: App, ix: u64) {
+    if a.mode is .Menu { x, y, items, .. } { a.mode = .Menu { x, y, items: items.clone(), at: ix } }
+}
+
+/// Typing in the list filters it.
+pub fn App.type_in(mut a: App, text: str) {
+    if !(a.mode is .Browse) || !(a.trip is .None) { return }
+    let next = a.query.value.clone()
+    next.push(text)
+    a.query.set(next)
+    a.refilter()
+}
+
+// The pointer, at `x`, `y` of the list
+
+pub fn App.press(mut a: App, x: f32, y: f32, button: ui.Button, clicks: u32, mods: ui.Mods) {
+    a.focus = .List
+    if a.mode is .Menu { .. } {
+        a.mode = .Browse
+        if button is .Left { return }
+    }
+    if a.mode is .Rename { .. } {
+        a.accept()
+        // A name that cannot be is dropped, and the foot says why.
+        a.mode = .Browse
+        a.focus = .List
+    }
+    if !(a.trip is .None) { return }
+    if button is .Left && x > a.size.w - a.side() - 14.0 && a.thumb() is .Some(t) {
+        // Pressing beside the thumb brings it under the pointer.
+        let grip = if y >= t.y && y < t.y + t.h { y - t.y } else { t.h / 2.0 }
+        a.drag = .Thumb { grip }
+        a.drag_to(y)
+        return
+    }
+    let row = a.row_at(y)
+    let e = a.entry_at(row)
+    match button {
+        .Left => {
+            if row == NONE {
+                if !mods.cmd && !mods.shift { a.pick_none() }
+                a.cursor = NONE
+                a.anchor = NONE
+            } else if mods.shift { a.pick_to(row) }
+            else if mods.cmd { a.pick_toggle(row) }
+            else if clicks >= 2u32 && a.cursor == row && a.picked[e] {
+                // A third press is not a second double click.
+                if clicks == 2u32 { a.open_picked() }
+            } else {
+                a.pick_only(row)
+                a.peek(e, true)
+                a.drag = .Rows
+            }
+        }
+        .Right => {
+            if row == NONE { a.pick_none() } else if !a.picked[e] { a.pick_only(row) } else { a.cursor = row }
+            a.open_menu(a.side() + x, BAR + HEAD + y)
+        }
+        .Middle => ()
+    }
+}
+
+pub fn App.drag_to(mut a: App, y: f32) {
+    match a.drag {
+        .None => ()
+        .Rows => {
+            if a.rows.len() == 0u64 { return }
+            let at = std.num.max(a.scroll + y.to_f64(), 0.0) / ROW.to_f64()
+            let row = std.num.min(at.to_u64(), a.rows.len() - 1u64)
+            if row != a.cursor {
+                a.pick_to(row)
+                a.reveal(row)
+            }
+        }
+        .Thumb { grip } => {
+            let .Some(t) = a.thumb() else { return }
+            let room = a.list_h() - t.h
+            if room > 0.0 {
+                a.scroll = ((y - grip) / room).to_f64() * a.furthest()
+                a.goal = a.scroll
+                a.clamp()
+            }
+        }
+    }
+}
+
+pub fn App.wheel(mut a: App, dy: f32, precise: bool) {
+    if !(a.mode is .Browse) { return }
+    a.over = NONE
+    if precise {
+        a.scroll = (a.scroll + dy.to_f64()).round()
+        a.goal = a.scroll
+    } else {
+        // One notch is 24 points: three rows and a bit.
+        a.goal = (a.goal + dy.to_f64() * 4.0).round()
+    }
+    a.clamp()
+}
+
+pub struct Thumb { y: f32, h: f32 }
+
+/// The scroll thumb, when the list does not fit.
+pub fn App.thumb(a: App) -> Option<Thumb> {
+    let end = a.furthest()
+    let h = a.list_h()
+    if end <= 0.0 || h < 60.0 { return .None }
+    let size = std.num.max(h * h / (end.to_f32() + h), 32.0)
+    .Some(Thumb { y: (a.scroll / end).to_f32() * (h - size), h: size })
+}
+
+pub fn App.hover(mut a: App, row: u64) {
+    a.over = row
+    a.over_since = a.now
+}

@@ -1,0 +1,141 @@
+/// The C calls this app needs and std does not have. Paths are bytes that end with a zero, since a
+/// file name on Linux may not be UTF-8.
+namespace explorer
+
+shareable extern service Sys {
+    fn renameat2(from_dir: i32, @ptr from: [u8], to_dir: i32, @ptr to: [u8], flags: u32) -> i32 fails { std.os.Errno } = "renameat2"
+    fn inotify_init1(flags: i32) -> i32 fails { std.os.Errno } = "inotify_init1"
+    fn inotify_add_watch(fd: i32, @ptr path: [u8], mask: u32) -> i32 fails { std.os.Errno } = "inotify_add_watch"
+    fn inotify_rm_watch(fd: i32, watch: i32) -> i32 fails { std.os.Errno } = "inotify_rm_watch"
+    fn statvfs(@ptr path: [u8], mut out: StatVfs) -> i32 fails { std.os.Errno } = "statvfs"
+    fn statx(dir: i32, @ptr path: [u8], flags: i32, mask: u32, mut out: std.os.StatxBuf) -> i32 fails { std.os.Errno } = "statx"
+    fn mkdir(@ptr path: [u8], mode: u32) -> i32 fails { std.os.Errno } = "mkdir"
+    fn unlink(@ptr path: [u8]) -> i32 fails { std.os.Errno } = "unlink"
+    fn rmdir(@ptr path: [u8]) -> i32 fails { std.os.Errno } = "rmdir"
+    fn readlinkat(dir: i32, @ptr path: [u8], mut buf: [u8]) -> i64 fails { std.os.Errno } = "readlinkat"
+    fn symlinkat(@ptr target: [u8], dir: i32, @ptr path: [u8]) -> i32 fails { std.os.Errno } = "symlinkat"
+    fn read(fd: i32, mut buf: [u8]) -> i64 fails { std.os.Errno } = "read"
+    fn fchmodat(dir: i32, @ptr path: [u8], mode: u32, flags: i32) -> i32 fails { std.os.Errno } = "fchmodat"
+    fn getuid() -> u32 = "getuid"
+    /// `openat2`, which the C library does not have.
+    fn openat2(number: i64, ...dir: i64, @ptr path: [u8], how: OpenHow, size: u64) -> i64 fails { std.os.Errno } = "syscall"
+    fn access(@ptr path: [u8], mode: i32) -> i32 fails { std.os.Errno } = "access"
+    fn faccessat(dir: i32, @ptr path: [u8], mode: i32, flags: i32) -> i32 fails { std.os.Errno } = "faccessat"
+    /// Waits until everything written to the disk of `fd` is really there.
+    fn syncfs(fd: i32) -> i32 fails { std.os.Errno } = "syncfs"
+    fn flistxattr(fd: i32, mut names: [u8]) -> i64 fails { std.os.Errno } = "flistxattr"
+    fn fgetxattr(fd: i32, @ptr name: [u8], mut value: [u8]) -> i64 fails { std.os.Errno } = "fgetxattr"
+    fn fsetxattr(fd: i32, @ptr name: [u8], value: [u8], flags: i32) -> i32 fails { std.os.Errno } = "fsetxattr"
+}
+
+/// Wakes the window from any thread. `ui.WindowHost` belongs to the thread that opened it; this
+/// one call is safe from all of them.
+shareable extern service Wake {
+    fn post_event(host: u64, kind: u64, mods: u64, a: i64, b: i64) -> u64 = "blood_ui_post_event"
+}
+
+/// What `pkg/ui/linux/desktop_linux.h` adds to the window. Only the window's thread may call it.
+extern service Desktop {
+    /// The title bar of the next window takes its colours from this `.colors` file.
+    fn title_colors(@ptr path: [u8]) = "blood_linux_title_colors"
+    /// The window's icon, from what `tools/appicon.py` writes.
+    fn window_icon(host: u64, data: [u8]) = "blood_linux_window_icon"
+    /// Files that go with the next text sent to the clipboard, in the two ways programs read them.
+    fn stage_files(list: [u8], gnome: [u8]) = "blood_linux_stage_files"
+    /// 0 once something else is on the clipboard.
+    fn files_held() -> u32 = "blood_linux_files_held"
+    /// The files another program copied, or 0.
+    fn files_read(host: u64, mut out: [u8]) -> u64 = "blood_linux_files_read"
+}
+
+/// `struct statvfs` on 64-bit glibc.
+@derive(Copy)
+@repr(C)
+struct StatVfs {
+    bsize: u64 = 0u64
+    frsize: u64 = 0u64
+    blocks: u64 = 0u64
+    bfree: u64 = 0u64
+    bavail: u64 = 0u64
+    files: u64 = 0u64
+    ffree: u64 = 0u64
+    favail: u64 = 0u64
+    fsid: u64 = 0u64
+    flag: u64 = 0u64
+    namemax: u64 = 0u64
+    rest: [u64; 3] = [0u64; 3]
+}
+
+/// `struct open_how`. The flags are those for a folder.
+@derive(Copy)
+@repr(C)
+struct OpenHow {
+    flags: u64 = 0x9_0000u64
+    mode: u64 = 0u64
+    resolve: u64 = 0u64
+}
+
+const SYS_OPENAT2: i64 = 437
+
+/// `AT_FDCWD`: a path is taken from the working folder, so an absolute one is itself.
+const FROM_CWD: i32 = -100
+const NO_REPLACE: u32 = 1u32
+
+/// `path` with the zero C expects.
+fn c_path(path: [u8]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(path.len + 1u64)
+    b.push_bytes(path)
+    b.push_byte(0u8)
+    b
+}
+
+/// What `path` is, or nothing when it cannot be asked. `follow` looks through a final link.
+fn look(path: [u8], follow: bool) -> Option<std.os.StatxBuf> needs { Sys } {
+    let p = c_path(path)
+    let out = std.os.zero_statx()
+    let flags = if follow { 0 } else { std.os.AT_SYMLINK_NOFOLLOW }
+    let ok = try { let _ = Sys.statx(FROM_CWD, p.view_of(), flags, STATX_BASIC, mut out)?; true } catch { _ => false }
+    if ok { .Some(out) } else { .None }
+}
+
+const STATX_BASIC: u32 = 0x7FFu32
+
+fn same_disk(a: std.os.StatxBuf, b: std.os.StatxBuf) -> bool { a.dev_major == b.dev_major && a.dev_minor == b.dev_minor }
+
+/// Renames without ever replacing what is already at `to`: that fails with `EEXIST`.
+fn move_entry(from: [u8], to: [u8]) needs { Sys } fails { std.os.Errno } {
+    let a = c_path(from)
+    let b = c_path(to)
+    let code = try { let _ = Sys.renameat2(FROM_CWD, a.view_of(), FROM_CWD, b.view_of(), NO_REPLACE)?; 0 } catch { e => e.code }
+    if code == 0 { return }
+    let there = look(to, false)
+    if code == std.os.EEXIST {
+        // On a disk that ignores case, "foto" and "Foto" are one file and may trade names.
+        if !same_but_case(from, to) || !(there is .Some(t)) || !(look(from, false) is .Some(f)) || t.ino != f.ino || !same_disk(t, f) {
+            fail std.os.Errno { code }
+        }
+    } else {
+        // Some network disks do not know the flag, so the name is checked first.
+        if code != std.os.EINVAL && code != std.os.ENOSYS && code != std.os.ENOTSUP { fail std.os.Errno { code } }
+        if there is .Some(_) { fail std.os.Errno { code: std.os.EEXIST } }
+    }
+    let _ = Sys.renameat2(FROM_CWD, a.view_of(), FROM_CWD, b.view_of(), 0u32)?
+}
+
+priv fn same_but_case(a: [u8], b: [u8]) -> bool {
+    if a.len != b.len { return false }
+    for i in 0u64..a.len {
+        if lower(a[i]) != lower(b[i]) { return false }
+    }
+    true
+}
+
+/// The folder `path` really is, with every link in it followed.
+fn real_dir(path: [u8]) -> std.path.OsPath needs { Sys, std.os.Libc } fails { std.os.Errno } {
+    let dir = std.os.DirFd.open_dir_bytes(path)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let link = c_path("/proc/self/fd/${dir.raw_fd()}")
+    let buf = std.bytes.Bytes.zeroed(4_096u64)
+    let n = Sys.readlinkat(FROM_CWD, link.view_of(), mut buf.slice_mut(0u64, 4_096u64))?
+    std.path.OsPath.from_bytes(buf.view_range(0u64, n.to_u64()))
+}

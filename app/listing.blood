@@ -1,0 +1,693 @@
+/// A folder kept as columns. One buffer holds every name and each other column has one value per
+/// entry, so reading, sorting and drawing touch only the bytes they use.
+namespace explorer
+
+pub const IS_DIR: u8 = 1u8
+pub const IS_LINK: u8 = 2u8
+pub const IS_HIDDEN: u8 = 4u8
+/// A link whose target is missing.
+pub const IS_BROKEN: u8 = 8u8
+pub const IS_EXEC: u8 = 16u8
+/// A socket, a pipe or a device.
+pub const IS_SPECIAL: u8 = 32u8
+/// It was there when its name was read and it no longer is.
+pub const IS_GONE: u8 = 64u8
+/// A link into a server's folder. What it points to is only known once the server answers.
+pub const IS_FAR: u8 = 128u8
+
+priv const DT_DIR: u8 = 4u8
+priv const DT_REG: u8 = 8u8
+priv const DT_LNK: u8 = 10u8
+priv const S_IFMT: u32 = 0xF000u32
+priv const S_IFDIR: u32 = 0x4000u32
+priv const S_IFREG: u32 = 0x8000u32
+priv const S_IFLNK: u32 = 0xA000u32
+priv const DENTS_CHUNK: u64 = 262_144u64
+/// Fewer entries than this are read faster by one thread than by waking several.
+pub const STAT_PARALLEL_MIN: u64 = 3_000u64
+priv const STAT_CHUNK: u64 = 256u64
+
+/// What `statx` says about an entry. `known` is false until it has been asked.
+@derive(Copy, Eq)
+pub struct Meta {
+    size: u64 = 0u64
+    mtime: i64 = 0
+    flags: u8 = 0u8
+    known: bool = false
+    /// Which of the folder's roots it is in. Only the trash has more than one.
+    root: u8 = 0u8
+}
+
+pub struct Listing {
+    /// Every name followed by a NUL, so a name can go straight to a system call.
+    names: std.bytes.Bytes = std.bytes.Bytes.new()
+    start: Vec<u32> = []
+    width: Vec<u16> = []
+    meta: Vec<Meta> = []
+    /// Where the disk keeps each entry, more or less: its inode number. Only while it is being read.
+    spot: Vec<u32> = []
+    /// Entry numbers with folders first, each group in natural name order.
+    by_name: Vec<u32> = []
+    dirs: u64 = 0u64
+    guard: Guard = Guard {}
+}
+
+pub fn Listing.len(l: Listing) -> u64 { l.start.len() }
+
+pub fn Listing.name(l: Listing, i: u64) -> [u8] {
+    let from = l.start[i].to_u64()
+    l.names.view_range(from, from + l.width[i].to_u64())
+}
+
+pub fn Listing.is_dir(l: Listing, i: u64) -> bool { (l.meta[i].flags & IS_DIR) != 0u8 }
+
+/// Adds an entry the way `getdents` reports it, before `statx` has been asked.
+pub fn Listing.push(mut l: Listing, name: [u8], dtype: u8) {
+    l.start.push(l.names.len().to_u32())
+    l.width.push(name.len.to_u16())
+    l.meta.push(Meta { flags: first_flags(name, dtype) })
+    l.names.push_bytes(name)
+    l.names.push_byte(0u8)
+}
+
+/// What a name and the kind `getdents` gives it say about an entry.
+fn first_flags(name: [u8], dtype: u8) -> u8 {
+    let flags = if dtype == DT_DIR { IS_DIR }
+        else if dtype == DT_LNK { IS_LINK }
+        else if dtype == DT_REG || dtype == 0u8 { 0u8 }
+        else { IS_SPECIAL }
+    if name.len > 0u64 && name[0u64] == '.' { flags | IS_HIDDEN } else { flags }
+}
+
+/// Whether both have the same entries in the same order on disk, so that entry numbers agree.
+pub fn Listing.same_names(a: Listing, b: Listing) -> bool {
+    a.len() == b.len() && std.bytes.eq(a.names.view_of(), b.names.view_of())
+}
+
+/// Whether their details are the same too.
+pub fn Listing.same(a: Listing, b: Listing) -> bool {
+    if !a.same_names(b) { return false }
+    for i in 0u64..a.len() {
+        if a.meta[i] != b.meta[i] { return false }
+    }
+    true
+}
+
+/// The entry called `name`, if there is one.
+pub fn Listing.find(l: Listing, name: [u8]) -> Option<u64> {
+    for i in 0u64..l.len() {
+        if l.width[i].to_u64() == name.len && std.bytes.eq(l.name(i), name) { return .Some(i) }
+    }
+    .None
+}
+
+/// Reads the names in `dir`. `keep_going` is asked now and then, so a folder nobody waits for
+/// any more stops early.
+pub fn read_names(dir: std.os.DirFd, keep_going: || -> bool from { keep_going }) -> Listing
+    needs { std.os.Libc } fails { std.os.Errno }
+{
+    let out = Listing {}
+    let buf = std.bytes.Bytes.with_capacity(DENTS_CHUNK)
+    let cur = std.os.DirCursor.new()
+    while cur.next(dir, mut buf, DENTS_CHUNK)? is .Some(e) {
+        out.push(buf.view_range(e.name_off, e.name_off + e.name_len), e.dtype)
+        out.spot.push(e.ino.to_u32())
+        if (out.len() & 0xFFFu64) == 0u64 && !keep_going() { break }
+    }
+    out
+}
+
+/// Adds every entry of `other`, which was read from root number `root`.
+pub fn Listing.absorb(mut l: Listing, other: Listing, root: u8) {
+    let base = l.names.len()
+    l.names.push_bytes(other.names.view_of())
+    for i in 0u64..other.len() {
+        l.start.push((base + other.start[i].to_u64()).to_u32())
+        l.width.push(other.width[i])
+        let m = other.meta[i]
+        m.root = root
+        l.meta.push(m)
+    }
+}
+
+/// `AT_NO_AUTOMOUNT`: a folder that mounts itself when it is entered is not entered.
+priv const NO_AUTOMOUNT: i32 = 0x800
+
+/// What asking about entries needs besides the folder. Each thread has its own.
+priv struct Probe { stx: std.os.StatxBuf = std.os.zero_statx(), feeler: Feeler = Feeler {} }
+
+priv fn stat_one(dir: std.os.BorrowedDirFd, names: std.bytes.Bytes, at: u64, len: u64, had: Meta, guard: Guard, mut p: Probe) -> Meta
+    needs { Sys, std.os.Libc }
+{
+    let mask = std.os.STATX_TYPE | MODE_BITS | std.os.STATX_SIZE | std.os.STATX_MTIME
+    // Where a server hangs, what memory has of it is enough: it may not be there any more.
+    let how = if guard.far { 0 } else { std.os.AT_STATX_DONT_SYNC | NO_AUTOMOUNT }
+    let code = try { dir.statx_in(names, at, len, std.os.AT_SYMLINK_NOFOLLOW | how, mask, mut p.stx)?; 0 } catch { e => e.code }
+    if code == std.os.ENOENT || code == std.os.ENOTDIR { return Meta { flags: had.flags | IS_GONE, known: true } }
+    if code != 0 { return had }
+    let keep = had.flags & IS_HIDDEN
+    let kind = p.stx.mode.to_u32() & S_IFMT
+    if kind != S_IFLNK { return Meta { size: p.stx.size, mtime: p.stx.mtime_sec, flags: keep | mode_flags(p.stx.mode.to_u32()), known: true } }
+    let own = Meta { size: 0u64, mtime: p.stx.mtime_sec, flags: keep | IS_LINK | IS_BROKEN, known: true }
+    if guard.nets.len() > 0u64 {
+        let code = look_here(dir.raw_fd(), names.view_range(at, at + len + 1u64), mask, mut p.stx)
+        if code == 0 { return behind_link(p.stx, keep) }
+        if code != EXDEV { return own }
+        // It leaves this disk, maybe for a server.
+        if p.feeler.feel(guard.here.view_of(), names.view_range(at, at + len), guard.nets) is .Some(r) {
+            // The top of a server is a folder, whatever the server says.
+            return Meta { flags: keep | IS_LINK | (if r.top { IS_DIR } else { IS_FAR }), ..own }
+        }
+    }
+    let found = try { dir.statx_in(names, at, len, how, mask, mut p.stx)?; true } catch { _ => false }
+    if found { behind_link(p.stx, keep) } else { own }
+}
+
+priv const EXDEV: i32 = 18
+priv const EMPTY_PATH: i32 = 0x1000
+
+/// Asks what a link points to without leaving its disk. The system does the looking out: it fails with
+/// `EXDEV` before going anywhere else. Returns the error, or 0.
+priv fn look_here(dir: i32, name: [u8], mask: u32, mut stx: std.os.StatxBuf) -> i32 needs { Sys, std.os.Libc } {
+    // `O_PATH` and `O_CLOEXEC`: a hold on it that opens nothing.
+    let how = OpenHow { flags: 0x28_0000u64, resolve: 1u64 }
+    try {
+        let it = std.os.DirFd.from_raw(Sys.openat2(SYS_OPENAT2, dir.to_i64(), name, how, 24u64)?.to_i32())
+        defer std.os.DirFd.close_quiet(move it)
+        let _ = Sys.statx(it.raw_fd(), b"\0", EMPTY_PATH, mask, mut stx)?
+        0
+    } catch { e => e.code }
+}
+
+/// The details of a link to what `stx` says.
+fn behind_link(stx: std.os.StatxBuf, keep: u8) -> Meta {
+    Meta { size: stx.size, mtime: stx.mtime_sec, flags: keep | IS_LINK | mode_flags(stx.mode.to_u32()), known: true }
+}
+
+/// `STATX_MODE`, the permission bits, which std does not name.
+priv const MODE_BITS: u32 = 2u32
+
+priv fn mode_flags(mode: u32) -> u8 {
+    let kind = mode & S_IFMT
+    if kind == S_IFDIR { IS_DIR }
+    else if kind == S_IFREG { if (mode & 0o111u32) != 0u32 { IS_EXEC } else { 0u8 } }
+    else { IS_SPECIAL }
+}
+
+/// Asks for the details of entries `from..to` on this thread. What it has not reached when the
+/// clock says `until` stays unknown.
+priv fn Listing.stat_range(mut l: Listing, dir: std.os.DirFd, from: u64, to: u64, until: u64) needs { Sys, std.os.Libc } {
+    let probe = Probe {}
+    let fd = dir.borrow_dir()
+    for i in from..to {
+        l.meta[i] = stat_one(fd, l.names, l.start[i].to_u64(), l.width[i].to_u64(), l.meta[i], l.guard, mut probe)
+        if std.perf.now_ns() > until { return }
+    }
+}
+
+/// The same on every core.
+priv fn Listing.stat_spread(mut l: Listing, dir: std.os.DirFd, from: u64, to: u64, until: u64) needs { Sys, std.os.Libc, std.tasks.Tasks } {
+    let fd = dir.borrow_dir()
+    let names = l.names
+    let start = l.start
+    let width = l.width
+    let guard = l.guard
+    std.tasks.par_for_chunks_mut<Meta>(mut l.meta[from..to], STAT_CHUNK, |chunk: u64, mut part: [Meta]| -> () {
+        let probe = Probe {}
+        let base = from + chunk * STAT_CHUNK
+        for k in 0u64..part.len {
+            if std.perf.now_ns() > until { return }
+            let i = base + k
+            part[k] = stat_one(fd, names, start[i].to_u64(), width[i].to_u64(), part[k], guard, mut probe)
+        }
+    })
+}
+
+/// Asks for the details of `from..to` while they come as fast as memory gives them, at `pace`
+/// nanoseconds each. False if the disk has to be read for them, and then some are still unknown.
+pub fn Listing.stat_quick(mut l: Listing, dir: std.os.DirFd, from: u64, to: u64, pace: u64) -> bool needs { Sys, std.os.Libc, std.tasks.Tasks } {
+    let n = to - from
+    let until = std.perf.now_ns() + pace * 64u64 + (if n < STAT_PARALLEL_MIN { n * pace } else { n * pace / 4u64 })
+    if n < STAT_PARALLEL_MIN { l.stat_range(dir, from, to, until) } else { l.stat_spread(dir, from, to, until) }
+    std.perf.now_ns() <= until
+}
+
+/// The entries still without details, in the order the disk keeps them. A disk that turns reads
+/// neighbours hundreds of times faster than entries picked here and there.
+pub fn Listing.missing(l: Listing) -> Vec<u32> {
+    let keys: Vec<u64> = []
+    for i in 0u64..l.len() { if !l.meta[i].known { keys.push((l.spot[i].to_u64() << 32u64) | i) } }
+    keys.sort_unstable()
+    let out: Vec<u32> = Vec.with_capacity<u32>(keys.len())
+    for k in 0u64..keys.len() { out.push((keys[k] & 0xFFFF_FFFFu64).to_u32()) }
+    out
+}
+
+/// The details of the entries `at`, asked for on every core if `wide`. What has not been reached when
+/// the clock says `until` stays unknown.
+pub fn Listing.look_at(l: Listing, dir: std.os.DirFd, at: [u32], wide: bool, until: u64) -> Vec<Meta> needs { Sys, std.os.Libc, std.tasks.Tasks } {
+    let out: Vec<Meta> = Vec.with_capacity<Meta>(at.len)
+    for k in 0u64..at.len { out.push(l.meta[at[k].to_u64()]) }
+    let fd = dir.borrow_dir()
+    let names = l.names
+    let start = l.start
+    let width = l.width
+    let guard = l.guard
+    let chunk = if wide { std.num.min(at.len / 48u64 + 1u64, 64u64) } else { at.len + 1u64 }
+    if at.len <= chunk {
+        let probe = Probe {}
+        for k in 0u64..at.len {
+            let i = at[k].to_u64()
+            if !out[k].known { out[k] = stat_one(fd, names, start[i].to_u64(), width[i].to_u64(), out[k], guard, mut probe) }
+            if std.perf.now_ns() > until { break }
+        }
+        return out
+    }
+    std.tasks.par_for_chunks_mut<Meta>(mut out[0u64..at.len], chunk, |c: u64, mut part: [Meta]| -> () {
+        let probe = Probe {}
+        for k in 0u64..part.len {
+            if std.perf.now_ns() > until { return }
+            let i = at[c * chunk + k].to_u64()
+            if !part[k].known { part[k] = stat_one(fd, names, start[i].to_u64(), width[i].to_u64(), part[k], guard, mut probe) }
+        }
+    })
+    out
+}
+
+/// Asks for the details of the few that fit on a screen, while they come as fast as memory gives them.
+pub fn Listing.look_first(mut l: Listing, dir: std.os.DirFd, pace: u64) needs { Sys, std.os.Libc, std.tasks.Tasks } {
+    let part = l.by_name[0u64..std.num.min(l.len(), 48u64)].to_vec()
+    let n = part.len()
+    let meta = l.look_at(dir, part[0u64..n], false, std.perf.now_ns() + pace * 128u64)
+    l.put(part[0u64..n], meta)
+}
+
+/// Takes in what `look_at` found for the entries `at`.
+pub fn Listing.put(mut l: Listing, at: [u32], meta: Vec<Meta>) {
+    for k in 0u64..std.num.min(at.len, meta.len()) {
+        let i = at[k].to_u64()
+        if i < l.len() { l.meta[i] = meta[k] }
+    }
+}
+
+/// Asks about the links alone, so that a link to a folder is among the folders from the start.
+/// Stops when the clock says `until`.
+pub fn Listing.stat_links(mut l: Listing, dir: std.os.DirFd, until: u64) needs { Sys, std.os.Libc } {
+    let probe = Probe {}
+    let fd = dir.borrow_dir()
+    for i in 0u64..l.len() {
+        if (l.meta[i].flags & IS_LINK) == 0u8 || l.meta[i].known { continue }
+        if std.perf.now_ns() > until { return }
+        l.meta[i] = stat_one(fd, l.names, l.start[i].to_u64(), l.width[i].to_u64(), l.meta[i], l.guard, mut probe)
+    }
+}
+
+/// The links into servers.
+fn Listing.far_links(l: Listing) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0u64..l.len() { if (l.meta[i].flags & IS_FAR) != 0u8 { out.push(i.to_u32()) } }
+    out
+}
+
+/// What was known of links into servers stays known until they answer again. `had` has the same names.
+fn Listing.recall(mut l: Listing, had: Listing) {
+    let some = false
+    for i in 0u64..l.len() {
+        if (l.meta[i].flags & IS_FAR) != 0u8 && (had.meta[i].flags & IS_LINK) != 0u8 && had.meta[i].known && (had.meta[i].flags & IS_FAR) == 0u8 {
+            l.meta[i] = had.meta[i]
+            some = true
+        }
+    }
+    if some { l.sort() }
+}
+
+/// Fills `by_name` and `dirs`. Call it again once the details are in: a link may turn out to be a folder.
+pub fn Listing.sort(mut l: Listing) {
+    let n = l.len()
+    let keys = std.bytes.Bytes.with_capacity(l.names.len() + n + 16u64)
+    let at: Vec<u32> = Vec.with_capacity<u32>(n)
+    let dirs: Vec<u32> = []
+    let files: Vec<u32> = Vec.with_capacity<u32>(n)
+    for i in 0u64..n {
+        at.push(keys.len().to_u32())
+        push_key(mut keys, l.name(i))
+        if l.is_dir(i) { dirs.push(i.to_u32()) } else { files.push(i.to_u32()) }
+    }
+    // `key_word` reads eight bytes at a time, past the end of the last key.
+    keys.push_u64_be(0u64)
+    sort_by_text(mut dirs, l, keys.view_of(), at)
+    sort_by_text(mut files, l, keys.view_of(), at)
+    l.dirs = dirs.len()
+    dirs.append_copy(files)
+    l.by_name = move dirs
+}
+
+@derive(Copy)
+priv struct Run { from: u64, to: u64, depth: u64 }
+
+/// Sorts by the keys eight bytes at a time: a radix sort on the first word, then again inside
+/// each group that shares it. Almost every name is settled by its first or second word.
+priv fn sort_by_text(mut order: Vec<u32>, l: Listing, keys: [u8], at: Vec<u32>) {
+    if order.len() < 2u64 { return }
+    let todo: Vec<Run> = [Run { from: 0u64, to: order.len(), depth: 0u64 }]
+    while todo.len() > 0u64 {
+        let run = todo.pop() ?? Run { from: 0u64, to: 0u64, depth: 0u64 }
+        std.sort.sort_by_key<u32, u64>(mut order[run.from..run.to], { ix => key_word(keys, at[ix.to_u64()].to_u64() + run.depth) })
+        let i = run.from
+        while i < run.to {
+            let word = key_word(keys, at[order[i].to_u64()].to_u64() + run.depth)
+            let j = i + 1u64
+            while j < run.to && key_word(keys, at[order[j].to_u64()].to_u64() + run.depth) == word { j += 1u64 }
+            if j - i > 1u64 {
+                // A zero low byte means these keys end here, all equal: "Foto" and "foto".
+                if (word & 0xFFu64) == 0u64 { settle_equal(mut order, l, i, j) }
+                else { todo.push(Run { from: i, to: j, depth: run.depth + 8u64 }) }
+            }
+            i = j
+        }
+    }
+}
+
+/// Names that read the same are ordered by their own bytes, so the list never flickers.
+priv fn settle_equal(mut order: Vec<u32>, l: Listing, from: u64, to: u64) {
+    for i in (from + 1u64)..to {
+        let x = order[i]
+        let j = i
+        while j > from && std.bytes.cmp(l.name(order[j - 1u64].to_u64()), l.name(x.to_u64())) is .Greater {
+            order[j] = order[j - 1u64]
+            j -= 1u64
+        }
+        order[j] = x
+    }
+}
+
+/// The next eight bytes of a key as a number, with zeros after the key's end.
+@inline
+@overflow(wrap)
+priv fn key_word(keys: [u8], at: u64) -> u64 {
+    let w = std.bytes.load_u64_be(keys, at)
+    let low: u64 = 0x7F7F_7F7F_7F7F_7F7Fu64
+    let ends = ~(((w & low) + low) | w | low)
+    if ends == 0u64 { return w }
+    let keep = ends.leading_zeros()
+    if keep == 0u64 { 0u64 } else { w & ~(std.u64.MAX >> keep) }
+}
+
+/// Appends what `name` sorts by, ended with a zero. Letters ignore case and accents, and a number
+/// is led by how many digits it has, so "foto2" comes before "foto10".
+pub fn push_key(mut out: std.bytes.Bytes, name: [u8]) {
+    push_folded(mut out, name, true)
+    out.push_byte(0u8)
+}
+
+/// Appends `text` as search compares it: without case or accents.
+pub fn push_fold(mut out: std.bytes.Bytes, text: [u8]) { push_folded(mut out, text, false) }
+
+priv const HIGH_BITS: u64 = 0x8080_8080_8080_8080u64
+
+/// Eight ASCII letters in lower case: only those from A to Z pass the first test and not the second.
+@inline
+@overflow(wrap)
+priv fn lower_word(w: u64) -> u64 {
+    let from_a = w + 0x3F3F_3F3F_3F3F_3F3Fu64
+    let past_z = w + 0x2525_2525_2525_2525u64
+    w | ((from_a & ~past_z & HIGH_BITS) >> 2u64)
+}
+
+/// Whether any of eight ASCII letters is a digit.
+@inline
+@overflow(wrap)
+priv fn has_digit(w: u64) -> bool { ((w + 0x5050_5050_5050_5050u64) & ~(w + 0x4646_4646_4646_4646u64) & HIGH_BITS) != 0u64 }
+
+priv const PLAIN: [u8; 32] = b"aaaaaa\x00ceeeeiiiid\x00ooooo\x00ouuuuy\x00\x00"
+
+priv fn push_folded(mut out: std.bytes.Bytes, name: [u8], numbers: bool) {
+    let i: u64 = 0u64
+    let n = name.len
+    while i < n {
+        // Plain text goes eight letters at a time.
+        if i + 8u64 <= n {
+            let w = std.bytes.load_u64_le(name, i)
+            if (w & HIGH_BITS) == 0u64 && !(numbers && has_digit(w)) {
+                out.push_u64_le(lower_word(w))
+                i += 8u64
+                continue
+            }
+        }
+        let b = name[i]
+        if b >= 'A' && b <= 'Z' {
+            out.push_byte(b + 32u8)
+            i += 1u64
+        } else if numbers && b >= '0' && b <= '9' {
+            i = push_number(mut out, name, i)
+        } else if b < 0x80u8 {
+            out.push_byte(b)
+            i += 1u64
+        } else {
+            i = push_accented(mut out, name, i)
+        }
+    }
+}
+
+/// Appends the number at `from` and returns where it ends.
+priv fn push_number(mut out: std.bytes.Bytes, name: [u8], from: u64) -> u64 {
+    let end = from
+    while end < name.len && name[end] >= '0' && name[end] <= '9' { end += 1u64 }
+    let first = from
+    while first + 1u64 < end && name[first] == '0' { first += 1u64 }
+    let digits = end - first
+    if digits < 9u64 {
+        out.push_byte('0' + digits.to_u8())
+    } else {
+        out.push_byte('9')
+        out.push_byte(std.num.min(digits - 8u64, 255u64).to_u8())
+    }
+    out.push_bytes(name[first..end])
+    end
+}
+
+/// Appends the character at `at`, which is not ASCII, and returns where the next one starts.
+priv fn push_accented(mut out: std.bytes.Bytes, name: [u8], at: u64) -> u64 {
+    let b = name[at]
+    let next: u8 = if at + 1u64 < name.len { name[at + 1u64] } else { 0u8 }
+    if b == 0xC3u8 && next >= 0x80u8 && next <= 0xBFu8 {
+        let slot = next & 0x1Fu8
+        let plain = PLAIN[slot.to_u64()]
+        if plain != 0u8 && next != 0x97u8 && next != 0xB7u8 {
+            out.push_byte(plain)
+        } else if slot == 0x11u8 {
+            // The letter ñ goes after every n and before o.
+            out.push_byte('n')
+            out.push_byte(0xFFu8)
+        } else if slot == 0x06u8 {
+            out.push_str("ae")
+        } else if next == 0x9Fu8 {
+            out.push_str("ss")
+        } else if next == 0xBFu8 {
+            out.push_byte('y')
+        } else {
+            out.push_byte(b)
+            out.push_byte(next)
+        }
+        return at + 2u64
+    }
+    if (b == 0xCCu8 && next >= 0x80u8 && next <= 0xBFu8) || (b == 0xCDu8 && next >= 0x80u8 && next <= 0xAFu8) {
+        // An accent written on its own, as macOS does. Only the tilde of an ñ changes the order.
+        if b == 0xCCu8 && next == 0x83u8 && at > 0u64 && (name[at - 1u64] == 'n' || name[at - 1u64] == 'N') { out.push_byte(0xFFu8) }
+        return at + 2u64
+    }
+    out.push_byte(b)
+    at + 1u64
+}
+
+@derive(Copy, Eq, Show)
+pub enum Column { Name, Size, Time, Kind }
+
+@derive(Copy, Eq, Show)
+pub struct Sort {
+    by: Column = .Name
+    down: bool = false
+}
+
+/// The entries the list shows, in order: folders first, without hidden ones unless `hidden`, and
+/// only those whose name has every word of `query`.
+pub fn view_order(l: Listing, sort: Sort, hidden: bool, query: str) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity<u32>(l.len())
+    let words = Words.of(query)
+    // The names are looked at in the order they are in memory, which is much faster than any other.
+    let fits: Vec<bool> = []
+    if !words.is_empty() {
+        let scratch = std.bytes.Bytes.new()
+        let all = l.names.view_of()
+        fits.reserve(l.len())
+        for i in 0u64..l.len() { fits.push(words.fit(all, l.start[i].to_u64(), l.width[i].to_u64(), mut scratch)) }
+    }
+    let dirs: u64 = 0u64
+    for k in 0u64..l.by_name.len() {
+        let ix = l.by_name[k]
+        let i = ix.to_u64()
+        if (l.meta[i].flags & IS_GONE) != 0u8 || !hidden && (l.meta[i].flags & IS_HIDDEN) != 0u8 { continue }
+        if !words.is_empty() && !fits[i] { continue }
+        out.push(ix)
+        if k < l.dirs { dirs += 1u64 }
+    }
+    let n = out.len()
+    arrange(mut out[0u64..dirs], l, sort)
+    arrange(mut out[dirs..n], l, sort)
+    out
+}
+
+/// How many entries the list shows without a query.
+pub fn in_view(l: Listing, hidden: bool) -> u64 {
+    let n: u64 = 0u64
+    for m in l.meta { if (m.flags & IS_GONE) == 0u8 && (hidden || (m.flags & IS_HIDDEN) == 0u8) { n += 1u64 } }
+    n
+}
+
+/// Reorders one group, already in name order. The sort is stable, so ties stay in name order.
+priv fn arrange(mut part: [u32], l: Listing, sort: Sort) {
+    let flip = if sort.down { std.u64.MAX } else { 0u64 }
+    match sort.by {
+        .Name => { if sort.down { turn_round(mut part) } }
+        .Size => std.sort.sort_by_key<u32, u64>(mut part, { ix => l.meta[ix.to_u64()].size ^ flip })
+        .Time => std.sort.sort_by_key<u32, u64>(mut part, { ix => (l.meta[ix.to_u64()].mtime.to_u64() ^ 0x8000_0000_0000_0000u64) ^ flip })
+        .Kind => std.sort.sort_by_key<u32, u64>(mut part, { ix => kind_word(l.name(ix.to_u64())) ^ flip })
+    }
+}
+
+priv fn turn_round(mut part: [u32]) {
+    let a: u64 = 0u64
+    let b = part.len
+    while a + 1u64 < b {
+        b -= 1u64
+        let x = part[a]
+        part[a] = part[b]
+        part[b] = x
+        a += 1u64
+    }
+}
+
+/// The first eight bytes of the extension, in lower case.
+priv fn kind_word(name: [u8]) -> u64 {
+    let ext = extension(name)
+    let w: u64 = 0u64
+    for i in 0u64..8u64 {
+        let b: u8 = if i < ext.len { ext[i] } else { 0u8 }
+        w = (w << 8u64) | lower(b).to_u64()
+    }
+    w
+}
+
+pub fn lower(b: u8) -> u8 { if b >= 'A' && b <= 'Z' { b + 32u8 } else { b } }
+
+/// What follows the last dot, or nothing for a name with none. A leading dot is not an extension.
+pub fn extension(name: [u8]) -> [u8] {
+    if std.bytes.rfind_byte(name, '.') is .Some(dot) && dot > 0u64 { return name[dot + 1u64..name.len] }
+    name[name.len..name.len]
+}
+
+/// The words of a search, folded once so that each name is folded only once more.
+pub struct Words {
+    text: std.bytes.Bytes = std.bytes.Bytes.new()
+    ends: Vec<u32> = []
+}
+
+/// A slash parts words like a space does: "app/view" asks for "app" and "view".
+pub fn Words.of(query: str) -> Words {
+    let w = Words {}
+    let bytes: [u8] = query
+    let from: u64 = 0u64
+    for i in 0u64..=bytes.len {
+        if i < bytes.len && bytes[i] != ' ' && bytes[i] != '/' { continue }
+        if i > from {
+            push_fold(mut w.text, bytes[from..i])
+            w.ends.push(w.text.len().to_u32())
+        }
+        from = i + 1u64
+    }
+    w
+}
+
+pub fn Words.is_empty(w: Words) -> bool { w.ends.len() == 0u64 }
+
+/// Whether every word is somewhere in `name`. `scratch` is reused from one name to the next.
+pub fn Words.all_in(w: Words, name: [u8], mut scratch: std.bytes.Bytes) -> bool {
+    scratch.clear()
+    push_fold(mut scratch, name)
+    let folded = scratch.view_of()
+    let from: u64 = 0u64
+    for i in 0u64..w.ends.len() {
+        let to = w.ends[i].to_u64()
+        if std.bytes.find(folded, 0u64, folded.len, w.text.view_range(from, to)) == folded.len { return false }
+        from = to
+    }
+    true
+}
+
+/// Whether every word is somewhere in the name of `len` bytes that starts at `from`. A name without
+/// accents, as most are, is looked at where it is, 32 letters at a time.
+pub fn Words.fit(w: Words, text: [u8], from: u64, len: u64, mut scratch: std.bytes.Bytes) -> bool {
+    let at: u64 = 0u64
+    for i in 0u64..w.ends.len() {
+        let to = w.ends[i].to_u64()
+        match find_plain(text, from, len, w.text.view_range(at, to)) {
+            .Yes => ()
+            .No => return false
+            .Fold => return w.all_in(text[from..from + len], mut scratch)
+        }
+        at = to
+    }
+    true
+}
+
+@derive(Copy, Eq, Show)
+pub enum Plain {
+    Yes
+    No
+    /// It has letters with accents, so it can only be told after folding it.
+    Fold
+}
+
+/// Looks for `word`, which is folded, in the `len` bytes of `text` from `from`.
+@overflow(wrap)
+pub fn find_plain(text: [u8], from: u64, len: u64, word: [u8]) -> Plain {
+    if word.len > len { return .No }
+    let end = from + len
+    let a = std.simd.u8x32.splat(word[0u64])
+    let big_a = std.simd.u8x32.splat(upper(word[0u64]))
+    let b = std.simd.u8x32.splat(word[std.num.min(1u64, word.len - 1u64)])
+    let big_b = std.simd.u8x32.splat(upper(word[std.num.min(1u64, word.len - 1u64)]))
+    let high: u32 = 0u32
+    let p = from
+    while p < end {
+        if p + 33u64 > text.len { return .Fold }
+        let v = std.simd.u8x32.load(text, p)
+        high = high | ((v >= 128u8).bitmask() & first_bits(end - p))
+        let hit = ((v == a) | (v == big_a)).bitmask()
+        // It has to start where the rest of it still fits.
+        hit = if p + word.len > end { 0u32 } else { hit & first_bits(end - word.len + 1u64 - p) }
+        if hit != 0u32 && word.len > 1u64 {
+            let next = std.simd.u8x32.load(text, p + 1u64)
+            hit = hit & ((next == b) | (next == big_b)).bitmask()
+            while hit != 0u32 {
+                if word.len == 2u64 || same_plain(text, p + hit.trailing_zeros().to_u64(), word) { return .Yes }
+                hit = hit & (hit - 1u32)
+            }
+        } else if hit != 0u32 { return .Yes }
+        p += 32u64
+    }
+    if high == 0u32 { .No } else { .Fold }
+}
+
+/// The `n` lowest bits, or all of them.
+@inline
+priv fn first_bits(n: u64) -> u32 { if n >= 32u64 { 0xFFFF_FFFFu32 } else { (1u32 << n.to_u32()) - 1u32 } }
+
+/// Whether the bytes from `at` are `word`, in either case. The first two are known to be.
+@inline
+priv fn same_plain(text: [u8], at: u64, word: [u8]) -> bool {
+    for k in 2u64..word.len { if lower(text[at + k]) != word[k] { return false } }
+    true
+}
+
+priv fn upper(b: u8) -> u8 { if b >= 'a' && b <= 'z' { b - 32u8 } else { b } }

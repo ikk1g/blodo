@@ -1,0 +1,140 @@
+/// Several jobs at once, so that a long copy does not hold up a rename. Jobs that touch the same
+/// things are done in the order they were asked.
+namespace explorer
+
+/// How many jobs can be under way.
+pub const MOVERS: u64 = 6u64
+
+/// A job on its way to whoever does it.
+pub struct Task { claim: Claim, job: Job }
+
+/// What a job has its hands on.
+pub struct Claim {
+    id: u64
+    /// The server it has to do with, or nothing for this computer.
+    net: std.bytes.Bytes
+    /// It reads or writes a lot, so two at once would only be in each other's way.
+    heavy: bool
+    touch: Vec<std.path.OsPath>
+}
+
+/// The jobs waiting, in the order they were asked, and what those under way have in hand.
+struct Shop {
+    todo: Vec<Task> = []
+    busy: Vec<Claim> = []
+}
+
+pub fn Task.new(id: u64, net: std.bytes.Bytes, move job: Job) -> Task {
+    Task { claim: Claim { id, net: net.clone(), heavy: job is .Put { copy: true, .. }, touch: job.touches() }, job: move job }
+}
+
+/// Everything a job reads, makes or changes.
+pub fn Job.touches(j: Job) -> Vec<std.path.OsPath> {
+    match j {
+        .Rename { dir, from, to } => [dir.join(from.view_of()), dir.join(to.view_of())]
+        // Its name is not known yet.
+        .NewFolder { dir } => [dir.join(b"\n")]
+        .Put { from, into, .. } => {
+            let out = from.clone()
+            for p in from { out.push(into.join(leaf(p))) }
+            out
+        }
+        .Trash { paths } | .Restore { paths } | .Erase { paths } => paths.clone()
+        .Undo { what } => match what {
+            .Nothing => []
+            .NewFolder { path } => [path.clone()]
+            .Copy { paths } => paths.clone()
+            .Move { pairs } => {
+                let out: Vec<std.path.OsPath> = []
+                for m in pairs {
+                    out.push(m.from.clone())
+                    out.push(m.to.clone())
+                }
+                out
+            }
+            .Trash { items } => {
+                let out: Vec<std.path.OsPath> = []
+                for t in items {
+                    out.push(t.from.clone())
+                    out.push(t.to.clone())
+                }
+                out
+            }
+        }
+    }
+}
+
+/// Whether two jobs cannot be done at the same time.
+fn clash(a: Claim, b: Claim) -> bool {
+    // A server gets one long job and one short one, so that one that never answers does not keep
+    // every thread.
+    if a.heavy == b.heavy && (a.heavy || a.net.len() > 0u64) && std.bytes.eq(a.net.view_of(), b.net.view_of()) { return true }
+    // Comparing so many would take longer than waiting.
+    if a.touch.len() * b.touch.len() > 1_000_000u64 { return true }
+    for x in a.touch { for y in b.touch { if is_under(x.view_of(), y.view_of()) || is_under(y.view_of(), x.view_of()) { return true } } }
+    false
+}
+
+/// Leaves a job for whoever is free. Only the window's thread does.
+pub fn Line.hire(l: Line, move task: Task) {
+    let _ = l.tasks.send(move task)
+    let _ = l.jobs.send(true)
+}
+
+/// Stops a job under way.
+pub fn Line.stop_job(l: Line, id: u64) {
+    for i in 0u64..l.hands.len() { if l.hands[i].is_of(id) { l.hands[i].halt() } }
+}
+
+/// The first job that nothing under way or asked before is in the way of. `more` says whether others wait.
+fn Line.next_task(l: Line, mut more: bool) -> Option<Task> {
+    let (task, left) = l.shop.with({ mut s =>
+        while l.tasks.try_recv() is .Ok(t) { s.todo.push(move t) }
+        let at = NONE
+        for i in 0u64..s.todo.len() {
+            if at != NONE { break }
+            let free = true
+            for b in s.busy { if free && clash(s.todo[i].claim, b) { free = false } }
+            for k in 0u64..i { if free && clash(s.todo[i].claim, s.todo[k].claim) { free = false } }
+            if free { at = i }
+        }
+        let task = s.todo.try_remove(at)
+        if task is .Some(t) { s.busy.push(t.claim.clone()) }
+        (move task, s.todo.len() > 0u64)
+    })
+    more = left
+    move task
+}
+
+/// Changes the disk until the line is hung up. The threads start with the first job.
+pub fn movers(l: Line) needs { Sys, Wake, std.os.Libc, std.sys.FsSys, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    let _ = try { l.jobs.recv()? } catch { _ => return }
+    let _ = l.jobs.send(true)
+    scope {
+        let hands = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for i in 0u64..MOVERS {
+            let hand: std.tasks.Task<(), std.tasks.NoError> = fork { mover(l, l.hands[i]) }
+            hands.push_linear(move hand)
+        }
+        for hand in move hands { hand.join_ok() }
+    }
+}
+
+priv fn mover(l: Line, p: Progress) needs { Sys, Wake, std.os.Libc, std.sys.FsSys, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    while true {
+        let _ = try { l.jobs.recv()? } catch { _ => return }
+        let more = false
+        let .Some(task) = l.next_task(mut more) else { continue }
+        // Another one may be possible too.
+        if more { let _ = l.jobs.send(true) }
+        let id = task.claim.id
+        p.reset()
+        p.id.store(id, .Release)
+        let outcome = perform(task.job, l.bin, p)
+        p.id.store(0u64, .Release)
+        l.shop.with({ mut s => s.busy.retain({ c => c.id != id }) })
+        l.say(.Done { id, outcome: move outcome })
+        // What this one was in the way of.
+        let _ = l.jobs.send(true)
+    }
+}

@@ -1,0 +1,346 @@
+/// The window and its loop. Everything slow happens on other threads, so drawing never waits for a
+/// disk.
+namespace explorer
+
+impl ui.App<Msg> for App {
+    fn draw(a: App, mut v: ui.View<Msg>) { draw(a, mut v) }
+    fn on(mut a: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        a.now = std.perf.now_ns()
+        if a.woke == 0u64 { a.woke = a.now }
+        a.take(msg.clone())
+        match a.focus {
+            .Keep => ()
+            .List => cmds.focus(list_id())
+            .Query => cmds.focus(query_id())
+            .Field => cmds.focus(if a.mode is .Path { path_id() } else { name_id() })
+            .Over => cmds.focus(over_id(a))
+        }
+        a.focus = .Keep
+    }
+}
+
+/// Fontconfig, which the window uses for letters our own fonts lack. Any thread may load it.
+priv shareable extern service Fonts { fn load() -> i32 = "FcInit" }
+
+/// How long a new folder may hold the next frame. Nearly all arrive sooner, and then there is no
+/// frame in between with the old one.
+priv const HOLD: u64 = 5u64 * MS
+
+/// The most the clipboard may say about files: some 40,000 of them.
+priv const CLIP_MAX: u64 = 4_194_304u64
+
+/// What the loop keeps from one turn to the next.
+struct Stage {
+    ev: buf<ui.engine.HostEvent>
+    wake: Option<ui.FdWake>
+    last: u64
+    /// Nothing has been shown yet, so there is no waiting for something to happen.
+    fresh: bool = true
+    title: str = ""
+    /// Prints how long things take, when `EXPLORER_TRACE` is set.
+    trace: bool = false
+    /// When the folder on its way was asked for, for the trace.
+    began: u64 = 0u64
+    seen: bool = false
+    filled: bool = false
+    /// The last search the trace told of, the one under way and when it was asked for.
+    quest: u64 = 0u64
+    sought: u64 = 0u64
+    sought_at: u64 = 0u64
+    /// The work of each frame, from what caused it to handing it over, also for the trace.
+    drawn: Vec<u64> = []
+}
+
+fn Stage.new(l: Line, sh: ui.Window, trace: bool) -> Stage needs { ui.WindowHost } {
+    l.host.store(sh.host_handle(), .Release)
+    let none = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
+    Stage { ev: std.buf.filled<ui.engine.HostEvent>(32u64, none), wake: sh.watch_fd(l.notify), last: std.perf.now_ns(), trace, began: if trace { std.perf.now_ns() } else { 0u64 } }
+}
+
+/// Waits for something to happen, takes it in and shows it. False once the window is closed.
+fn turn(l: Line, mut st: Stage, mut sh: ui.Window, mut w: ui.Scene<Msg>, mut a: App) -> bool
+    needs { ui.WindowHost, Desktop, Sys, std.os.Libc, std.sys.Clock, std.sys.Stdio }
+{
+    let due = if st.fresh { 0u64 } else { a.due() }
+    let wait = if due == std.u64.MAX { 60_000u64 } else { (due + MS - 1u64) / MS }
+    let open = {
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut st.ev, 0u64, 32u64)
+        sh.poll_inputs(wait, mut into, mut w, mut a, ui.OutlineText {})
+    }
+    if !open { return false }
+    let now = std.perf.now_ns()
+    let woke = if a.woke > 0u64 { a.woke } else { now }
+    a.woke = 0u64
+    // After a rest the first step is a normal one, not a leap.
+    let dt = std.num.min(now - st.last, 20u64 * MS)
+    st.last = now
+    a.now = now
+    a.wall = std.sys.Clock.wall().ns / 1_000_000_000
+
+    let news = l.changed()
+    if news.len() > 0u64 { a.changed(news) }
+    if st.wake is .Some(k) { let _ = k.rearm() }
+    if l.disks_changed() { a.weigh() }
+
+    let dirty = a.resize(w.vp())
+    if a.tick(dt) { dirty = true }
+    if a.errands.len() > 0u64 {
+        for i in 0u64..l.hands.len() { if a.follow(l.hands[i]) { dirty = true } }
+    }
+    let off = carry_out(l, sh, mut a)
+    if a.clip.len() > 0u64 && Desktop.files_held() == 0u32 {
+        a.let_go()
+        dirty = true
+    }
+    if off && a.trip is .Some(_) {
+        st.began = now
+        st.seen = false
+        st.filled = false
+    }
+    if st.fresh { off = true }
+    st.fresh = false
+    // From here on an answer wakes the window again.
+    l.woken.store(false, .Release)
+    while l.said.try_recv() is .Ok(s) {
+        if a.hear(move s) { dirty = true }
+        let _ = carry_out(l, sh, mut a)
+    }
+    if off {
+        while a.trip is .Some(_) || a.hunt.on && !a.hunt.answered {
+            let spent = std.perf.now_ns() - now
+            if spent >= HOLD { break }
+            match move l.said.recv_timeout(HOLD - spent) {
+                .Ok(s) => {
+                    if a.hear(move s) { dirty = true }
+                    let _ = carry_out(l, sh, mut a)
+                }
+                .Err(_) => break
+            }
+        }
+    }
+    a.look_first()
+    let _ = carry_out(l, sh, mut a)
+    if !(a.focus is .Keep) { let _ = sh.post_event(ui.engine.EV_HOTKEY, 0u32, START.to_i32(), 0) }
+    if dirty { w.invalidate() }
+
+    let title = a.title()
+    if title != st.title {
+        let _ = sh.set_title(title)
+        st.title = move title
+    }
+    let kind = w.step_host(a, mut sh)
+    if st.trace && !(kind is .Idle) { st.drawn.push(std.perf.now_ns() - woke) }
+    if !(kind is .Idle) || sh.has_pending_submit() { let _ = sh.present(mut w, kind, w.wants_frame()) }
+    if st.trace && st.sought != a.quest {
+        st.sought = a.quest
+        st.sought_at = woke
+    }
+    if st.trace && a.hunt.on && a.hunt.answered && a.hunt.done && st.quest != a.quest {
+        std.sys.Stdio.eprintln("${took_text(std.perf.now_ns() - st.sought_at)} hasta ver ${a.hunt.total} de ${a.hunt.seen} que buscan '${a.query.value}', ${took_text(a.page.took)} de ellos buscando")
+        st.quest = a.quest
+    }
+    if st.trace && st.began != 0u64 && a.trip is .None {
+        let since = took_text(std.perf.now_ns() - st.began)
+        if !st.seen {
+            std.sys.Stdio.eprintln("$since hasta ver ${a.page.list.len()} elementos de ${a.page.path.to_str_lossy()}")
+            st.seen = true
+        }
+        // The rows on screen may get their details long before the rest.
+        if !st.filled && a.missing_here() == 0u64 {
+            std.sys.Stdio.eprintln("$since hasta tener los detalles de las filas visibles")
+            st.filled = true
+        }
+        if !a.partial {
+            std.sys.Stdio.eprintln("$since hasta tenerlos todos")
+            st.began = 0u64
+        }
+    }
+    true
+}
+
+priv fn Stage.sum_up(mut st: Stage) needs { std.sys.Stdio } {
+    let n = st.drawn.len()
+    if n == 0u64 { return }
+    st.drawn.sort_by({ a, b => a.cmp(b) })
+    let half = took_text(st.drawn[n / 2u64])
+    let most = took_text(st.drawn[(n - 1u64) * 99u64 / 100u64])
+    std.sys.Stdio.eprintln("$n fotogramas: la mitad en menos de $half, el 99 % en menos de $most, el peor en ${took_text(st.drawn[n - 1u64])}")
+}
+
+/// Asks the finder. An older question stops.
+priv fn Line.send_find(l: Line, move what: Find) {
+    if what is .Seek { seek } { l.quest.store(seek.quest, .Release) }
+    l.tell_finder(false, move what)
+}
+
+/// Asks the readers. True if it is about a folder to show, which makes the older ones stop.
+priv fn Line.send(l: Line, what: Ask) -> bool {
+    let number: u64 = match what { .Folder { turn, .. } | .Bin { turn, .. } => turn, _ => 0u64 }
+    if number > 0u64 { l.turn.store(number, .Release) }
+    l.ask(what.clone())
+    number > 0u64
+}
+
+/// Does what the state asked for. True if it set off for a folder or began to search.
+priv fn carry_out(l: Line, sh: ui.Window, mut a: App) -> bool needs { ui.WindowHost, Desktop, Sys } {
+    let off = false
+    while a.wants.len() > 0u64 {
+        let wants = std.mem.replace(mut a.wants, [])
+        for want in move wants {
+            match move want {
+                .Ask { what } => { if l.send(what) { off = a.trip is .Some(_) } }
+                .Do { task } => l.hire(move task)
+                .Forget { watch } => l.forget(watch)
+                .Write { text } => {
+                    Desktop.stage_files(b"", b"")
+                    let _ = sh.clipboard_write(text)
+                }
+                .Hold { paths, cut, text } => {
+                    let parcel = Parcel.of(paths, cut)
+                    Desktop.stage_files(parcel.list.view_of(), parcel.gnome.view_of())
+                    let _ = sh.clipboard_write(text)
+                }
+                .Unhold => {
+                    if Desktop.files_held() != 0u32 {
+                        Desktop.stage_files(b"", b"")
+                        let _ = sh.clipboard_write("")
+                    }
+                }
+                .Read => {
+                    let buf = std.bytes.Bytes.zeroed(CLIP_MAX)
+                    let n = Desktop.files_read(sh.host_handle(), mut buf.slice_mut(0u64, CLIP_MAX))
+                    a.pasted(if n > 0u64 { shown_name(buf.view_range(0u64, n)) } else { sh.clipboard_read() ?? "" })
+                }
+                .Stop { id } => l.stop_job(id)
+                .First { turn, at } => l.first(turn, at)
+                .Seek { seek } => {
+                    l.send_find(.Seek { seek })
+                    off = true
+                }
+                .Look { quest, at } => l.send_find(.Look { quest, at })
+                .Rest => l.send_find(.Rest)
+            }
+        }
+    }
+    off
+}
+
+/// The window's title.
+pub fn App.title(a: App) -> str {
+    if a.in_bin() { return "papelera" }
+    let here = if a.page.path == a.home { "inicio" } else { line_of(leaf(a.page.path)) }
+    if a.finds() { "${a.query.value} en $here" } else { here }
+}
+
+/// The folder with the fonts: beside the program, in the project, or where a package puts it.
+fn assets() -> Option<std.path.OsPath> needs { Sys, std.sys.Process } {
+    let own = try { std.sys.Process.self_path()? } catch { _ => return .None }
+    let dir = parent_of(std.path.OsPath.from_str(own))
+    for way in ["assets", "app/assets", "../app/assets", "../share/explorer"] {
+        let at = dir.join(way)
+        if look(at.join(b"iconos.ttf").view_of(), true) is .Some(_) { return .Some(move at) }
+    }
+    .None
+}
+
+fn load_fonts(mut sh: ui.Window, dir: std.path.OsPath) -> bool needs { ui.WindowHost } {
+    let at = dir.to_str_lossy()
+    sh.font(FACE_ICONS, "$at/iconos.ttf", 0u8)
+        && sh.font(FACE_TEXT, "$at/OpenMonoKinky-Regular.ttf", 0u8)
+        && sh.font(FACE_BOLD, "$at/OpenMonoKinky-Bold.ttf", 0u8)
+}
+
+/// The user's own trash, which the desktop shares with every program.
+priv fn own_bin(home: std.path.OsPath) -> std.path.OsPath needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(d) && d.len > 0u64 { std.path.OsPath.from_str(d).join(b"Trash") } else { home.join(b".local/share/Trash") }
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, std.sys.FsSys
+        Sys, Wake, Fonts, Desktop, ui.WindowHost, std.tasks.Tasks = std.tasks.PoolTasks
+    } {
+        let began = std.perf.now_ns()
+        let trace = std.sys.Env.var("EXPLORER_TRACE") is .Some(_)
+        let home_text = std.sys.Env.var("HOME") ?? "/"
+        let home = std.path.OsPath.from_str(home_text)
+        let bin = own_bin(home)
+        let start = if std.sys.Env.arg_bytes(0u64) is .Some(given) { path_from(shown_name(given.view_of()), home, working_dir()) } else { home.clone() }
+
+        let a = App.new(home, bin)
+        let l = Line.new(move bin)
+        a.places = places(home_text, l.net_list())
+        a.now = began
+        a.zone = Zone.load(std.sys.Clock.wall().ns / 1_000_000_000)
+        a.go(start)
+        a.weigh()
+
+        scope {
+            // Reading starts before there is a window to show it in.
+            for want in std.mem.replace(mut a.wants, []) { if want is .Ask { what } { let _ = l.send(what) } }
+            let one = fork { reader(l) }
+            let two = fork { reader(l) }
+            let three = fork { reader(l) }
+            let four = fork { movers(l) }
+            let six = fork { finder(l, false) }
+            let seven = fork { far_readers(l) }
+            // The window needs the list of the system's fonts, which takes a while to load.
+            let five = fork { let _ = Fonts.load() }
+
+            let art = assets() ?? std.path.OsPath.from_str("assets")
+            // KDE paints the title bar like the rest of the window.
+            Desktop.title_colors(c_path(art.join(b"explorer.colors").view_of()).view_of())
+            let sh = ui.Window.open(a.size.w, a.size.h, "explorer", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard { min_w_pt: 480.0, min_h_pt: 320.0 })
+            if !sh.is_open() {
+                std.sys.Stdio.eprintln("explorer: no se pudo abrir la ventana")
+                std.sys.Process.exit(2u8)
+            }
+            if !load_fonts(mut sh, art) {
+                std.sys.Stdio.eprintln("explorer: faltan las letras, la carpeta assets tiene que estar junto al programa")
+                std.sys.Process.exit(3u8)
+            }
+            let icon = std.bytes.Bytes.new()
+            let _ = try { std.os.read_file_bytes(art.join(b"icono.argb").view_of(), mut icon)?; true } catch { _ => false }
+            Desktop.window_icon(sh.host_handle(), icon.view_of())
+            let w = ui.Scene.new<Msg>(a.size.w, a.size.h)
+            let st = Stage.new(l, sh, trace)
+            while turn(l, mut st, mut sh, mut w, mut a) {
+                if trace && began != 0u64 {
+                    std.sys.Stdio.eprintln("${took_text(std.perf.now_ns() - began)} hasta el primer fotograma")
+                    began = 0u64
+                }
+            }
+            if trace { st.sum_up() }
+            sh.close()
+            // What was being copied or moved is finished without the window.
+            l.host.store(0u64, .Release)
+            while a.errands.len() > 0u64 {
+                let s = try { l.said.recv()? } catch { _ => break }
+                let _ = a.hear(move s)
+                let wants = std.mem.replace(mut a.wants, [])
+                for want in move wants { match move want {
+                    .Do { task } => l.hire(move task)
+                    _ => ()
+                } }
+            }
+            // A thread may be stuck in a disk that does not answer, so this does not wait for them.
+            std.sys.Process.exit(0u8)
+            one.join_ok()
+            two.join_ok()
+            three.join_ok()
+            four.join_ok()
+            five.join_ok()
+            six.join_ok()
+            seven.join_ok()
+        }
+        Line.release(move l)
+    }
+    0u8
+}
+
+priv fn working_dir() -> std.path.OsPath needs { Sys } {
+    let buf = std.bytes.Bytes.zeroed(4_096u64)
+    let link = c_path(b"/proc/self/cwd")
+    let n = try { Sys.readlinkat(FROM_CWD, link.view_of(), mut buf.slice_mut(0u64, 4_096u64))?.to_u64() } catch { _ => 0u64 }
+    if n == 0u64 { std.path.OsPath.from_str("/") } else { std.path.OsPath.from_bytes(buf.view_range(0u64, n)) }
+}

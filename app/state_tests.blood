@@ -1,0 +1,835 @@
+namespace explorer
+
+priv fn path(text: str) -> std.path.OsPath { std.path.OsPath.from_str(text) }
+
+/// A folder that was read. A name that ends with a slash stands for a folder in it.
+priv fn page_of(dir: str, names: Vec<str>) -> Page {
+    let l = Listing {}
+    for n in names {
+        let raw: [u8] = n
+        if raw[raw.len - 1u64] == '/' { l.push(raw[0u64..raw.len - 1u64], 4u8) } else { l.push(raw, 8u8) }
+    }
+    for i in 0u64..l.len() {
+        l.meta[i].known = true
+        l.meta[i].size = l.name(i).len
+    }
+    l.sort()
+    Page { path: path(dir), roots: [path(dir)], list: move l, took: 1_000u64, shown: 1_000u64, whole: true }
+}
+
+/// The window with a folder of the home on screen, seen through watch 1.
+priv fn opened(names: Vec<str>) -> App {
+    let a = App.new(path("/casa"), path("/casa/Trash"))
+    a.now = 1_000u64 * MS
+    a.go(path("/casa"))
+    answer(mut a, "/casa", names, 1)
+    a.wants.clear()
+    a.focus = .Keep
+    a
+}
+
+/// What a reader says to the newest question.
+priv fn answer(mut a: App, dir: str, names: Vec<str>, watch: i32) {
+    let _ = a.hear(.Folder { turn: a.turn, page: page_of(dir, names), watch })
+}
+
+/// The names on screen, in order, with the selected ones in brackets.
+priv fn screen(a: App) -> str {
+    let out = ""
+    for r in 0u64..a.rows.len() {
+        let e = a.rows[r].to_u64()
+        if r > 0u64 { out.push(" ") }
+        let name = shown_name(a.page.list.name(e))
+        out.push(if a.picked[e] { "[$name]" } else { name })
+    }
+    out
+}
+
+/// What the state wants done outside, in a few words.
+priv fn wishes(mut a: App) -> str {
+    let out = ""
+    for w in std.mem.replace(mut a.wants, []) {
+        if out.len > 0u64 { out.push(", ") }
+        out.push(match w {
+            .Ask { what } => match what {
+                .Folder { path: p, .. } => "lee ${p.to_str_lossy()}"
+                .Bin { .. } => "lee la papelera"
+                .Ahead { path: p } => "adelanta ${p.to_str_lossy()}"
+                .Drives => "discos"
+                .Open { path: p } => "abre ${p.to_str_lossy()}"
+                .Terminal { path: p } => "terminal ${p.to_str_lossy()}"
+                .Weigh { .. } | .DiskBin { .. } | .Links { .. } => "servidor"
+            }
+            .Do { task } => match task.job {
+                .Rename { dir, from, to } => "renombra ${dir.to_str_lossy()}/${shown_name(from.view_of())} a ${shown_name(to.view_of())}"
+                .NewFolder { dir } => "crea en ${dir.to_str_lossy()}"
+                .Put { from, into, copy } => "${if copy { "copia" } else { "mueve" }} ${paths_text(from)} a ${into.to_str_lossy()}"
+                .Trash { paths } => "tira ${paths_text(paths)}"
+                .Restore { paths } => "recupera ${paths_text(paths)}"
+                .Erase { paths } => "borra ${paths_text(paths)}"
+                .Undo { .. } => "deshace"
+            }
+            .Forget { watch } => "olvida $watch"
+            .Write { text } => "escribe $text"
+            .Unhold => "vacía el portapapeles"
+            .First { at, .. } => "primero ${at.len()}"
+            .Hold { paths, cut, .. } => "guarda ${paths_text(paths)} para ${if cut { "mover" } else { "copiar" }}"
+            .Read => "lee el portapapeles"
+            .Stop { .. } => "para"
+            .Seek { seek } => "busca '${seek.query}' en ${seek.root.to_str_lossy()}${if seek.fresh { " otra vez" } else { "" }}"
+            .Look { at, .. } => "detalles de ${at.len()} hallados"
+            .Rest => "deja de buscar"
+        })
+    }
+    out
+}
+
+priv fn paths_text(paths: Vec<std.path.OsPath>) -> str {
+    let out = ""
+    for p in paths {
+        if out.len > 0u64 { out.push("+") }
+        out.push(p.to_str_lossy())
+    }
+    out
+}
+
+priv fn said(a: App) -> str { if a.note is .Some(n) { n.text.clone() } else { "" } }
+
+priv const PLAIN_KEYS: ui.Mods = ui.Mods {}
+
+priv fn row_top(n: u64) -> f32 { n.to_f32() * ROW + 5.0 }
+
+test "a folder shows with folders first and nothing selected" {
+    let a = opened(["b.txt", "z/", "a.txt"])
+    assert screen(a) == "z a.txt b.txt"
+    assert a.cursor == NONE
+    assert a.summary() == "3 elementos"
+    assert a.watch == 1
+}
+
+test "going in and back leaves the list as it was" {
+    let a = opened(["docs/", "fotos/", "nota"])
+    a.press(100.0, row_top(1u64), .Left, 1u32, PLAIN_KEYS)
+    assert screen(a) == "docs [fotos] nota"
+    // A click reads the folder ahead.
+    assert wishes(mut a) == "adelanta /casa/fotos"
+    a.press(100.0, row_top(1u64), .Left, 2u32, PLAIN_KEYS)
+    assert wishes(mut a) == "lee /casa/fotos"
+    // The old folder stays until the new one is here.
+    assert a.page.path == path("/casa")
+    answer(mut a, "/casa/fotos", ["1.jpg"], 2)
+    assert screen(a) == "1.jpg"
+    assert a.watch == 2
+    assert wishes(mut a) == "olvida 1"
+
+    // Going back it shows at once, and is read again behind.
+    a.go_back()
+    assert a.page.path == path("/casa")
+    assert screen(a) == "docs [fotos] nota"
+    assert wishes(mut a) == "lee /casa"
+    answer(mut a, "/casa", ["docs/", "fotos/", "nota", "otra"], 1)
+    assert screen(a) == "docs [fotos] nota otra"
+    assert wishes(mut a) == "olvida 2"
+
+    a.go_ahead()
+    assert a.page.path == path("/casa/fotos")
+    assert a.ahead.len() == 0u64
+    assert a.back.len() == 1u64
+}
+
+test "going up selects the folder it came from" {
+    let a = opened(["a"])
+    a.go(path("/casa/x/y"))
+    answer(mut a, "/casa/x/y", [], 2)
+    a.go_up()
+    a.go_up()
+    // Two quick presses, before the first folder has come. This one was seen before, so it shows
+    // at once, and what is new in it comes after.
+    assert a.page.path == path("/casa")
+    assert screen(a) == "a"
+    answer(mut a, "/casa", ["w/", "x/"], 1)
+    assert screen(a) == "w [x]"
+    a.go(path("/casa/z/k"))
+    a.go_up()
+    assert a.trip is .Some(t) && t.path == path("/casa/z")
+    answer(mut a, "/casa/z", ["j/", "k/"], 3)
+    assert screen(a) == "j [k]"
+    a.page.path = path("/")
+    a.go_up()
+    assert a.trip is .None
+}
+
+test "an answer to an older question changes nothing" {
+    let a = opened(["a"])
+    a.go(path("/casa/lenta"))
+    let old = a.turn
+    a.go(path("/casa/otra"))
+    let _ = wishes(mut a)
+    assert !a.hear(.Folder { turn: old, page: page_of("/casa/lenta", ["mal"]), watch: 7 })
+    assert screen(a) == "a"
+    // Its watch waits for the newest answer, since both could be the same folder.
+    assert wishes(mut a) == ""
+    answer(mut a, "/casa/otra", ["bien"], 8)
+    assert screen(a) == "bien"
+    assert wishes(mut a) == "olvida 7, olvida 1"
+}
+
+test "reading a folder again keeps what is selected, by name" {
+    let a = opened(["a", "b", "c"])
+    a.pick_only(1u64)
+    a.pick_toggle(2u64)
+    assert screen(a) == "a [b] [c]"
+    a.changed([1])
+    assert a.due() == 80u64 * MS
+    a.now += 80u64 * MS
+    let _ = a.tick(MS)
+    assert wishes(mut a) == "lee /casa"
+    answer(mut a, "/casa", ["0", "a", "c"], 1)
+    assert screen(a) == "0 a [c]"
+    assert a.count == 1u64
+    assert a.entry_at(a.cursor) == 2u64
+}
+
+test "a change while the folder is being read is not lost" {
+    let a = opened(["a"])
+    a.go(path("/casa/x"))
+    let _ = wishes(mut a)
+    // The reader has put its watch, number 5, and read the names; then a file appears.
+    a.changed([5])
+    answer(mut a, "/casa/x", ["uno"], 5)
+    let _ = wishes(mut a)
+    a.now += 80u64 * MS
+    let _ = a.tick(MS)
+    assert wishes(mut a) == "lee /casa/x"
+    // The same while it is read again.
+    a.changed([5])
+    a.now += 100u64 * MS
+    let _ = a.tick(MS)
+    assert wishes(mut a) == ""
+    answer(mut a, "/casa/x", ["uno", "dos"], 5)
+    a.now += 100u64 * MS
+    let _ = a.tick(MS)
+    assert wishes(mut a) == "lee /casa/x"
+    answer(mut a, "/casa/x", ["uno", "dos", "tres"], 5)
+    a.now += 1_000u64 * MS
+    let _ = a.tick(MS)
+    assert wishes(mut a) == ""
+}
+
+test "a slow folder shows its names first, then the details" {
+    let a = opened(["a"])
+    a.go(path("/casa/lenta"))
+    a.now += SLOW_AFTER
+    assert a.tick(MS)
+    assert a.hear(.Names { turn: a.turn, page: names_of_page("/casa/lenta", ["uno", "dos"]) })
+    assert screen(a) == "dos uno"
+    assert !a.page.list.meta[0u64].known
+    assert a.hear(.Details { turn: a.turn, at: [1u32], meta: [Meta { size: 9u64, known: true }] })
+    assert a.page.list.meta[1u64].size == 9u64
+    answer(mut a, "/casa/lenta", ["uno", "dos"], 2)
+    assert a.page.list.meta[0u64].known
+    // One already on screen has them, so it does not lose them while it is read again.
+    a.reread()
+    assert !a.hear(.Names { turn: a.turn, page: page_of("/casa/lenta", ["cero", "dos", "uno"]) })
+    assert !a.hear(.Details { turn: a.turn, at: [0u32], meta: [Meta {}] })
+    assert a.page.list.meta[0u64].known
+}
+
+/// A folder whose details have not come.
+priv fn names_of_page(dir: str, names: Vec<str>) -> Page {
+    let p = page_of(dir, names)
+    for i in 0u64..p.list.len() { p.list.meta[i] = Meta { flags: p.list.meta[i].flags } }
+    p.whole = false
+    p
+}
+
+test "the rows on screen get their details first" {
+    let a = opened(["a"])
+    a.go(path("/casa/lenta"))
+    let many: Vec<str> = []
+    for i in 0u64..500u64 { many.push("n$i") }
+    assert a.hear(.Names { turn: a.turn, page: names_of_page("/casa/lenta", many) })
+    let _ = wishes(mut a)
+    a.look_first()
+    let first = a.first.clone()
+    assert first.len() > 10u64 && first.len() < 60u64
+    assert first[0u64] == 0u32
+    assert wishes(mut a) == "primero ${first.len()}"
+    // The same rows are not asked for twice, others are.
+    a.look_first()
+    assert wishes(mut a) == ""
+    a.scroll = 3_000.0
+    a.look_first()
+    assert a.first[0u64] == 100u32
+    let _ = wishes(mut a)
+    // With some known, only the others are asked for.
+    let metas: Vec<Meta> = []
+    for i in a.first { metas.push(Meta { size: i.to_u64(), known: true }) }
+    let at = a.first.clone()
+    assert a.hear(.Details { turn: a.turn, at: move at, meta: move metas })
+    a.look_first()
+    assert wishes(mut a) == ""
+    assert a.page.list.meta[100u64].size == 100u64
+    // Left before the rest came, and entered again: it goes on where it was.
+    a.go(path("/casa/otra"))
+    answer(mut a, "/casa/otra", ["x"], 3)
+    a.go_back()
+    let _ = wishes(mut a)
+    assert a.page.list.len() == 500u64
+    a.look_first()
+    assert wishes(mut a) == ""
+    assert !a.hear(.Names { turn: a.turn, page: names_of_page("/casa/lenta", many) })
+    a.look_first()
+    // The rows where it was left have theirs.
+    assert wishes(mut a) == ""
+    a.scroll = 0.0
+    a.look_first()
+    assert a.first[0u64] == 0u32
+    assert wishes(mut a) == "primero ${a.first.len()}"
+    assert a.hear(.Details { turn: a.turn, at: [7u32], meta: [Meta { size: 70u64, known: true }] })
+    assert a.page.list.meta[7u64].size == 70u64
+}
+
+test "when the details are in, the order by size is right and the selection stays" {
+    let a = opened(["a"])
+    a.sort = Sort { by: .Size, down: true }
+    a.go(path("/casa/lenta"))
+    assert a.hear(.Names { turn: a.turn, page: names_of_page("/casa/lenta", ["bb", "a", "ccc"]) })
+    assert screen(a) == "a bb ccc"
+    a.pick_only(1u64)
+    assert a.weight == 0u64
+    assert a.hear(.Details { turn: a.turn, at: [0u32, 1u32, 2u32], meta: [Meta { size: 2u64, known: true }, Meta { size: 1u64, known: true }, Meta { size: 3u64, known: true }] })
+    assert a.weight == 2u64
+    answer(mut a, "/casa/lenta", ["bb", "a", "ccc"], 2)
+    assert screen(a) == "ccc [bb] a"
+    assert a.weight == 2u64
+    assert a.cursor == 1u64
+}
+
+test "a folder that cannot be opened leaves the one on screen" {
+    let a = opened(["a/"])
+    a.go(path("/casa/a"))
+    let _ = a.hear(.Failed { turn: a.turn, path: path("/casa/a"), code: std.os.EACCES, watch: -1 })
+    assert a.page.path == path("/casa")
+    assert said(a) == "no se pudo abrir a: ${reason(std.os.EACCES)}"
+    assert a.trip is .None
+    assert a.back.len() == 0u64
+    assert a.watch == 1
+}
+
+test "a path to a file goes to its folder, with the file selected" {
+    let a = opened([])
+    a.go(path("/casa/docs/nota.txt"))
+    let _ = wishes(mut a)
+    let _ = a.hear(.Failed { turn: a.turn, path: path("/casa/docs/nota.txt"), code: std.os.ENOTDIR, watch: -1 })
+    assert wishes(mut a) == "lee /casa/docs"
+    answer(mut a, "/casa/docs", ["a", "nota.txt"], 2)
+    assert screen(a) == "a [nota.txt]"
+}
+
+test "when the folder on screen goes away, the nearest one that is left shows" {
+    let a = opened([])
+    a.go(path("/casa/x/y"))
+    answer(mut a, "/casa/x/y", ["f"], 2)
+    let _ = wishes(mut a)
+    a.reread()
+    let _ = a.hear(.Failed { turn: a.turn, path: path("/casa/x/y"), code: std.os.ENOENT, watch: -1 })
+    assert wishes(mut a) == "lee /casa/x/y, lee /casa/x"
+    let _ = a.hear(.Failed { turn: a.turn, path: path("/casa/x"), code: std.os.ENOENT, watch: -1 })
+    // It was a trip of its own, so this one stops there and says so.
+    assert said(a) == "no se pudo abrir x: ${reason(std.os.ENOENT)}"
+}
+
+test "the window always starts somewhere" {
+    let a = App.new(path("/casa"), path("/casa/Trash"))
+    a.go(path("/no/esta"))
+    let _ = a.hear(.Failed { turn: a.turn, path: path("/no/esta"), code: std.os.ENOENT, watch: -1 })
+    let _ = a.hear(.Failed { turn: a.turn, path: path("/no"), code: std.os.ENOENT, watch: -1 })
+    assert wishes(mut a) == "lee /no/esta, lee /no, lee /"
+}
+
+test "shift and ctrl select as everywhere" {
+    let a = opened(["a", "b", "c", "d", "e"])
+    a.press(100.0, row_top(1u64), .Left, 1u32, PLAIN_KEYS)
+    a.press(100.0, row_top(3u64), .Left, 1u32, ui.Mods { shift: true })
+    assert screen(a) == "a [b] [c] [d] e"
+    // Shift again counts from the first one.
+    a.press(100.0, row_top(0u64), .Left, 1u32, ui.Mods { shift: true })
+    assert screen(a) == "[a] [b] c d e"
+    a.press(100.0, row_top(4u64), .Left, 1u32, ui.Mods { cmd: true })
+    a.press(100.0, row_top(0u64), .Left, 1u32, ui.Mods { cmd: true })
+    assert screen(a) == "a [b] c d [e]"
+    assert a.summary() == "5 elementos   2 elegidos, 2 B"
+    // Below the last row there is nothing to select.
+    a.press(100.0, row_top(9u64), .Left, 1u32, PLAIN_KEYS)
+    assert a.count == 0u64
+    // Dragging selects what it passes over.
+    a.press(100.0, row_top(1u64), .Left, 1u32, PLAIN_KEYS)
+    a.drag_to(row_top(2u64))
+    assert screen(a) == "a [b] [c] d e"
+}
+
+test "only files have a size to add up" {
+    let a = opened(["carpeta/", "abcd", "ab"])
+    a.pick_only(0u64)
+    assert a.summary() == "3 elementos   1 elegido"
+    a.pick_all()
+    assert a.summary() == "3 elementos   3 elegidos, 6 B"
+}
+
+test "the arrows move, and shift selects on the way" {
+    let a = opened(["a", "b", "c", "d"])
+    a.key(.Down, PLAIN_KEYS)
+    assert screen(a) == "[a] b c d"
+    a.key(.Down, PLAIN_KEYS)
+    a.key(.Down, ui.Mods { shift: true })
+    assert screen(a) == "a [b] [c] d"
+    a.key(.End, PLAIN_KEYS)
+    assert screen(a) == "a b c [d]"
+    a.key(.Home, ui.Mods { shift: true })
+    assert screen(a) == "[a] [b] [c] [d]"
+    a.key(.Escape, PLAIN_KEYS)
+    assert a.count == 0u64
+    a.key(.Char { ch: 97u32 }, ui.Mods { cmd: true })
+    assert a.count == 4u64
+}
+
+test "the list scrolls to what the arrows reach" {
+    let a = opened(Vec.from_fn<str>(200u64, { i => "f$i" }))
+    a.key(.End, PLAIN_KEYS)
+    let bottom = a.scroll
+    assert bottom == (200.0 * ROW + 12.0 - a.list_h()).to_f64() || bottom > 0.0
+    assert a.row_at(a.list_h() - 14.0) == 199u64
+    a.key(.Home, PLAIN_KEYS)
+    assert a.scroll == 0.0
+    // The wheel glides there and stops exactly.
+    a.wheel(24.0, false)
+    assert a.moving()
+    for _i in 0u64..400u64 { if a.moving() { let _ = a.tick(5u64 * MS) } }
+    assert a.scroll == 96.0
+    assert a.scroll == a.goal
+    // It never leaves the list.
+    a.wheel(-9_999.0, true)
+    assert a.scroll == 0.0
+}
+
+test "typing filters, and what is hidden is not selected" {
+    let a = opened(["foto1", "foto2", "nota", "video"])
+    a.pick_all()
+    a.type_in("fo")
+    assert screen(a) == "[foto1] foto2"
+    a.type_in("to2")
+    assert screen(a) == "[foto2]"
+    a.key(.Backspace, PLAIN_KEYS)
+    assert screen(a) == "[foto1] foto2"
+    // Taking the filter away keeps what was chosen with it.
+    a.key(.Escape, PLAIN_KEYS)
+    assert screen(a) == "[foto1] foto2 nota video"
+    a.type_in("zzz")
+    assert screen(a) == ""
+    assert a.count == 0u64
+    a.key(.Delete, PLAIN_KEYS)
+    assert wishes(mut a) == ""
+}
+
+test "the filter says how many there would be without it" {
+    let a = opened([".oculto", "foto1", "foto2", "nota"])
+    assert a.summary() == "3 elementos"
+    a.type_in("fo")
+    assert a.rows.len() == 2u64
+    assert a.whole == 3u64
+    a.key(.Char { ch: 104u32 }, ui.Mods { cmd: true })
+    assert a.whole == 4u64
+    a.key(.Escape, PLAIN_KEYS)
+    assert a.whole == 4u64
+}
+
+test "deleting only takes what can be seen" {
+    let a = opened([".oculto", "a", "b"])
+    a.key(.Char { ch: 104u32 }, ui.Mods { cmd: true })
+    assert screen(a) == ".oculto a b"
+    a.pick_all()
+    a.key(.Char { ch: 104u32 }, ui.Mods { cmd: true })
+    assert screen(a) == "[a] [b]"
+    a.key(.Delete, PLAIN_KEYS)
+    assert wishes(mut a) == "tira /casa/a+/casa/b"
+}
+
+test "a new folder is named right away" {
+    let a = opened(["a", "b"])
+    // A filter that would hide it goes away.
+    a.type_in("b")
+    a.act(.NewFolder)
+    assert wishes(mut a) == "crea en /casa"
+    let _ = a.hear(.Done { id: a.errands[0u64].id, outcome: Outcome { text: "carpeta creada", bad: false, undo: .NewFolder { path: path("/casa/carpeta nueva") }, dir: path("/casa"), names: [bytes_of(b"carpeta nueva")] } })
+    assert wishes(mut a) == "lee /casa, discos"
+    answer(mut a, "/casa", ["a", "b", "carpeta nueva/"], 1)
+    assert screen(a) == "[carpeta nueva] a b"
+    assert a.mode is .Rename { .. }
+    assert a.focus is .Field
+    assert a.field.value == "carpeta nueva"
+    a.field.set("viaje")
+    a.accept()
+    assert wishes(mut a) == "renombra /casa/carpeta nueva a viaje"
+    assert a.mode is .Browse
+}
+
+test "a name that cannot be is said, and the field stays" {
+    let a = opened(["nota.txt"])
+    a.pick_only(0u64)
+    a.key(.F { n: 2u8 }, PLAIN_KEYS)
+    // The extension is left out of what typing replaces.
+    assert a.field.value == "nota.txt"
+    assert a.field.selected() == "nota"
+    a.field.set("a/b")
+    a.accept()
+    assert a.mode is .Rename { .. }
+    assert said(a).len > 0u64
+    assert wishes(mut a) == ""
+    // A click elsewhere leaves the old name.
+    a.press(100.0, row_top(5u64), .Left, 1u32, PLAIN_KEYS)
+    assert a.mode is .Browse
+    assert wishes(mut a) == ""
+    // The same name is not a change.
+    a.pick_only(0u64)
+    a.act(.Rename)
+    a.accept()
+    assert wishes(mut a) == ""
+    assert a.mode is .Browse
+}
+
+test "the foot tells of the oldest job, and short ones come and go meanwhile" {
+    let a = opened(["b"])
+    a.start(.Put { from: [path("/casa/b")], into: path("/mnt/hdd"), copy: true }, Errand {})
+    assert a.busy() is .None
+    assert !a.advanced(1u64, 5u64, 10u64, BYTES)
+    a.now += SLOW_AFTER
+    // The window wakes on its own to say it.
+    assert a.tick(0u64)
+    assert a.busy() is .Some(first) && a.progress_text(first) == "5 B de 10 B"
+    assert a.advanced(1u64, 6u64, 10u64, BYTES)
+    assert !a.advanced(1u64, 6u64, 10u64, BYTES)
+    a.start(.NewFolder { dir: path("/casa") }, Errand { rename: true })
+    assert a.busy() is .Some(same) && a.progress_text(same) == "6 B de 10 B, y 1 tarea más"
+    // How far the second one is does not show.
+    assert !a.advanced(2u64, 1u64, 1u64, BYTES)
+    let _ = a.hear(.Done { id: 2u64, outcome: Outcome { text: "carpeta creada", bad: false, undo: .NewFolder { path: path("/casa/n") }, dir: path("/casa"), names: [bytes_of(b"n")] } })
+    assert said(a) == "carpeta creada"
+    assert a.rename_next
+    assert a.errands.len() == 1u64 && a.errands[0u64].id == 1u64
+    let _ = a.hear(.Done { id: 1u64, outcome: Outcome { text: "copiado", bad: false, undo: .Copy { paths: [path("/mnt/hdd/b")] }, dir: path("/mnt/hdd"), names: [] } })
+    assert a.busy() is .None
+    // The last one to end is the first to be undone.
+    a.wants.clear()
+    a.undo()
+    assert a.wants[0u64] is .Do { task } && task.job is .Undo { what } && what is .Copy { .. }
+}
+
+test "a server that does not say how full it is keeps what it said before" {
+    let a = opened(["b"])
+    let nas = Drive { label: "nas", path: path("/mnt/nas"), used: 0u64, free: 0u64, far: true }
+    let _ = a.hear(.Drives { list: [Drive { label: "sistema", path: path("/"), used: 1u64, free: 1u64 }, nas.clone()] })
+    let _ = a.tick(0u64)
+    assert a.drives[1u64].state_text(a.now) == ""
+    // The window wakes to say it does not answer, and only then.
+    assert a.due() == SILENT_AFTER
+    a.now += SILENT_AFTER
+    assert a.tick(0u64)
+    assert a.drives[1u64].state_text(a.now) == "no contesta"
+    a.now += 1u64
+    assert !a.tick(0u64)
+    assert a.due() == std.u64.MAX
+    let _ = a.hear(.Weighed { path: path("/mnt/nas"), space: .Some((1_000u64, 3_000u64)) })
+    assert a.drives[1u64].state_text(a.now) == "3,00 kB libres"
+    let _ = a.hear(.Drives { list: [nas] })
+    assert a.drives[0u64].state_text(a.now) == "3,00 kB libres"
+    assert a.drives[0u64].fill() == 0.25
+    let _ = a.hear(.Weighed { path: path("/mnt/nas"), space: .None })
+    assert a.drives[0u64].state_text(a.now) == "no contesta"
+}
+
+test "a folder that does not come is said once, and can be left" {
+    let a = opened(["z/"])
+    let _ = a.tick(0u64)
+    a.go(path("/mnt/nas"))
+    a.now += SLOW_AFTER - 1u64
+    assert !a.tick(0u64)
+    a.now += 1u64
+    assert a.tick(0u64)
+    // Nothing moves while it waits, so nothing is drawn.
+    a.now += 100u64 * MS
+    assert !a.tick(0u64)
+    assert a.due() == LATE_AFTER - SLOW_AFTER - 100u64 * MS
+    a.now = a.asked_at + LATE_AFTER
+    assert a.tick(0u64)
+    a.wants.clear()
+    let old = a.turn
+    a.cancel()
+    assert a.trip is .None && !a.waiting
+    assert screen(a) == "z"
+    // If it comes at last, nobody goes there.
+    let _ = a.hear(.Folder { turn: old, page: page_of("/mnt/nas", ["x"]), watch: 7 })
+    assert screen(a) == "z"
+    assert wishes(mut a) == "olvida 7"
+}
+
+test "a link into a server becomes a folder when the server says so" {
+    let a = opened(["b", "z/"])
+    a.page.list.meta[0u64].flags = IS_LINK | IS_FAR
+    a.pick_only(1u64)
+    a.open_picked()
+    assert wishes(mut a) == "lee /casa/b"
+    a.now += SLOW_AFTER
+    a.cancel()
+    let _ = a.hear(.Linked { turn: a.turn - 1u64, at: [0u32], meta: [Meta { flags: IS_LINK | IS_DIR, known: true }] })
+    assert screen(a) == "z [b]"
+    let _ = a.hear(.Linked { turn: a.turn, at: [0u32], meta: [Meta { flags: IS_LINK | IS_DIR, known: true }] })
+    assert screen(a) == "[b] z"
+    // Reading the folder again does not take that away while the server thinks.
+    let again = page_of("/casa", ["b", "z/"])
+    again.list.meta[0u64].flags = IS_LINK | IS_FAR
+    let _ = a.hear(.Folder { turn: a.turn, page: again, watch: 1 })
+    assert screen(a) == "[b] z"
+}
+
+test "what was thrown away in a server joins the trash when it comes" {
+    let a = opened(["b"])
+    a.travel(Trip { path: std.path.OsPath.new() })
+    let own = page_of("/casa/Trash/files", ["b", "d"])
+    own.path = std.path.OsPath.new()
+    let _ = a.hear(.Folder { turn: a.turn, page: own, watch: -1 })
+    a.pick_only(1u64)
+    assert screen(a) == "b [d]"
+    let _ = a.hear(.MoreBin { turn: a.turn, page: page_of("/mnt/nas/.Trash-1000/files", ["a", "c/"]) })
+    assert screen(a) == "c a b [d]"
+    assert a.cursor == 3u64
+    a.pick_only(0u64)
+    assert a.pick_paths()[0u64] == path("/mnt/nas/.Trash-1000/files/c")
+    // One that comes late, for a list nobody has on screen, is left.
+    let _ = a.hear(.MoreBin { turn: a.turn - 1u64, page: page_of("/mnt/otro", ["x"]) })
+    assert screen(a) == "[c] a b d"
+}
+
+test "copy and cut, then paste" {
+    let a = opened(["a", "b", "c/"])
+    a.pick_only(1u64)
+    a.act(.Copy)
+    assert wishes(mut a) == "guarda /casa/a para copiar"
+    a.go(path("/casa/c"))
+    answer(mut a, "/casa/c", [], 2)
+    let _ = wishes(mut a)
+    a.act(.Paste)
+    assert wishes(mut a) == "lee el portapapeles"
+    a.pasted("/casa/a")
+    assert wishes(mut a) == "copia /casa/a a /casa/c"
+
+    a.go_back()
+    answer(mut a, "/casa", ["a", "b", "c/"], 1)
+    a.pick_only(1u64)
+    a.pick_toggle(2u64)
+    let _ = wishes(mut a)
+    a.act(.Cut)
+    assert wishes(mut a) == "guarda /casa/a+/casa/b para mover"
+    assert a.faded[0u64] && a.faded[1u64] && !a.faded[2u64]
+    a.go(path("/casa/c"))
+    answer(mut a, "/casa/c", [], 2)
+    let _ = wishes(mut a)
+    a.pasted("/casa/a\n/casa/b")
+    assert wishes(mut a) == "mueve /casa/a+/casa/b a /casa/c"
+    // What was cut is moved once.
+    let _ = a.hear(.Done { id: a.errands[0u64].id, outcome: Outcome { text: "copiado", bad: false, undo: .NewFolder { path: path("/casa/c/a") }, dir: path("/casa"), names: [] } })
+    assert a.cut
+    let _ = a.hear(.Done { id: a.errands[0u64].id, outcome: Outcome { text: "movido", bad: false, undo: .NewFolder { path: path("/casa/c/a") }, dir: path("/casa/c"), names: [bytes_of(b"a"), bytes_of(b"b")] } })
+    assert !a.cut
+    assert a.clip.len() == 0u64
+    assert wishes(mut a).contains("vacía el portapapeles")
+    answer(mut a, "/casa/c", ["a", "b", "z"], 2)
+    assert screen(a) == "[a] [b] z"
+}
+
+test "what is copied while something moves stays on the clipboard" {
+    let a = opened(["a", "b"])
+    a.pick_only(0u64)
+    a.act(.Cut)
+    a.pasted(a.clip_text.clone())
+    a.pick_only(1u64)
+    a.act(.Copy)
+    let _ = wishes(mut a)
+    let _ = a.hear(.Done { id: a.errands[0u64].id, outcome: Outcome { text: "movido", bad: false, undo: .NewFolder { path: path("/casa/a") }, dir: path("/casa"), names: [] } })
+    assert paths_text(a.clip) == "/casa/b"
+    assert !wishes(mut a).contains("vacía")
+}
+
+test "files from another program come as addresses or paths" {
+    assert paths_text(held_in("file:///casa/a%20b.txt\r\nfile:///casa/%C3%B1\r\n").paths) == "/casa/a b.txt+/casa/ñ"
+    assert paths_text(held_in("/uno\n/dos").paths) == "/uno+/dos"
+    assert held_in("/uno\nhola").paths.len() == 0u64
+    assert held_in("").paths.len() == 0u64
+    let a = opened([])
+    a.pasted("copy\nfile:///x/a%20b\r\nfile:///x/c\r\n")
+    assert wishes(mut a) == "copia /x/a b+/x/c a /casa"
+    // Cut in another program: they move, and our own clipboard is left alone.
+    a.clip = [path("/casa/mio")]
+    a.clip_text = "/casa/mio"
+    a.pasted("cut\nfile:///x/a")
+    assert wishes(mut a) == "mueve /x/a a /casa"
+    let _ = a.hear(.Done { id: a.errands[0u64].id, outcome: Outcome { text: "movido", bad: false, undo: .NewFolder { path: path("/casa/a") }, dir: path("/casa"), names: [] } })
+    let _ = wishes(mut a)
+    assert a.clip.len() == 1u64
+    a.errands.clear()
+    a.pasted("un texto cualquiera")
+    assert said(a) == "no hay archivos que pegar"
+    assert wishes(mut a) == ""
+}
+
+test "paths as people write them" {
+    let home = path("/casa")
+    let here = path("/mnt/x")
+    assert path_from("~", home, here) == path("/casa")
+    assert path_from(" ~/Docs/ ", home, here) == path("/casa/Docs")
+    assert path_from("sub/../otra", home, here) == path("/mnt/x/otra")
+    assert path_from("..", home, here) == path("/mnt")
+    assert path_from("/a//b/./c", home, here) == path("/a/b/c")
+    assert path_from("file:///a%20b", home, here) == path("/a b")
+    assert path_from("docs", home, path("")) == path("/casa/docs")
+}
+
+test "erasing for good always asks, and starts at no" {
+    let a = opened([])
+    a.go(path(""))
+    assert wishes(mut a) == "lee la papelera"
+    answer(mut a, "", ["viejo", "roto"], -1)
+    let _ = wishes(mut a)
+    assert a.in_bin()
+    a.pick_only(0u64)
+    a.key(.Delete, PLAIN_KEYS)
+    assert a.mode is .Confirm { yes: false, .. }
+    a.key(.Enter, PLAIN_KEYS)
+    assert wishes(mut a) == ""
+    assert a.mode is .Browse
+    a.key(.Delete, PLAIN_KEYS)
+    a.key(.Right, PLAIN_KEYS)
+    a.key(.Enter, PLAIN_KEYS)
+    assert wishes(mut a) == "borra roto"
+    // Enter in the trash brings things back. Nothing can be made or pasted there.
+    a.key(.Enter, PLAIN_KEYS)
+    assert wishes(mut a) == "recupera roto"
+    a.act(.NewFolder)
+    a.act(.Paste)
+    a.act(.Rename)
+    a.act(.Copy)
+    a.act(.Terminal)
+    a.pasted("/casa/a")
+    assert wishes(mut a) == ""
+}
+
+test "opening many files at once stops at twelve" {
+    let a = opened(Vec.from_fn<str>(30u64, { i => "f$i.txt" }))
+    a.pick_all()
+    a.key(.Enter, PLAIN_KEYS)
+    assert a.wants.len() == 12u64
+    assert said(a) == "abriendo 12 archivos"
+}
+
+test "the menu goes round with the arrows and skips what is off" {
+    let a = opened(["a", "b"])
+    a.pick_all()
+    a.open_menu(100.0, 100.0)
+    // With two selected there is no renaming.
+    let steps = ""
+    for _i in 0u64..7u64 {
+        a.key(.Down, PLAIN_KEYS)
+        if a.mode is .Menu { items, at, .. } { steps.push("${items[at].label}, ") }
+    }
+    assert steps == "abrir, copiar, cortar, pegar, copiar la ruta, tirar a la papelera, abrir, "
+    a.key(.Up, PLAIN_KEYS)
+    a.key(.Enter, PLAIN_KEYS)
+    assert wishes(mut a) == "tira /casa/a+/casa/b"
+    assert a.mode is .Browse
+    // It stays inside the window.
+    a.open_menu(5_000.0, 5_000.0)
+    if a.mode is .Menu { x, y, items, .. } {
+        assert x + MENU_W <= a.size.w
+        assert y + menu_h(items) <= a.size.h
+        assert item_at(items, 20.0, MENU_PAD + 3.0) == 0u64
+        assert item_at(items, 20.0, MENU_PAD + ITEM + 3.0) == NONE
+        assert item_at(items, 20.0, MENU_PAD + ITEM + MENU_GAP + 3.0) == 1u64
+        assert item_at(items, -1.0, 20.0) == NONE
+    }
+}
+
+priv fn trail(a: App) -> str {
+    let out = ""
+    for c in a.crumbs() { out.push("${c.label}=${c.path.to_str_lossy()} ") }
+    out
+}
+
+test "the path on screen, from the closest place with a name" {
+    let a = opened([])
+    a.drives = [Drive { label: "hdd", path: path("/mnt/hdd"), used: 1u64, free: 1u64 }]
+    assert trail(a) == "inicio=/casa "
+    a.page.path = path("/casa/a/b")
+    assert trail(a) == "inicio=/casa a=/casa/a b=/casa/a/b "
+    a.page.path = path("/mnt/hdd/x")
+    assert trail(a) == "hdd=/mnt/hdd x=/mnt/hdd/x "
+    a.page.path = path("/mnt/hdd2")
+    assert trail(a) == "sistema=/ mnt=/mnt hdd2=/mnt/hdd2 "
+    a.page.path = path("/")
+    assert trail(a) == "sistema=/ "
+}
+
+priv fn hit(text: str, query: str) -> Hit { match_in(text, Words.of(query), 0u64) ?? Hit { from: 99u64, len: 0u64 } }
+
+test "what the filter found is marked where it is" {
+    assert hit("Canción.mp3", "cion").from == 3u64
+    assert hit("Canción.mp3", "cion").len == 4u64
+    assert hit("año", "año").len == 3u64
+    assert hit("foto", "x").from == 99u64
+    assert hit("ab", "b").from == 1u64
+}
+
+test "a name with a line break stays on its line" {
+    assert line_of(b"uno\ndos") == "uno?dos"
+    assert line_of(b"normal") == "normal"
+}
+
+test "resizing keeps the list inside" {
+    let a = opened(Vec.from_fn<str>(60u64, { i => "f$i" }))
+    a.key(.End, PLAIN_KEYS)
+    assert a.scroll > 0.0
+    assert a.resize(ui.Size { w: 1_180.0, h: 4_000.0 })
+    assert a.scroll == 0.0
+    assert a.thumb() is .None
+    assert !a.resize(ui.Size { w: 1_180.0, h: 4_000.0 })
+    assert a.side() == SIDE
+    let _ = a.resize(ui.Size { w: 500.0, h: 90.0 })
+    assert a.side() == 0.0
+    assert a.list_h() == 0.0
+    assert a.thumb() is .None
+}
+
+/// The steps on screen when the bar has `room`, as they are written.
+priv fn steps(names: Vec<str>, room: f32) -> str {
+    let list: Vec<Crumb> = []
+    for n in names { list.push(Crumb { label: n.clone(), path: path("/") }) }
+    let (first, from) = crumbs_that_fit(list, room)
+    let out = if first { list[0u64].label.clone() } else { "" }
+    if from > (if first { 1u64 } else { 0u64 }) { out.push("…") }
+    for i in from..list.len() { out.push("/${list[i].label}") }
+    out
+}
+
+test "the path keeps the folder on screen, and as much around it as fits" {
+    let way: Vec<str> = ["inicio", "Projects", "latido", "src"]
+    assert steps(way, 1_000.0) == "inicio/Projects/latido/src"
+    // Every step takes its letters, the space around them and the bar.
+    let all = 23.0 * ADVANCE + 4.0 * 26.0
+    assert steps(way, all) == "inicio/Projects/latido/src"
+    assert steps(way, all - 1.0) == "inicio…/latido/src"
+    assert steps(way, 230.0) == "inicio…/src"
+    assert steps(way, 120.0) == "…/src"
+    assert steps(way, 10.0) == "…/src"
+    assert steps(["inicio", "src"], 140.0) == "inicio/src"
+    assert steps(["inicio", "src"], 90.0) == "…/src"
+    assert steps(["papelera"], 10.0) == "/papelera"
+}
