@@ -1,0 +1,12 @@
+# Compiled binaries
+/explorer
+/explorer.nuevo
+
+# Temporary test artifacts
+/.prueba-disco/
+__pycache__/
+
+# Local agent skills (not part of Explorer)
+/.agents/
+/.claude/
+/skills-lock.json
