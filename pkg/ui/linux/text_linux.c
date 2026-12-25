@@ -107,6 +107,8 @@ struct UiText {
     FT_Library   ft;
     float        scale;
     FaceFile     faces[UI_FACE_SLOTS];
+    bool         sys_probed[UI_FACE_USER];
+    bool         fc_ready;
     SizedFont    fonts[FONT_CACHE];
     uint64_t     clock;
     GlyphEntry   glyphs[GLYPH_CAP];
@@ -188,25 +190,35 @@ static void drop_font(SizedFont *f) {
     memset(f, 0, sizeof(*f));
 }
 
+static bool ensure_sys_face(UiText *t, uint32_t slot) {
+    if (slot >= UI_FACE_USER) return t->faces[slot].set;
+    if (t->sys_probed[slot]) return t->faces[slot].set;
+    t->sys_probed[slot] = true;
+    if (!t->fc_ready) t->fc_ready = FcInit() != 0;
+    if (!t->fc_ready) return false;
+    if (slot < 4u) {
+        fc_find(FC_FAMILY, "sans-serif", fc_weight(slot), false, &t->faces[slot]);
+    } else if (slot == UI_FACE_MONO || slot == UI_FACE_TABULAR_MONO) {
+        fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &t->faces[slot]);
+    } else if (slot == UI_FACE_LIGHT) {
+        fc_find(FC_FAMILY, "sans-serif", FC_WEIGHT_LIGHT, false, &t->faces[slot]);
+    }
+    return t->faces[slot].set;
+}
+
 UiText *ui_text_create(float scale) {
     UiText *t = calloc(1, sizeof(UiText));
     if (!t) return NULL;
     t->atlas = calloc((size_t)UI_ATLAS_DIM * UI_ATLAS_DIM, 1);
-    if (!t->atlas || !ui_shaper_init(&t->shaper) || FT_Init_FreeType(&t->ft) != 0 || !FcInit()) {
+    if (!t->atlas || !ui_shaper_init(&t->shaper) || FT_Init_FreeType(&t->ft) != 0) {
         ui_text_destroy(t);
         return NULL;
     }
     t->scale = (isfinite(scale) && scale >= 0.25f) ? scale : 1.0f;
-    for (uint32_t w = 0; w < 4; w++) fc_find(FC_FAMILY, "sans-serif", fc_weight(w), false, &t->faces[w]);
-    fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &t->faces[UI_FACE_MONO]);
-    fc_find(FC_FAMILY, "sans-serif", FC_WEIGHT_LIGHT, false, &t->faces[UI_FACE_LIGHT]);
-    fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &t->faces[UI_FACE_TABULAR_MONO]);
-    if (!t->faces[0].set) {
-        fprintf(stderr, "ui text: Fontconfig found no sans-serif face\n");
-        ui_text_destroy(t);
-        return NULL;
-    }
-    forget_glyphs(t);
+    // Atlas starts zeroed from calloc; mark empty dirty span until first glyph rasterization.
+    t->shelf_x = 1; t->shelf_y = 1; t->shelf_h = 0;
+    t->dirty_y0 = UI_ATLAS_DIM; t->dirty_y1 = 0;
+    t->atlas_full = false;
     return t;
 }
 
@@ -255,15 +267,20 @@ bool ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64
             found.set = true;
         }
     } else {
-        int w = fc_weight(weight > 3 ? 3 : weight);
-        if (!fc_find(FC_FAMILY, name, w, true, &found)) fc_find(FC_POSTSCRIPT_NAME, name, w, true, &found);
+        if (!t->fc_ready) t->fc_ready = FcInit() != 0;
+        if (t->fc_ready) {
+            int w = fc_weight(weight > 3 ? 3 : weight);
+            if (!fc_find(FC_FAMILY, name, w, true, &found)) fc_find(FC_POSTSCRIPT_NAME, name, w, true, &found);
+        }
     }
     // Whatever the slot held before, no glyph or sized face made from it is used again.
     for (uint32_t i = 0; i < FONT_CACHE; i++) {
         if (t->fonts[i].used && (t->fonts[i].key >> 16) == face) drop_font(&t->fonts[i]);
     }
-    t->atlas_full = true;
-    forget_shapes(t);
+    if (t->shelf_x > 1u || t->shelf_y > 1u) {
+        t->atlas_full = true;
+        forget_shapes(t);
+    }
     t->faces[face] = found;
     return found.set;
 }
@@ -281,7 +298,11 @@ static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
         path = cf->path;
         index = cf->index;
     } else {
-        if (!t->faces[slot].set) slot = 0;
+        if (slot < UI_FACE_USER) (void)ensure_sys_face(t, slot);
+        if (!t->faces[slot].set) {
+            slot = 0;
+            if (!ensure_sys_face(t, 0)) return NULL;
+        }
         path = t->faces[slot].path;
         index = t->faces[slot].index;
     }

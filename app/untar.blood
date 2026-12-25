@@ -31,10 +31,10 @@ priv struct Bale {
 @derive(Copy)
 priv struct Part { at: u64, from: u64, len: u64, whole: bool }
 
-/// A stretch of the archive that can be taken apart without what goes before it. If it is `packed`,
-/// `size` is how much comes out of it.
+/// A stretch of the archive that can be taken apart without what goes before it. `packed` is
+/// 0 for plain tar, 1 for zstd frames, 2 for indexed gzip members.
 @derive(Copy)
-priv struct Sheet { at: u64 = 0u64, len: u64 = 0u64, packed: bool = false, size: u64 = 0u64 }
+priv struct Sheet { at: u64 = 0u64, len: u64 = 0u64, packed: u8 = 0u8, size: u64 = 0u64 }
 
 /// Where what comes out comes from. Only one thread at a time.
 priv struct Spring {
@@ -52,10 +52,14 @@ priv struct Spring {
     to: u64 = 0u64
     /// It has more to give of what it already has.
     more: bool = false
-    /// A zstd made of many small pieces, each by itself.
+    /// Made of independent pieces (zstd frames or indexed gzip members) that can decode in parallel.
     loose: bool = true
-    gzip: std.compress.gzip.Decoder = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: std.u64.MAX })
-    zstd: std.compress.zstd.Decoder = std.compress.zstd.Decoder.with_options(std.compress.zstd.DecodeOptions { max_out: std.u64.MAX, max_window: 134_217_728u64 })
+    zinf: u64 = 0u64
+    zinf_ended: bool = false
+    zstd_d: u64 = 0u64
+    zstd_ended: bool = true
+    xz_d: u64 = 0u64
+    xz_ended: bool = false
     child: Option<std.sys.ReadPipeChild> = .None
     text: std.bytes.Bytes = std.bytes.Bytes.new()
 }
@@ -75,7 +79,13 @@ priv struct Untarer {
     bale: Bale = Bale {}
     sheet: Sheet = Sheet {}
     raw: Vec<u8> = []
-    zstd: std.compress.zstd.DecompressScratch = std.compress.zstd.DecompressScratch.new()
+    decomp: u64 = 0u64
+    zstd_d: u64 = 0u64
+}
+
+priv fn Untarer.close(mut u: Untarer) needs { Sys } {
+    if u.decomp != 0u64 { Sys.codec_deflate_decomp_free(u.decomp); u.decomp = 0u64 }
+    if u.zstd_d != 0u64 { Sys.codec_zstd_dctx_free(u.zstd_d); u.zstd_d = 0u64 }
 }
 
 /// What is known of a tar as far as it has been read.
@@ -115,6 +125,9 @@ priv struct Tar {
     room: u64
     need: u64 = 0u64
     code: i32 = 0
+    /// Reused per-entry scratch buffers to avoid allocations inside the serial tar pass.
+    name_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    way_buf: std.bytes.Bytes = std.bytes.Bytes.new()
 }
 
 @derive(Copy, Eq)
@@ -141,7 +154,10 @@ priv fn untar(ark: std.os.Fd, size: u64, kind: Ark, from: std.path.OsPath, turni
     let hands = Vec.from_fn<Untarer>(n, { _ => Untarer {} })
     std.tasks.par_for_chunks_mut<Untarer>(mut hands[0u64..n], 1u64, |_c: u64, mut part: [Untarer]| -> () { part[0u64].work(w, ark, turning, top, p) })
     let Stream { spring: last, tar, .. } = move w
-    let Spring { child: ran, code, over, .. } = std.sync.Mutex.into_inner(move last)
+    let Spring { child: ran, code, over, zinf, zstd_d, xz_d, .. } = std.sync.Mutex.into_inner(move last)
+    if zinf != 0u64 { Sys.codec_zinf_free(zinf) }
+    if zstd_d != 0u64 { Sys.codec_zstd_dctx_free(zstd_d) }
+    if xz_d != 0u64 { Sys.codec_xz_free(xz_d) }
     let t = std.sync.Mutex.into_inner(move tar)
     if move ran is .Some(c) {
         if over && !p.stop.load(.Relaxed) {
@@ -189,12 +205,11 @@ priv fn drop_file(top: std.os.DirFd, way: [u8]) needs { Sys, std.os.Libc } fails
 priv fn start_program(kind: Ark, from: std.path.OsPath) -> Option<std.sys.ReadPipeChild> needs { std.sys.Process } fails { std.os.Errno } {
     // Each with what it is told, best first.
     let ways: Vec<Vec<str>> = match kind {
-        .Xz => [["xz", "-dc", "-T0"]]
         // This one uses every core, and the other only one.
         .Bzip2 => [["7z", "e", "-so", "-bd", "-tbzip2", "--"], ["bzip2", "-dc"]]
         .Lz4 => [["lz4", "-dc"]]
         .Lzw => [["gzip", "-dc"]]
-        .Other => [["bsdtar", "-cf", "-", "--format", "gnutar"]]
+        .Other => [["bsdtar", "-cf", "-", "--passphrase", "-", "--format", "gnutar"]]
         _ => return .None
     }
     let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Null, own_group: true, reset_sigpipe: true }
@@ -214,6 +229,7 @@ priv const NO_GZIP: i32 = -11
 
 /// Takes stretches until there are none left, or somebody cannot go on.
 priv fn Untarer.work(mut u: Untarer, w: Stream, ark: std.os.Fd, turning: bool, top: std.os.DirFd, p: Progress) needs { Sys, std.os.Libc, std.sys.Process } {
+    defer u.close()
     u.bale.data = Vec.filled<u8>(SPARE, 0u8)
     while true {
         let n: u64 = 0u64
@@ -245,8 +261,7 @@ priv fn Untarer.work(mut u: Untarer, w: Stream, ark: std.os.Fd, turning: bool, t
 }
 
 /// Gives the next stretch, or says in `sheet` where it is if it can be taken apart by itself.
-priv fn Spring.give(mut s: Spring, mut b: Bale, mut sheet: Sheet, ark: std.os.Fd, p: Progress) needs { std.os.Libc, std.sys.Process } {
-    b.data.truncate(SPARE)
+priv fn Spring.give(mut s: Spring, mut b: Bale, mut sheet: Sheet, ark: std.os.Fd, p: Progress) needs { Sys, std.os.Libc, std.sys.Process } {
     b.end = SPARE
     b.code = 0
     sheet = Sheet {}
@@ -256,26 +271,31 @@ priv fn Spring.give(mut s: Spring, mut b: Bale, mut sheet: Sheet, ark: std.os.Fd
         s.over = s.at >= s.size
         return
     }
-    if s.kind is .Zstd && s.loose {
-        s.loose = try { s.next_sheet(mut sheet, ark)? } catch { _ => false }
-        if sheet.len > 0u64 {
-            s.at = sheet.at + sheet.len
+    if (s.kind is .Zstd || s.kind is .Gzip) && s.loose {
+        let cs = CodecSheet {}
+        let ok = if s.kind is .Zstd { Sys.codec_zstd_scan_sheet(ark.borrow().raw_fd(), s.at, s.size, STRETCH, FRAME_MOST, SHEET_MOST, mut cs) }
+            else { Sys.codec_gzip_scan_sheet(ark.borrow().raw_fd(), s.at, s.size, STRETCH, FRAME_MOST, SHEET_MOST, mut cs) }
+        if ok != 0 {
+            s.at = cs.at + cs.len
             s.over = s.at >= s.size
+            if cs.len > 0u64 {
+                sheet = Sheet { at: cs.at, len: cs.len, packed: if s.kind is .Zstd { 1u8 } else { 2u8 }, size: cs.size }
+            }
             return
         }
+        if cs.at > s.at { s.at = cs.at }
         if s.at >= s.size {
             s.over = true
             return
         }
         s.loose = false
     }
-    let code = try { if s.kind is .Gzip { s.gunzip(mut b, ark)? } else if s.kind is .Zstd { s.unzstd(mut b, ark)? } else { s.pour(mut b, p)? }; 0 } catch { e => e.code }
+    let code = try { if s.kind is .Gzip { s.gunzip(mut b, ark)? } else if s.kind is .Zstd { s.unzstd(mut b, ark)? } else if s.kind is .Xz || s.kind is .Lzma { s.unxz(mut b, ark)? } else { s.pour(mut b, p)? }; 0 } catch { e => e.code }
     if code != 0 {
         s.code = code
         s.over = true
     }
-    b.end = b.data.len()
-    if s.kind is .Gzip || s.kind is .Zstd { p.done.store(s.at, .Relaxed) }
+    if s.kind is .Gzip || s.kind is .Zstd || s.kind is .Xz || s.kind is .Lzma { p.done.store(s.at, .Relaxed) }
 }
 
 /// Reads more of the archive to take apart.
@@ -286,39 +306,97 @@ priv fn Spring.sip(mut s: Spring, ark: std.os.Fd) needs { std.os.Libc } fails { 
     s.at += s.to
 }
 
-priv fn Spring.gunzip(mut s: Spring, mut b: Bale, ark: std.os.Fd) needs { std.os.Libc } fails { std.os.Errno } {
-    while b.data.len() < SPARE + STRETCH {
-        let room = SPARE + STRETCH - b.data.len()
-        if !s.more { s.sip(ark)? } else { s.to = 0u64 }
-        let made = try {
-            if !s.more && s.to == 0u64 {
-                let made = s.gzip.finish_bounded(room, mut b.data)?
-                if s.gzip.is_finished() {
-                    s.over = true
-                    return
-                }
-                made
-            } else { s.gzip.push_bounded(s.raw[0u64..s.to], room, mut b.data)?.1 }
-        } catch { _ => fail std.os.Errno { code: DAMAGED } }
-        // When it gives all that there is room for, it may have more.
-        s.more = made >= room
+priv fn Spring.gunzip(mut s: Spring, mut b: Bale, ark: std.os.Fd) needs { Sys, std.os.Libc } fails { std.os.Errno } {
+    if s.zinf == 0u64 {
+        s.zinf = Sys.codec_zinf_new(1)
+        if s.zinf == 0u64 { fail std.os.Errno { code: std.os.ENOMEM } }
+    }
+    if b.data.len() < SPARE + STRETCH { b.data = Vec.filled<u8>(SPARE + STRETCH, 0u8) }
+    while b.end < SPARE + STRETCH {
+        if s.from == s.to {
+            s.sip(ark)?
+            if s.to == 0u64 {
+                if !s.zinf_ended { fail std.os.Errno { code: DAMAGED } }
+                s.over = true
+                return
+            }
+            if s.zinf_ended {
+                if Sys.codec_zinf_reset(s.zinf) != 0 { fail std.os.Errno { code: DAMAGED } }
+                s.zinf_ended = false
+            }
+        }
+        let st = CodecStep {}
+        let r = Sys.codec_zinf_push(s.zinf, s.raw[s.from..s.to], mut b.data.slice_mut(b.end, SPARE + STRETCH), mut st)
+        if r < 0 { fail std.os.Errno { code: DAMAGED } }
+        s.from += st.used
+        b.end += st.made
+        if r == 1 {
+            s.zinf_ended = true
+            if s.from < s.to {
+                if Sys.codec_zinf_reset(s.zinf) != 0 { fail std.os.Errno { code: DAMAGED } }
+                s.zinf_ended = false
+            }
+        } else if st.used == 0u64 && st.made == 0u64 {
+            fail std.os.Errno { code: DAMAGED }
+        }
     }
 }
 
-priv fn Spring.unzstd(mut s: Spring, mut b: Bale, ark: std.os.Fd) needs { std.os.Libc } fails { std.os.Errno } {
-    while b.data.len() < SPARE + STRETCH {
-        let room = SPARE + STRETCH - b.data.len()
+priv fn Spring.unzstd(mut s: Spring, mut b: Bale, ark: std.os.Fd) needs { Sys, std.os.Libc } fails { std.os.Errno } {
+    if s.zstd_d == 0u64 {
+        s.zstd_d = Sys.codec_zstd_dctx_new()
+        if s.zstd_d == 0u64 { fail std.os.Errno { code: std.os.ENOMEM } }
+    }
+    if b.data.len() < SPARE + STRETCH { b.data = Vec.filled<u8>(SPARE + STRETCH, 0u8) }
+    while b.end < SPARE + STRETCH {
         if s.from == s.to && !s.more {
             s.sip(ark)?
             if s.to == 0u64 {
-                let _ = try { s.zstd.finish_reuse(mut b.data)? } catch { _ => fail std.os.Errno { code: DAMAGED } }
+                if !s.zstd_ended { fail std.os.Errno { code: DAMAGED } }
                 s.over = true
                 return
             }
         }
-        let (used, made) = try { s.zstd.push_bounded(s.raw[s.from..s.to], room, mut b.data)? } catch { _ => fail std.os.Errno { code: DAMAGED } }
-        s.from += used
-        s.more = made >= room
+        let st = CodecStep {}
+        let r = Sys.codec_zstd_stream_push(s.zstd_d, s.raw[s.from..s.to], mut b.data.slice_mut(b.end, SPARE + STRETCH), mut st)
+        if r < 0 { fail std.os.Errno { code: DAMAGED } }
+        s.from += st.used
+        b.end += st.made
+        s.zstd_ended = r == 0
+        s.more = b.end == SPARE + STRETCH
+        if st.used == 0u64 && st.made == 0u64 && s.from < s.to { fail std.os.Errno { code: DAMAGED } }
+    }
+}
+
+priv fn Spring.unxz(mut s: Spring, mut b: Bale, ark: std.os.Fd) needs { Sys, std.os.Libc } fails { std.os.Errno } {
+    if s.xz_d == 0u64 {
+        let threads = std.num.min(std.num.max(std.os.cpu_count(), 1u64), 32u64).to_u32()
+        s.xz_d = Sys.codec_xz_dec_new(threads, if s.kind is .Lzma { 1 } else { 0 })
+        if s.xz_d == 0u64 { fail std.os.Errno { code: std.os.ENOMEM } }
+    }
+    if b.data.len() < SPARE + STRETCH { b.data = Vec.filled<u8>(SPARE + STRETCH, 0u8) }
+    while b.end < SPARE + STRETCH {
+        let eof = false
+        if s.from == s.to && !s.more {
+            s.sip(ark)?
+            eof = s.to == 0u64
+        }
+        let st = CodecStep {}
+        let r = Sys.codec_xz_code(s.xz_d, s.raw[s.from..s.to], mut b.data.slice_mut(b.end, SPARE + STRETCH), if eof { 1 } else { 0 }, mut st)
+        if r < 0 { fail std.os.Errno { code: DAMAGED } }
+        s.from += st.used
+        b.end += st.made
+        s.more = b.end == SPARE + STRETCH
+        if r == 1 {
+            s.xz_ended = true
+            s.over = true
+            return
+        }
+        if eof && st.made == 0u64 {
+            if !s.xz_ended { fail std.os.Errno { code: DAMAGED } }
+            s.over = true
+            return
+        }
     }
 }
 
@@ -330,7 +408,9 @@ priv fn Spring.pour(mut s: Spring, mut b: Bale, p: Progress) needs { std.os.Libc
         while s.text.len() < STRETCH && !s.over { if read_or_stop(mut c, mut s.text, p)? == 0u64 { s.over = true } }
         0
     } catch { _ => std.os.EIO }
+    b.data.truncate(SPARE)
     b.data.push_bytes(s.text.view_of())
+    b.end = b.data.len()
     // It is asked how much it has read, since only it knows.
     let said = std.bytes.Bytes.new()
     if try { std.os.read_file("/proc/${c.pid()}/io", mut said)?; true } catch { _ => false } {
@@ -354,51 +434,15 @@ priv fn first_number(text: [u8]) -> u64 {
     v
 }
 
-/// Finds the next pieces of a zstd that are each by itself. False if from here on it is not made
-/// of small ones, or is broken.
-priv fn Spring.next_sheet(mut s: Spring, mut sheet: Sheet, ark: std.os.Fd) -> bool needs { std.os.Libc } fails { std.os.Errno } {
-    sheet.at = s.at
-    let at = s.at
-    let b = [0u8; 18]
-    while at < s.size && sheet.size < STRETCH {
-        let had = ark.pread(mut b[0u64..18u64], at)?
-        if had < 8u64 { return false }
-        let word = std.bytes.load_u32_le(b, 0u64)
-        let next = at
-        let size: u64 = 0u64
-        if (word & 0xFFFF_FFF0u32) == 0x184D_2A50u32 { next += 8u64 + std.bytes.load_u32_le(b, 4u64).to_u64() } else {
-            if word != 0xFD2F_B528u32 { return false }
-            let info = try { std.compress.zstd.parse_frame_descriptor(b[4u64..had])? } catch { _ => return false }
-            let .Some(known) = info.content_size else { return false }
-            if known > FRAME_MOST { return false }
-            size = known
-            next += 4u64 + info.header_len
-            loop {
-                let mark = [0u8; 3]
-                if ark.pread(mut mark[0u64..3u64], next)? < 3u64 { return false }
-                let v = mark[0u64].to_u64() | (mark[1u64].to_u64() << 8u64) | (mark[2u64].to_u64() << 16u64)
-                // Of one byte repeated many times only that byte is there.
-                next += 3u64 + (if ((v >> 1u64) & 3u64) == 1u64 { 1u64 } else { v >> 3u64 })
-                if (v & 1u64) == 1u64 { break }
-            }
-            if info.has_checksum { next += 4u64 }
-        }
-        if next > s.size || next - sheet.at > SHEET_MOST { return false }
-        at = next
-        sheet.packed = true
-        sheet.len = at - sheet.at
-        sheet.size += size
-    }
-    true
-}
-
 /// Reads the stretch that can be taken apart by itself.
 priv fn Untarer.read(mut u: Untarer, ark: std.os.Fd) needs { std.os.Libc } {
     let len = u.sheet.len
     if len == 0u64 { return }
     let done: u64 = 0u64
-    let plain = !u.sheet.packed
-    if plain { while u.bale.data.len() < SPARE + len { u.bale.data.push_bytes(ZEROS) } } else if u.raw.len() < len { u.raw = Vec.filled<u8>(len + len / 4u64, 0u8) }
+    let plain = u.sheet.packed == 0u8
+    if plain {
+        if u.bale.data.len() < SPARE + len { u.bale.data = Vec.filled<u8>(SPARE + std.num.max(len, STRETCH), 0u8) }
+    } else if u.raw.len() < len { u.raw = Vec.filled<u8>(len + len / 4u64, 0u8) }
     let code = try {
         while done < len {
             let n = if plain { ark.pread(mut u.bale.data.slice_mut(SPARE + done, SPARE + len), u.sheet.at + done)? } else { ark.pread(mut u.raw.slice_mut(done, len), u.sheet.at + done)? }
@@ -411,17 +455,22 @@ priv fn Untarer.read(mut u: Untarer, ark: std.os.Fd) needs { std.os.Libc } {
     u.bale.code = code
 }
 
-priv const ZEROS: [u8; 4_096] = [0u8; 4_096]
-
 /// Takes it apart.
-priv fn Untarer.open_up(mut u: Untarer, p: Progress) {
+priv fn Untarer.open_up(mut u: Untarer, p: Progress) needs { Sys } {
     if u.sheet.len == 0u64 { return }
-    if u.sheet.packed && u.bale.code == 0 {
-        let _ = try { std.compress.zstd.decompress_with_scratch_into(u.raw[0u64..u.sheet.len], u.sheet.size, mut u.zstd, mut u.bale.data)? } catch { _ => {
-            u.bale.code = DAMAGED
-            0u64
-        } }
-        u.bale.end = u.bale.data.len()
+    if u.sheet.packed != 0u8 && u.bale.code == 0 {
+        let want = u.sheet.size
+        if u.bale.data.len() < SPARE + want { u.bale.data = Vec.filled<u8>(SPARE + std.num.max(want, STRETCH), 0u8) }
+        let st = CodecStep {}
+        let r = if u.sheet.packed == 1u8 {
+            if u.zstd_d == 0u64 { u.zstd_d = Sys.codec_zstd_dctx_new() }
+            Sys.codec_zstd_decompress(u.zstd_d, u.raw[0u64..u.sheet.len], mut u.bale.data.slice_mut(SPARE, SPARE + want), mut st)
+        } else {
+            if u.decomp == 0u64 { u.decomp = Sys.codec_deflate_decomp_new() }
+            Sys.codec_gzip_members_decompress(u.decomp, u.raw[0u64..u.sheet.len], mut u.bale.data.slice_mut(SPARE, SPARE + want), mut st)
+        }
+        if r != 0 || st.made != want { u.bale.code = DAMAGED }
+        u.bale.end = SPARE + st.made
     }
     let _ = p.done.fetch_add(u.sheet.len, .Relaxed)
 }
@@ -574,28 +623,30 @@ priv fn Tar.take(mut t: Tar, mut b: Bale, at: u64, end: u64, top: std.os.DirFd) 
 /// Notes one thing of a tar. True if it is a file that has to go in parts, and it has been made.
 priv fn Tar.note(mut t: Tar, mut b: Bale, at: u64, kind: u8, body: u64, fits: bool, top: std.os.DirFd) -> bool needs { Sys, std.os.Libc } {
     let head: [u8] = b.data[at..at + BLOCK]
-    let name: std.bytes.Bytes = if t.long_name is .Some(own) { own.clone() } else {
-        let own = std.bytes.Bytes.new()
+    t.name_buf.truncate(0u64)
+    if t.long_name is .Some(own) {
+        t.name_buf.push_bytes(own.view_of())
+    } else {
         // Only what follows POSIX has more of the name there.
         if std.bytes.eq(head[257u64..263u64], b"ustar\x00") && head[345u64] != 0u8 {
-            own.push_bytes(tar_text(head[345u64..500u64]))
-            own.push_byte('/')
+            t.name_buf.push_bytes(tar_text(head[345u64..500u64]))
+            t.name_buf.push_byte('/')
         }
-        own.push_bytes(tar_text(head[0u64..100u64]))
-        own
+        t.name_buf.push_bytes(tar_text(head[0u64..100u64]))
     }
-    let way = std.bytes.Bytes.new()
-    if !safe_way(name.view_of(), mut way) {
-        t.me.h.leave_out(last_part(name.view_of()), OUTSIDE)
+    let name = t.name_buf.view_of()
+    if !safe_way(name, mut t.way_buf) {
+        t.me.h.leave_out(last_part(name), OUTSIDE)
         return false
     }
+    let way = t.way_buf.view_of()
     // The folder where everything is.
-    if way.len() == 0u64 { return false }
+    if way.len == 0u64 { return false }
     let mode = (tar_number(head[100u64..108u64]) & 0o777).to_u32()
     let secs = if t.long_secs is .Some(own) { own } else { tar_number(head[136u64..148u64]) }
     let is_file = kind == '0' || kind == 0u8 || kind == '7' || kind == 'S' || kind > '9' && kind != 'V' && kind != 'M' && kind != 'D' && kind != 'N'
-    if kind == '5' || (is_file && name.byte(name.len() - 1u64) == '/') {
-        t.folders.put(way.view_of(), S_IFDIR | mode, 0u64, secs, b"")
+    if kind == '5' || (is_file && name[name.len - 1u64] == '/') {
+        t.folders.put(way, S_IFDIR | mode, 0u64, secs, b"")
         return false
     }
     if kind == '1' || kind == '2' {
@@ -603,13 +654,13 @@ priv fn Tar.note(mut t: Tar, mut b: Bale, at: u64, kind: u8, body: u64, fits: bo
         if kind == '1' {
             let to = std.bytes.Bytes.new()
             if !safe_way(lead.view_of(), mut to) || to.len() == 0u64 {
-                t.me.h.leave_out(last_part(way.view_of()), OUTSIDE)
+                t.me.h.leave_out(last_part(way), OUTSIDE)
                 return false
             }
             lead = move to
         }
         if lead.len() == 0u64 { return false }
-        t.links.put(way.view_of(), (if kind == '1' { S_IFREG } else { S_IFLNK }) | mode, 0u64, secs, lead.view_of())
+        t.links.put(way, (if kind == '1' { S_IFREG } else { S_IFLNK }) | mode, 0u64, secs, lead.view_of())
         return false
     }
     if !is_file {
@@ -628,13 +679,15 @@ priv fn Tar.note(mut t: Tar, mut b: Bale, at: u64, kind: u8, body: u64, fits: bo
     }
     // A new one goes after those there are.
     let had = t.seen.len()
-    if t.seen.put(seed_of(way.view_of()), true) < had {
+    if t.seen.put(seed_of(way), true) < had {
         let aside = bytes_of(".${t.again.len()}.repetido")
-        t.again.push((aside.clone(), move way))
-        way = move aside
+        t.again.push((aside.clone(), bytes_of(way)))
+        t.way_buf.truncate(0u64)
+        t.way_buf.push_bytes(aside.view_of())
     }
-    if !fits { return t.start_big(top, way.view_of(), mode, secs) }
-    b.load.put(way.view_of(), S_IFREG | mode, body, secs, b"")
+    let final_way = t.way_buf.view_of()
+    if !fits { return t.start_big(top, final_way, mode, secs) }
+    b.load.put(final_way, S_IFREG | mode, body, secs, b"")
     b.parts.push(Part { at: at + BLOCK, from: 0u64, len: body, whole: true })
     false
 }

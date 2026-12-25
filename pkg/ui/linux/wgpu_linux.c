@@ -528,17 +528,36 @@ static bool make_pipelines(UiGpu *g) {
     g->image_pl = wgpuDeviceCreatePipelineLayout(g->device, &pld);
     if (!g->frame_pl || !g->image_pl) return false;
 
-    WGPUBlendState vib_blend = {
-        .color = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_Zero, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
-        .alpha = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_Zero, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
-    };
+    // Build only the two pipelines needed on every frame eagerly; compile the rest on first use.
     g->quad_pso = make_pso(g, g->frame_pl, "quad_vs", "quad_fs");
-    g->vibrancy_pso = make_pso_with_blend(g, g->frame_pl, "quad_vs", "vibrancy_fs", vib_blend);
     g->glyph_pso = make_pso(g, g->frame_pl, "glyph_vs", "glyph_fs");
-    g->tri_pso = make_pso(g, g->frame_pl, "tri_vs", "tri_fs");
-    g->stroke_pso = make_pso(g, g->frame_pl, "stroke_vs", "stroke_fs");
-    g->image_pso = make_pso(g, g->image_pl, "image_vs", "image_fs");
-    return g->tri_pso && g->quad_pso && g->vibrancy_pso && g->glyph_pso && g->stroke_pso && g->image_pso;
+    return g->quad_pso && g->glyph_pso;
+}
+
+static WGPURenderPipeline get_vibrancy_pso(UiGpu *g) {
+    if (!g->vibrancy_pso && g->shader && g->frame_pl) {
+        WGPUBlendState vib_blend = {
+            .color = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_Zero, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
+            .alpha = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_Zero, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
+        };
+        g->vibrancy_pso = make_pso_with_blend(g, g->frame_pl, "quad_vs", "vibrancy_fs", vib_blend);
+    }
+    return g->vibrancy_pso;
+}
+
+static WGPURenderPipeline get_tri_pso(UiGpu *g) {
+    if (!g->tri_pso && g->shader && g->frame_pl) g->tri_pso = make_pso(g, g->frame_pl, "tri_vs", "tri_fs");
+    return g->tri_pso;
+}
+
+static WGPURenderPipeline get_stroke_pso(UiGpu *g) {
+    if (!g->stroke_pso && g->shader && g->frame_pl) g->stroke_pso = make_pso(g, g->frame_pl, "stroke_vs", "stroke_fs");
+    return g->stroke_pso;
+}
+
+static WGPURenderPipeline get_image_pso(UiGpu *g) {
+    if (!g->image_pso && g->shader && g->image_pl) g->image_pso = make_pso(g, g->image_pl, "image_vs", "image_fs");
+    return g->image_pso;
 }
 
 static WGPUBindGroup make_frame_group(UiGpu *g) {
@@ -1010,7 +1029,9 @@ void ui_gpu_release_image(UiGpu *g, uint32_t image) {
 // an instance whose image is not uploaded draws nothing.
 static void draw_images(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint32_t count) {
     if (count == 0) return;
-    wgpuRenderPassEncoderSetPipeline(rp, g->image_pso);
+    WGPURenderPipeline pso = get_image_pso(g);
+    if (!pso) return;
+    wgpuRenderPassEncoderSetPipeline(rp, pso);
     wgpuRenderPassEncoderSetBindGroup(rp, 0, g->frame_bg, 0, NULL);
     uint32_t i = first, end = first + count;
     while (i < end) {
@@ -1027,7 +1048,7 @@ static void draw_images(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint
 }
 
 static void draw(WGPURenderPassEncoder rp, WGPURenderPipeline pso, uint32_t first, uint32_t count) {
-    if (count == 0) return;
+    if (count == 0 || !pso) return;
     wgpuRenderPassEncoderSetPipeline(rp, pso);
     wgpuRenderPassEncoderDraw(rp, 6, count, 0, first);
 }
@@ -1041,8 +1062,11 @@ static void draw_quads(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint3
         bool is_vib = g->quads[i].kind == 1u;
         uint32_t j = i + 1;
         while (j < end && (g->quads[j].kind == 1u) == is_vib) j++;
-        wgpuRenderPassEncoderSetPipeline(rp, is_vib ? g->vibrancy_pso : g->quad_pso);
-        wgpuRenderPassEncoderDraw(rp, 6, j - i, 0, i);
+        WGPURenderPipeline pso = is_vib ? get_vibrancy_pso(g) : g->quad_pso;
+        if (pso) {
+            wgpuRenderPassEncoderSetPipeline(rp, pso);
+            wgpuRenderPassEncoderDraw(rp, 6, j - i, 0, i);
+        }
         i = j;
     }
 }
@@ -1134,11 +1158,14 @@ static void draw_layer(
     if (max_band == 0u) {
         draw_quads(g, rp, q_start, q_count);
         if (t_count) {
-            wgpuRenderPassEncoderSetPipeline(rp, g->tri_pso);
-            wgpuRenderPassEncoderDraw(rp, 3, t_count, 0, t_start);
+            WGPURenderPipeline tpso = get_tri_pso(g);
+            if (tpso) {
+                wgpuRenderPassEncoderSetPipeline(rp, tpso);
+                wgpuRenderPassEncoderDraw(rp, 3, t_count, 0, t_start);
+            }
         }
         draw_images(g, rp, i_start, i_count);
-        draw(rp, g->stroke_pso, s_start, s_count);
+        if (s_count) draw(rp, get_stroke_pso(g), s_start, s_count);
         draw(rp, g->glyph_pso, ig_start, ig_count);
         draw(rp, g->glyph_pso, g_start, g_count);
         return;
@@ -1156,8 +1183,11 @@ static void draw_layer(
         if (ti < te) {
             uint32_t t_end = ui_tri_band_end(g->tris, ti, te, b);
             if (t_end > ti) {
-                wgpuRenderPassEncoderSetPipeline(rp, g->tri_pso);
-                wgpuRenderPassEncoderDraw(rp, 3, t_end - ti, 0, ti);
+                WGPURenderPipeline tpso = get_tri_pso(g);
+                if (tpso) {
+                    wgpuRenderPassEncoderSetPipeline(rp, tpso);
+                    wgpuRenderPassEncoderDraw(rp, 3, t_end - ti, 0, ti);
+                }
             }
             ti = t_end;
         }
@@ -1168,7 +1198,7 @@ static void draw_layer(
         }
         if (si < se) {
             uint32_t s_end = ui_stroke_band_end(s_src, si, se, b);
-            draw(rp, g->stroke_pso, si, s_end - si);
+            if (s_end > si) draw(rp, get_stroke_pso(g), si, s_end - si);
             si = s_end;
         }
         if (ig_first && ui_band_mask_has(ig_mask, b)) {
@@ -2237,6 +2267,8 @@ typedef struct {
 typedef struct {
     bool              inited;
     bool              failed;
+    bool              fc_ready;
+    bool              sys_probed[UI_FACE_USER];
     FT_Library        ft;
     UiShaper          shaper;
     MeasureFaceFile   sys_faces[UI_FACE_USER];
@@ -2310,6 +2342,8 @@ static bool ui_measure_resolve_spec(FT_Library ft, const char *name, size_t len,
         }
         return false;
     }
+    if (!g_measure.fc_ready) g_measure.fc_ready = FcInit() != 0;
+    if (!g_measure.fc_ready) return false;
     int fw = ui_measure_fc_weight(weight == UI_FACE_LIGHT ? UI_FACE_LIGHT : (weight > 3u ? 3u : weight));
     if (ui_measure_fc_find(FC_FAMILY, name, fw, true, out)) return true;
     if (ui_measure_fc_find(FC_POSTSCRIPT_NAME, name, fw, true, out)) return true;
@@ -2317,22 +2351,28 @@ static bool ui_measure_resolve_spec(FT_Library ft, const char *name, size_t len,
     return false;
 }
 
+static bool ui_measure_ensure_sys_face_locked(uint32_t slot) {
+    if (slot >= UI_FACE_USER) return false;
+    if (g_measure.sys_probed[slot]) return g_measure.sys_faces[slot].set;
+    g_measure.sys_probed[slot] = true;
+    if (!g_measure.fc_ready) g_measure.fc_ready = FcInit() != 0;
+    if (!g_measure.fc_ready) return false;
+    if (slot < 4u) {
+        ui_measure_fc_find(FC_FAMILY, "sans-serif", ui_measure_fc_weight(slot), false, &g_measure.sys_faces[slot]);
+    } else if (slot == UI_FACE_MONO || slot == UI_FACE_TABULAR_MONO) {
+        ui_measure_fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &g_measure.sys_faces[slot]);
+    } else if (slot == UI_FACE_LIGHT) {
+        ui_measure_fc_find(FC_FAMILY, "sans-serif", FC_WEIGHT_LIGHT, false, &g_measure.sys_faces[slot]);
+    }
+    return g_measure.sys_faces[slot].set;
+}
+
 static bool ui_measure_ensure_init_locked(void) {
     if (g_measure.inited) return !g_measure.failed;
     g_measure.inited = true;
-    if (!ui_shaper_init(&g_measure.shaper) || FT_Init_FreeType(&g_measure.ft) != 0 || !FcInit()) {
+    if (!ui_shaper_init(&g_measure.shaper) || FT_Init_FreeType(&g_measure.ft) != 0) {
         ui_shaper_release(&g_measure.shaper);
         if (g_measure.ft) { FT_Done_FreeType(g_measure.ft); g_measure.ft = NULL; }
-        g_measure.failed = true;
-        return false;
-    }
-    for (uint32_t w = 0; w < 4u; w++) {
-        ui_measure_fc_find(FC_FAMILY, "sans-serif", ui_measure_fc_weight(w), false, &g_measure.sys_faces[w]);
-    }
-    ui_measure_fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &g_measure.sys_faces[UI_FACE_MONO]);
-    ui_measure_fc_find(FC_FAMILY, "sans-serif", FC_WEIGHT_LIGHT, false, &g_measure.sys_faces[UI_FACE_LIGHT]);
-    ui_measure_fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &g_measure.sys_faces[UI_FACE_TABULAR_MONO]);
-    if (!g_measure.sys_faces[0].set) {
         g_measure.failed = true;
         return false;
     }
@@ -2539,10 +2579,10 @@ float ui_text_measure(
         if (face >= UI_FACE_USER) {
             if (custom_family) reg = ui_measure_find_reg_locked(t, face);
             if (reg) ff = &reg->file;
-        } else if (g_measure.sys_faces[face].set) {
+        } else if (ui_measure_ensure_sys_face_locked(face)) {
             ff = &g_measure.sys_faces[face];
         }
-        if (!ff) ff = &g_measure.sys_faces[0];
+        if (!ff && ui_measure_ensure_sys_face_locked(0u)) ff = &g_measure.sys_faces[0];
     }
 
     MeasureSizedFont *f = ui_measure_get_sized_locked(ff, px_q4);

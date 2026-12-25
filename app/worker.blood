@@ -312,7 +312,7 @@ priv const DETAILS_EVERY: u64 = 60u64 * MS
 priv const LINKS_FOR: u64 = 20u64 * MS
 /// How long a folder is read ahead when the disk is slow. The user may never open it.
 priv const AHEAD_FOR: u64 = 400u64 * MS
-priv const STEP: u64 = 8_192u64
+priv const STEP: u64 = 16_384u64
 priv const STEP_ALONE: u64 = 256u64
 
 priv fn read_folder(l: Line, turn: u64, path: std.path.OsPath, far: bool) needs { Sys, Wake, std.os.Libc, std.tasks.Tasks } {
@@ -376,7 +376,7 @@ priv fn read_details(l: Line, turn: u64, began: u64, mut list: Listing, dir: std
         }
         if !l.read_slowly(turn, mut list, dir, left, !path.is_empty(), until) { return .None }
     }
-    list.sort()
+    if shown == 0u64 || !list.order_holds() { list.sort_par() }
     list.spot = []
     .Some(if shown > 0u64 { shown } else { std.perf.now_ns() - began })
 }
@@ -422,10 +422,10 @@ priv fn Line.read_slowly(l: Line, turn: u64, mut list: Listing, dir: std.os.DirF
 
 /// Says the names, sorted. Returns how long that took since `began`.
 priv fn Line.tell_names(l: Line, turn: u64, began: u64, mut list: Listing, dir: std.os.DirFd, path: std.path.OsPath) -> u64
-    needs { Sys, Wake, std.os.Libc }
+    needs { Sys, Wake, std.os.Libc, std.tasks.Tasks }
 {
     list.stat_links(dir, std.perf.now_ns() + LINKS_FOR)
-    list.sort()
+    list.sort_par()
     let page = page_of_one(path, list.clone(), began, 0u64)
     page.list.spot = []
     page.shown = page.took
@@ -480,7 +480,7 @@ priv fn read_bin(l: Line, turn: u64, own: std.path.OsPath, far: bool) needs { Sy
         l.say(.Dropped { watch: -1 })
         return
     }
-    page.list.sort()
+    page.list.sort_par()
     page.took = std.perf.now_ns() - began
     page.shown = page.took
     l.say(.Folder { turn, page: move page, watch: -1 })

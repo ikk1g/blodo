@@ -25,7 +25,7 @@ priv const S_IFLNK: u32 = 0xA000u32
 priv const DENTS_CHUNK: u64 = 262_144u64
 /// Fewer entries than this are read faster by one thread than by waking several.
 pub const STAT_PARALLEL_MIN: u64 = 3_000u64
-priv const STAT_CHUNK: u64 = 256u64
+priv const STAT_CHUNK: u64 = 512u64
 
 /// What `statx` says about an entry. `known` is false until it has been asked.
 @derive(Copy, Eq)
@@ -216,7 +216,7 @@ priv fn Listing.stat_spread(mut l: Listing, dir: std.os.DirFd, from: u64, to: u6
         let probe = Probe {}
         let base = from + chunk * STAT_CHUNK
         for k in 0u64..part.len {
-            if std.perf.now_ns() > until { return }
+            if (k & 31u64) == 0u64 && std.perf.now_ns() > until { return }
             let i = base + k
             part[k] = stat_one(fd, names, start[i].to_u64(), width[i].to_u64(), part[k], guard, mut probe)
         }
@@ -321,6 +321,16 @@ fn Listing.recall(mut l: Listing, had: Listing) {
     if some { l.sort() }
 }
 
+/// Whether `by_name` and `dirs` still match the current `IS_DIR` flags (so a re-sort can be skipped).
+pub fn Listing.order_holds(l: Listing) -> bool {
+    let n = l.len()
+    if l.by_name.len() != n { return false }
+    for k in 0u64..n {
+        if (k < l.dirs) != l.is_dir(l.by_name[k].to_u64()) { return false }
+    }
+    true
+}
+
 /// Fills `by_name` and `dirs`. Call it again once the details are in: a link may turn out to be a folder.
 pub fn Listing.sort(mut l: Listing) {
     let n = l.len()
@@ -335,11 +345,113 @@ pub fn Listing.sort(mut l: Listing) {
     }
     // `key_word` reads eight bytes at a time, past the end of the last key.
     keys.push_u64_be(0u64)
-    sort_by_text(mut dirs, l, keys.view_of(), at)
-    sort_by_text(mut files, l, keys.view_of(), at)
+    sort_by_text(mut dirs, l, keys.view_of(), at, 0u64)
+    sort_by_text(mut files, l, keys.view_of(), at, 0u64)
     l.dirs = dirs.len()
     dirs.append_copy(files)
     l.by_name = move dirs
+}
+
+priv struct KeyChunk {
+    keys: std.bytes.Bytes = std.bytes.Bytes.new()
+    at: Vec<u32> = []
+    dirs: Vec<u32> = []
+    files: Vec<u32> = []
+}
+
+priv struct SortBucket { items: Vec<u32> = [] }
+
+/// Parallel version of `Listing.sort` for large folders: builds keys and sorts buckets across all cores.
+pub fn Listing.sort_par(mut l: Listing) needs { std.os.Libc, std.tasks.Tasks } {
+    let n = l.len()
+    if n < 8_192u64 { return l.sort() }
+    let parts_n = std.num.min(std.num.max(std.os.cpu_count(), 2u64), 12u64)
+    let step = (n + parts_n - 1u64) / parts_n
+    let chunks = Vec.from_fn<KeyChunk>(parts_n, { _ => KeyChunk {} })
+    std.tasks.par_for_chunks_mut<KeyChunk>(mut chunks[0u64..parts_n], 1u64, |c: u64, mut part: [KeyChunk]| -> () {
+        let from = c * step
+        let to = std.num.min(from + step, n)
+        if from >= to { return }
+        let m = to - from
+        part[0u64].keys.reserve(m * 24u64)
+        part[0u64].at.reserve(m)
+        part[0u64].files.reserve(m)
+        for i in from..to {
+            part[0u64].at.push(part[0u64].keys.len().to_u32())
+            push_key(mut part[0u64].keys, l.name(i))
+            if l.is_dir(i) { part[0u64].dirs.push(i.to_u32()) } else { part[0u64].files.push(i.to_u32()) }
+        }
+    })
+    let total_keys: u64 = 16u64
+    let total_dirs: u64 = 0u64
+    let total_files: u64 = 0u64
+    for ch in chunks {
+        total_keys += ch.keys.len()
+        total_dirs += ch.dirs.len()
+        total_files += ch.files.len()
+    }
+    let keys = std.bytes.Bytes.with_capacity(total_keys)
+    let at: Vec<u32> = Vec.with_capacity<u32>(n)
+    let dirs: Vec<u32> = Vec.with_capacity<u32>(total_dirs)
+    let files: Vec<u32> = Vec.with_capacity<u32>(total_files)
+    for ch in chunks {
+        let base = keys.len().to_u32()
+        keys.push_bytes(ch.keys.view_of())
+        for off in ch.at { at.push(base + off) }
+        dirs.append_copy(ch.dirs)
+        files.append_copy(ch.files)
+    }
+    keys.push_u64_be(0u64)
+    sort_by_text_par(mut dirs, l, keys.view_of(), at)
+    sort_by_text_par(mut files, l, keys.view_of(), at)
+    l.dirs = dirs.len()
+    dirs.append_copy(files)
+    l.by_name = move dirs
+}
+
+priv fn sort_by_text_par(mut order: Vec<u32>, l: Listing, keys: [u8], at: Vec<u32>) needs { std.tasks.Tasks } {
+    let n = order.len()
+    if n < 8_192u64 { return sort_by_text(mut order, l, keys, at, 0u64) }
+    // Advance past any shared 8-byte key prefix (e.g. "IMG_2026...", "archivo_...").
+    let depth: u64 = 0u64
+    let min_w: u64 = 0u64
+    let max_w: u64 = 0u64
+    loop {
+        let first = key_word(keys, at[order[0u64].to_u64()].to_u64() + depth)
+        min_w = first
+        max_w = first
+        for i in 1u64..n {
+            let w = key_word(keys, at[order[i].to_u64()].to_u64() + depth)
+            if w < min_w { min_w = w }
+            if w > max_w { max_w = w }
+        }
+        if min_w < max_w { break }
+        if (first & 0xFFu64) == 0u64 {
+            settle_equal(mut order, l, 0u64, n)
+            return
+        }
+        depth += 8u64
+    }
+    // Extract the 8 most-significant differing bits: strictly order-preserving across 256 buckets.
+    let diff = min_w ^ max_w
+    let top_bit = 63u64 - diff.leading_zeros()
+    let shift = if top_bit >= 7u64 { top_bit - 7u64 } else { 0u64 }
+    let counts = Vec.filled<u32>(256u64, 0u32)
+    for i in 0u64..n {
+        let b = (key_word(keys, at[order[i].to_u64()].to_u64() + depth) >> shift) & 0xFFu64
+        counts[b] += 1u32
+    }
+    let buckets = Vec.from_fn<SortBucket>(256u64, { b => SortBucket { items: Vec.with_capacity<u32>(counts[b].to_u64()) } })
+    for i in 0u64..n {
+        let ix = order[i]
+        let b = (key_word(keys, at[ix.to_u64()].to_u64() + depth) >> shift) & 0xFFu64
+        buckets[b].items.push(ix)
+    }
+    std.tasks.par_for_chunks_mut<SortBucket>(mut buckets[0u64..256u64], 1u64, |_c: u64, mut part: [SortBucket]| -> () {
+        if part[0u64].items.len() > 1u64 { sort_by_text(mut part[0u64].items, l, keys, at, depth) }
+    })
+    order.truncate(0u64)
+    for b in buckets { order.append_copy(b.items) }
 }
 
 @derive(Copy)
@@ -347,12 +459,29 @@ priv struct Run { from: u64, to: u64, depth: u64 }
 
 /// Sorts by the keys eight bytes at a time: a radix sort on the first word, then again inside
 /// each group that shares it. Almost every name is settled by its first or second word.
-priv fn sort_by_text(mut order: Vec<u32>, l: Listing, keys: [u8], at: Vec<u32>) {
+priv fn sort_by_text(mut order: Vec<u32>, l: Listing, keys: [u8], at: Vec<u32>, start_depth: u64) {
     if order.len() < 2u64 { return }
-    let todo: Vec<Run> = [Run { from: 0u64, to: order.len(), depth: 0u64 }]
+    let todo: Vec<Run> = [Run { from: 0u64, to: order.len(), depth: start_depth }]
     while todo.len() > 0u64 {
         let run = todo.pop() ?? Run { from: 0u64, to: 0u64, depth: 0u64 }
-        std.sort.sort_by_key<u32, u64>(mut order[run.from..run.to], { ix => key_word(keys, at[ix.to_u64()].to_u64() + run.depth) })
+        let first = key_word(keys, at[order[run.from].to_u64()].to_u64() + run.depth)
+        let prev = first
+        let same = true
+        let sorted = true
+        for k in (run.from + 1u64)..run.to {
+            let w = key_word(keys, at[order[k].to_u64()].to_u64() + run.depth)
+            if w != first { same = false }
+            if w < prev { sorted = false; break }
+            prev = w
+        }
+        if same {
+            if (first & 0xFFu64) == 0u64 { settle_equal(mut order, l, run.from, run.to) }
+            else { todo.push(Run { from: run.from, to: run.to, depth: run.depth + 8u64 }) }
+            continue
+        }
+        if !sorted {
+            std.sort.sort_by_key<u32, u64>(mut order[run.from..run.to], { ix => key_word(keys, at[ix.to_u64()].to_u64() + run.depth) })
+        }
         let i = run.from
         while i < run.to {
             let word = key_word(keys, at[order[i].to_u64()].to_u64() + run.depth)

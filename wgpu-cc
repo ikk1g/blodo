@@ -1,3 +1,22 @@
 #!/bin/sh
 prefix="$HOME/.local/wgpu-native"
-exec clang -DUI_LINUX_HAS_WGPU=1 -I"$prefix/include" -L"$prefix/lib" -Wl,-rpath,"$prefix/lib" "$@"
+is_compile=0
+for arg in "$@"; do
+    case "$arg" in
+        -c|-E) is_compile=1; break ;;
+    esac
+done
+if [ -n "$EXPLORER_PGO_GEN" ]; then
+    set -- "-fprofile-generate=$EXPLORER_PGO_GEN" "$@"
+elif [ -n "$EXPLORER_PGO_USE" ]; then
+    set -- "-fprofile-use=$EXPLORER_PGO_USE" -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date "$@"
+fi
+if [ "$is_compile" -eq 1 ]; then
+    exec clang -DUI_LINUX_HAS_WGPU=1 -I"$prefix/include" \
+        -ffunction-sections -fdata-sections -fmerge-all-constants \
+        -fno-unwind-tables -fno-asynchronous-unwind-tables "$@"
+else
+    exec clang -DUI_LINUX_HAS_WGPU=1 -I"$prefix/include" \
+        -L"$prefix/lib" -Wl,-rpath,"$prefix/lib" \
+        -Wl,--gc-sections -Wl,--as-needed -Wl,-O2 "$@"
+fi

@@ -257,3 +257,40 @@ test "looking for a word in place says the same as folding the name first" {
     }
     assert found > 1_000u64
 }
+
+test "parallel sort matches sequential sort on shared prefixes, unicode and ties" {
+    provide { std.os.Libc, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let a = Listing {}
+        let b = Listing {}
+        let seed: u64 = 99_991u64
+        for i in 0u64..10_000u64 {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005u64).wrapping_add(1u64)
+            let k = (seed >> 16u64) % 10_000u64
+            let name: str = if (i % 7u64) == 0u64 { "archivo_comun_largo_$k.txt" }
+                else if (i % 7u64) == 1u64 { "ARCHIVO_COMUN_LARGO_$k.TXT" }
+                else if (i % 7u64) == 2u64 { "ñandú_$k" }
+                else if (i % 7u64) == 3u64 { "foto_$k.jpg" }
+                else { "item_${k % 50u64}_$i" }
+            let dt: u8 = if (i % 5u64) == 0u64 { 4u8 } else { 8u8 }
+            a.push(name, dt)
+            b.push(name, dt)
+        }
+        a.sort()
+        b.sort_par()
+        assert a.dirs == b.dirs && a.by_name.len() == b.by_name.len()
+        assert a.order_holds() && b.order_holds()
+        for i in 0u64..a.by_name.len() { assert a.by_name[i] == b.by_name[i] }
+        // Shared-prefix-only list (all > 8 bytes identical before differing).
+        let c = Listing {}
+        let d = Listing {}
+        for i in 0u64..9_000u64 {
+            let k = (i * 7_919u64) % 9_000u64
+            let name = "prefijo_identico_$k.dat"
+            c.push(name, 8u8)
+            d.push(name, 8u8)
+        }
+        c.sort()
+        d.sort_par()
+        for i in 0u64..c.by_name.len() { assert c.by_name[i] == d.by_name[i] }
+    }
+}

@@ -221,7 +221,10 @@ priv fn crc_times(a: u32, b: u32) -> u32 {
 priv const STRETCH: u64 = 1_048_576u64
 /// The same for zstd, which looks further back.
 priv const LONG_STRETCH: u64 = 4_194_304u64
-priv const LEVEL: u8 = 6u8
+priv const LEVEL: i32 = 4
+priv const FAST_LEVEL: i32 = 1
+priv const SMALL_FILE: u64 = 16_384u64
+priv const ZSTD_LEVEL: i32 = 2
 
 /// A stretch of a zip: `count` whole files from `first` on, or with no count the bytes of `first`
 /// from `from` to `to`, which are its last ones if `last`.
@@ -236,6 +239,9 @@ priv struct Filed {
     size: u64 = 0u64
     packed: u64 = 0u64
     crc: u32 = 0u32
+    /// Cached MS-DOS timestamp and UTF-8 flag, computed once on worker threads.
+    dos: u32 = 0u32
+    utf8: u16 = 0u16
     /// As it is, not compressed.
     plain: bool = true
 }
@@ -245,9 +251,9 @@ priv const NOWHERE: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
 /// A stretch of the archive that is ready to be written, or about to be made.
 priv struct Slip {
     n: u64 = 0u64
-    /// What to write is here, or in `sink` if there is anything in it.
+    /// What to write is in `out[0..used]`.
     out: Vec<u8> = []
-    sink: deflate.Sink = deflate.Sink.new()
+    used: u64 = 0u64
     /// How much went in, and its CRC.
     raw: u64 = 0u64
     crc: u32 = 0u32
@@ -257,7 +263,7 @@ priv struct Slip {
     missed: Vec<(u64, i32)> = []
 }
 
-priv fn Slip.view(s: Slip) -> [u8] { if s.sink.used > 0u64 { s.sink.bytes[0u64..s.sink.used] } else { s.out[0u64..s.out.len()] } }
+priv fn Slip.view(s: Slip) -> [u8] { s.out[0u64..s.used] }
 
 /// Where what is ready waits for what goes before it, and what is known of the archive so far.
 priv struct Rack {
@@ -301,11 +307,54 @@ priv struct Press {
 priv struct Presser {
     raw: Vec<u8>
     head: Vec<u8> = []
+    tmp: Vec<u8> = []
     /// How much of each file of the stretch is in `raw`, or -1 for one that could not be read.
     got: Vec<i64> = []
-    flate: std.compress.deflate.CompressScratch = std.compress.deflate.CompressScratch.new()
-    part: deflate.Scratch = deflate.Scratch.new()
-    zstd: std.compress.zstd.CompressScratch = std.compress.zstd.CompressScratch.new()
+    dir_fd: i32 = -1
+    dir_way: std.bytes.Bytes = std.bytes.Bytes.new()
+    dcomp: u64 = 0u64
+    dcomp_fast: u64 = 0u64
+    zdef: u64 = 0u64
+    zstd: u64 = 0u64
+}
+
+priv fn Presser.close(mut me: Presser) needs { Sys, std.os.Libc } {
+    if me.dir_fd >= 0 {
+        std.os.close_quiet(std.os.from_raw(me.dir_fd))
+        me.dir_fd = -1
+        me.dir_way.truncate(0u64)
+    }
+    if me.dcomp != 0u64 { Sys.codec_deflate_comp_free(me.dcomp); me.dcomp = 0u64 }
+    if me.dcomp_fast != 0u64 { Sys.codec_deflate_comp_free(me.dcomp_fast); me.dcomp_fast = 0u64 }
+    if me.zdef != 0u64 { Sys.codec_zdef_free(me.zdef); me.zdef = 0u64 }
+    if me.zstd != 0u64 { Sys.codec_zstd_cctx_free(me.zstd); me.zstd = 0u64 }
+}
+
+/// Opens and caches the parent folder of entry `i`, then reads `into.len` bytes from `from` on.
+priv fn read_cached(top: std.os.DirFd, l: Load, i: u64, from: u64, mut into: [u8], mut dir_fd: i32, mut dir_way: std.bytes.Bytes) -> u64
+    needs { Sys, std.os.Libc } fails { std.os.Errno }
+{
+    let way = l.way(i)
+    let home = home_of(way)
+    let st = CodecStep {}
+    let code: i32 = if home.len == 0u64 {
+        Sys.codec_read_file(top.raw_fd(), l.path(i), from, mut into, NO_LINKS | BENEATH, mut st)
+    } else {
+        if dir_fd < 0 || !std.bytes.eq(dir_way.view_of(), home) {
+            if dir_fd >= 0 {
+                std.os.close_quiet(std.os.from_raw(dir_fd))
+                dir_fd = -1
+                dir_way.truncate(0u64)
+            }
+            let d = open_way_slice(top, home, 0u64)?
+            dir_fd = std.os.DirFd.into_raw(move d)
+            dir_way.push_bytes(home)
+        }
+        let full = l.path(i)
+        Sys.codec_read_file(dir_fd, full[home.len + 1u64..full.len], from, mut into, 0u64, mut st)
+    }
+    if code != 0 { fail std.os.Errno { code } }
+    st.made
 }
 
 /// The most that is put in an archive: 70 TB. More than that is a file that says so, not one that is.
@@ -404,38 +453,28 @@ priv fn press_all(move load: Load, form: Form, turning: bool, top: std.os.DirFd,
     needs { Sys, std.os.Libc, std.sys.Clock, std.tasks.Tasks } fails { std.os.Errno, Stopped }
 {
     let bytes = load.bytes()
-    let from: u64 = 0u64
-    if form == .TarGz {
-        // The date is left out, so that the same files always make the same archive.
-        let start: [u8; 10] = [0x1Fu8, 0x8B, 8, 0, 0, 0, 0, 0, 0, 3]
-        write_all_at(out, start, 0u64)?
-        from = 10u64
-    }
-    let n = std.num.min(std.num.max(std.os.cpu_count(), 1u64), 32u64)
-    let slips = n * 2u64 + 1u64
+    let max_n = std.num.min(std.num.max(std.os.cpu_count(), 1u64), 32u64)
     let w = Press { load: move load, form, turning, zone: Zone.load(std.sys.Clock.wall().ns / 1_000_000_000)
-        rack: std.sync.Mutex.new(Rack { ready: Vec.from_fn<Option<Slip>>(slips, { _ => .None }), at: from, h: std.mem.replace(mut h, Haul {}) }) }
+        rack: std.sync.Mutex.new(Rack { ready: [], at: 0u64, h: std.mem.replace(mut h, Haul {}) }) }
     w.plan()
+    let n = std.num.min(max_n, std.num.max(w.count, 1u64))
+    let slips = std.num.min(n * 2u64 + 1u64, std.num.max(w.count, 1u64))
+    w.rack.with({ mut r => r.ready = Vec.from_fn<Option<Slip>>(slips, { _ => .None }) })
     p.total.store(if form == .Zip { bytes } else { w.total }, .Relaxed)
     for _ in 0u64..slips { let _ = w.spare.send(Slip {}) }
-    let hands = Vec.from_fn<Presser>(n, { _ => Presser { raw: Vec.filled<u8>(w.stretch, 0u8) } })
+    let raw_cap = if form == .Zip { w.stretch } else { std.num.min(w.stretch, std.num.max(w.total, 65_536u64)) }
+    let hands = Vec.from_fn<Presser>(n, { _ => Presser { raw: Vec.filled<u8>(raw_cap, 0u8) } })
     std.tasks.par_for_chunks_mut<Presser>(mut hands[0u64..n], 1u64, |_c: u64, mut part: [Presser]| -> () { part[0u64].work(w, top, out, p) })
-    let Press { load: all, zone, spare, rack, turn, .. } = move w
+    let Press { load: all, spare, rack, turn, .. } = move w
     std.sync.Channel.release(move spare)
     let _ = std.sync.Mutex.into_inner(move turn)
-    let Rack { at, raw, crc, filed, h: had, code, .. } = std.sync.Mutex.into_inner(move rack)
+    let Rack { at, filed, h: had, code, .. } = std.sync.Mutex.into_inner(move rack)
     h = move had
     p.check()?
     if code != 0 { fail std.os.Errno { code } }
     let tail: Vec<u8> = []
-    if form == .Zip { zip_tail(mut tail, all, filed, at, zone) }
-    if form == .TarGz {
-        // An empty last block, and what a reader checks.
-        put2(mut tail, 3u32)
-        put4(mut tail, crc)
-        put4(mut tail, (raw & 0xFFFF_FFFFu64).to_u32())
-    }
-    write_all_at(out, tail[0u64..tail.len()], at)?
+    if form == .Zip { zip_tail(mut tail, all, filed, at) }
+    if tail.len() > 0u64 { write_all_at(out, tail[0u64..tail.len()], at)? }
     (bytes, at + tail.len())
 }
 
@@ -474,11 +513,11 @@ priv fn Press.plan(mut w: Press) {
 
 /// Makes stretches until there are none left, or somebody cannot go on.
 priv fn Presser.work(mut me: Presser, w: Press, top: std.os.DirFd, out: std.os.Fd, p: Progress) needs { Sys, std.os.Libc } {
+    defer me.close()
     while !w.broken.load(.Relaxed) {
         let next: Option<Slip> = try { .Some(w.spare.recv()?) } catch { _ => .None }
         let .Some(s) = move next else { return }
-        s.out.truncate(0u64)
-        s.sink.used = 0u64
+        s.used = 0u64
         s.raw = 0u64
         s.filed.truncate(0u64)
         s.missed.truncate(0u64)
@@ -496,8 +535,11 @@ priv fn Presser.work(mut me: Presser, w: Press, top: std.os.DirFd, out: std.os.F
             return
         }
         if !w.turning { me.read(w, s.n, top, mut s) }
-        me.press(w, mut s)
-        let code = try { w.hand_in(move s, out, p)?; 0 } catch { e => e.code }
+        let code = try {
+            me.press(w, mut s)?
+            w.hand_in(move s, out, p)?
+            0
+        } catch { e => e.code }
         if code != 0 { w.rack.with({ mut r => r.code = code }) }
         if code != 0 || p.stop.load(.Relaxed) {
             w.broken.store(true, .Relaxed)
@@ -511,14 +553,14 @@ priv fn Presser.read(mut me: Presser, w: Press, n: u64, top: std.os.DirFd, mut s
     if w.form != .Zip {
         let from = n * w.stretch
         let to = std.num.min(from + w.stretch, w.total)
-        lay_tar(w.load, w.spots, from, to, top, mut me.raw, mut me.head, mut s.missed)
+        lay_tar(w.load, w.spots, from, to, top, mut me.raw, mut me.head, mut s.missed, mut me.dir_fd, mut me.dir_way)
         s.raw = to - from
         return
     }
     let u = w.units[n]
     if u.count == 0u64 {
         let code = try {
-            s.raw = read_part(top, w.load.path(u.first), u.from, mut me.raw.slice_mut(0u64, u.to - u.from))?
+            s.raw = read_cached(top, w.load, u.first, u.from, mut me.raw.slice_mut(0u64, u.to - u.from), mut me.dir_fd, mut me.dir_way)?
             if s.raw < u.to - u.from { SHRANK } else { 0 }
         } catch { e => e.code }
         if code != 0 { s.missed.push((u.first, code)) }
@@ -528,7 +570,7 @@ priv fn Presser.read(mut me: Presser, w: Press, n: u64, top: std.os.DirFd, mut s
     for i in u.first..u.first + u.count {
         let size = w.load.items[i].bytes()
         let got: i64 = if size == 0u64 { 0 } else {
-            try { read_part(top, w.load.path(i), 0u64, mut me.raw.slice_mut(s.raw, s.raw + size))?.to_i64() } catch { e => {
+            try { read_cached(top, w.load, i, 0u64, mut me.raw.slice_mut(s.raw, s.raw + size), mut me.dir_fd, mut me.dir_way)?.to_i64() } catch { e => {
                 s.missed.push((i, e.code))
                 -1
             } }
@@ -555,34 +597,72 @@ fn read_part(top: std.os.DirFd, path: [u8], from: u64, mut into: [u8]) -> u64 ne
 }
 
 /// Turns what was read into what goes in the archive.
-priv fn Presser.press(mut me: Presser, w: Press, mut s: Slip) {
+priv fn Presser.press(mut me: Presser, w: Press, mut s: Slip) needs { Sys } fails { std.os.Errno } {
     if w.form == .Tar { return me.pass(mut s) }
     if w.form == .TarZst {
-        let _ = std.compress.zstd.compress_with_scratch_into(me.raw[0u64..s.raw], mut me.zstd, mut s.out)
+        if me.zstd == 0u64 { me.zstd = Sys.codec_zstd_cctx_new() }
+        if me.zstd == 0u64 { fail std.os.Errno { code: std.os.ENOMEM } }
+        let bound = Sys.codec_zstd_bound(s.raw)
+        if me.tmp.len() < bound { me.tmp = Vec.filled<u8>(bound, 0u8) }
+        let n = Sys.codec_zstd_compress(me.zstd, ZSTD_LEVEL, me.raw[0u64..s.raw], mut me.tmp.slice_mut(0u64, bound))
+        if n == 0u64 { fail std.os.Errno { code: std.os.EIO } }
+        s.out.truncate(0u64)
+        s.out.push_bytes(me.tmp[0u64..n])
+        s.used = n
         return
     }
-    s.crc = std.hash.crc32(me.raw[0u64..s.raw])
     if w.form == .TarGz {
-        let _ = deflate.part_into(me.raw[0u64..s.raw], LEVEL, mut me.part, mut s.sink)
+        if me.dcomp == 0u64 { me.dcomp = Sys.codec_deflate_comp_new(LEVEL) }
+        if me.dcomp == 0u64 { fail std.os.Errno { code: std.os.ENOMEM } }
+        let bound = Sys.codec_deflate_bound(me.dcomp, s.raw) + 28u64
+        if me.tmp.len() < bound { me.tmp = Vec.filled<u8>(bound, 0u8) }
+        let n = Sys.codec_gzip_member_compress(me.dcomp, me.raw[0u64..s.raw], mut me.tmp.slice_mut(0u64, bound))
+        if n == 0u64 { fail std.os.Errno { code: std.os.EIO } }
+        s.out.truncate(0u64)
+        s.out.push_bytes(me.tmp[0u64..n])
+        s.used = n
         return
     }
     let u = w.units[s.n]
     if u.count > 0u64 { return me.press_files(w, u, mut s) }
+    s.crc = Sys.codec_crc32(0u32, me.raw[0u64..s.raw])
     if is_dense(w.load.way(u.first)) { return me.pass(mut s) }
-    if u.last { let _ = std.compress.deflate.deflate_level_with_scratch_into(me.raw[0u64..s.raw], LEVEL, mut me.flate, mut s.out) }
-    else { let _ = deflate.part_into(me.raw[0u64..s.raw], LEVEL, mut me.part, mut s.sink) }
+    if u.last {
+        if me.dcomp == 0u64 { me.dcomp = Sys.codec_deflate_comp_new(LEVEL) }
+        if me.dcomp == 0u64 { fail std.os.Errno { code: std.os.ENOMEM } }
+        let bound = Sys.codec_deflate_bound(me.dcomp, s.raw)
+        if me.tmp.len() < bound { me.tmp = Vec.filled<u8>(bound, 0u8) }
+        let n = Sys.codec_deflate_compress(me.dcomp, me.raw[0u64..s.raw], mut me.tmp.slice_mut(0u64, bound))
+        if n == 0u64 { fail std.os.Errno { code: std.os.EIO } }
+        s.out.truncate(0u64)
+        s.out.push_bytes(me.tmp[0u64..n])
+        s.used = n
+    } else {
+        if me.zdef == 0u64 { me.zdef = Sys.codec_zdef_new(LEVEL) }
+        if me.zdef == 0u64 { fail std.os.Errno { code: std.os.ENOMEM } }
+        let bound = s.raw + s.raw / 1_000u64 + 1_024u64
+        if me.tmp.len() < bound { me.tmp = Vec.filled<u8>(bound, 0u8) }
+        let n = Sys.codec_zdef_part(me.zdef, me.raw[0u64..s.raw], mut me.tmp.slice_mut(0u64, bound), 0)
+        if n == 0u64 { fail std.os.Errno { code: std.os.EIO } }
+        s.out.truncate(0u64)
+        s.out.push_bytes(me.tmp[0u64..n])
+        s.used = n
+    }
 }
 
 /// What was read goes as it is. The memory it is in changes hands, so nothing is copied.
 priv fn Presser.pass(mut me: Presser, mut s: Slip) {
     let room = me.raw.len()
-    std.mem.swap(mut me.raw, mut s.sink.bytes)
-    s.sink.used = s.raw
+    std.mem.swap(mut me.raw, mut s.out)
+    s.used = s.raw
     if me.raw.len() < room { me.raw = Vec.filled<u8>(room, 0u8) }
 }
 
 /// Some whole files of a zip, each after its header.
-priv fn Presser.press_files(mut me: Presser, w: Press, u: Unit, mut s: Slip) {
+priv fn Presser.press_files(mut me: Presser, w: Press, u: Unit, mut s: Slip) needs { Sys } {
+    s.out.truncate(0u64)
+    let want_cap = s.raw / 2u64 + u.count * 96u64
+    if s.out.cap() < want_cap { s.out.reserve(want_cap - s.out.len()) }
     let from: u64 = 0u64
     for k in 0u64..u.count {
         if me.got[k] < 0 {
@@ -594,19 +674,32 @@ priv fn Presser.press_files(mut me: Presser, w: Press, u: Unit, mut s: Slip) {
         let is_link = w.load.items[i].is_link()
         let raw: [u8] = if is_link { w.load.lead(i) } else { me.raw[from..from + len] }
         from += len
-        let f = Filed { at: s.out.len(), size: raw.len, crc: std.hash.crc32(raw) }
-        zip_head(mut s.out, w.load, i, f, w.zone)
+        let way = w.load.way(i)
+        let utf8: u16 = if !is_ascii(way) && std.bytes.is_valid_utf8(way) { 0x0800u16 } else { 0u16 }
+        let f = Filed { at: s.out.len(), size: raw.len, crc: Sys.codec_crc32(0u32, raw), dos: dos_time(w.load.items[i].secs, w.zone), utf8 }
+        zip_head(mut s.out, w.load, i, f)
         let start = s.out.len()
-        if raw.len > 0u64 && !is_link && !is_dense(w.load.way(i)) {
-            let _ = std.compress.deflate.deflate_level_with_scratch_into(raw, LEVEL, mut me.flate, mut s.out)
-            f.plain = s.out.len() - start >= raw.len
-            if f.plain { s.out.truncate(start) }
+        if raw.len > 1u64 && !is_link && !is_dense(way) {
+            let comp: u64 = if raw.len < SMALL_FILE {
+                if me.dcomp_fast == 0u64 { me.dcomp_fast = Sys.codec_deflate_comp_new(FAST_LEVEL) }
+                me.dcomp_fast
+            } else {
+                if me.dcomp == 0u64 { me.dcomp = Sys.codec_deflate_comp_new(LEVEL) }
+                me.dcomp
+            }
+            if me.tmp.len() < raw.len { me.tmp = Vec.filled<u8>(std.num.max(raw.len, 65_536u64), 0u8) }
+            let csize = Sys.codec_deflate_compress(comp, raw, mut me.tmp.slice_mut(0u64, raw.len - 1u64))
+            if csize > 0u64 {
+                f.plain = false
+                s.out.push_bytes(me.tmp[0u64..csize])
+            }
         }
         if f.plain { s.out.push_bytes(raw) }
         f.packed = s.out.len() - start
         zip_head_fix(mut s.out, f)
         s.filed.push(f)
     }
+    s.used = s.out.len()
 }
 
 /// What is already compressed. Doing it again takes long and gains nothing.
@@ -643,7 +736,7 @@ priv fn Press.hand_in(w: Press, move s: Slip, out: std.os.Fd, p: Progress) needs
         write_all_at(out, x.slip.view(), x.at)?
         if x.begun is .Some(f) {
             let head: Vec<u8> = []
-            zip_head(mut head, w.load, x.whose, f, w.zone)
+            zip_head(mut head, w.load, x.whose, f)
             write_all_at(out, head[0u64..head.len()], f.at)?
         }
         let _ = p.done.fetch_add(x.slip.raw, .Relaxed)
@@ -669,10 +762,6 @@ priv fn Rack.place(mut r: Rack, w: Press) -> Option<Placed> {
     let len = s.view().len
     let begun: Option<Filed> = .None
     let whose: u64 = 0u64
-    if w.form == .TarGz {
-        r.crc = crc_join(r.crc, s.crc, s.raw)
-        r.raw += s.raw
-    }
     if w.form == .Zip {
         let u = w.units[s.n]
         whose = u.first
@@ -684,7 +773,9 @@ priv fn Rack.place(mut r: Rack, w: Press) -> Option<Placed> {
             }
         } else {
             if u.from == 0u64 {
-                r.big = Filed { at: r.at, plain: is_dense(w.load.way(u.first)) }
+                let way = w.load.way(u.first)
+                let utf8: u16 = if !is_ascii(way) && std.bytes.is_valid_utf8(way) { 0x0800u16 } else { 0u16 }
+                r.big = Filed { at: r.at, dos: dos_time(w.load.items[u.first].secs, w.zone), utf8, plain: is_dense(way) }
                 // Its header is written last, when all that it says is known.
                 r.at += zip_head_length(w.load, u.first)
             }
@@ -742,13 +833,12 @@ priv fn zip_head_length(l: Load, i: u64) -> u64 {
 }
 
 /// What both the header of a file and the list at the end say of it, from the version on.
-priv fn zip_common(mut out: Vec<u8>, l: Load, i: u64, f: Filed, zone: Zone) {
-    let way = l.way(i)
+priv fn zip_common(mut out: Vec<u8>, l: Load, i: u64, f: Filed) {
     put2(mut out, if l.is_wide(i) { 45u32 } else { 20u32 })
     // The name is UTF-8. Without this, whoever reads it may take it for something else.
-    put2(mut out, if !is_ascii(way) && std.bytes.is_valid_utf8(way) { 0x0800u32 } else { 0u32 })
+    put2(mut out, f.utf8.to_u32())
     put2(mut out, if f.plain { 0u32 } else { 8u32 })
-    put4(mut out, dos_time(l.items[i].secs, zone))
+    put4(mut out, f.dos)
     put4(mut out, f.crc)
     put4(mut out, if l.is_wide(i) { FULL4 } else { f.packed.to_u32() })
     put4(mut out, if l.is_wide(i) { FULL4 } else { f.size.to_u32() })
@@ -770,9 +860,9 @@ priv fn zip_stamp(mut out: Vec<u8>, secs: i64) {
 }
 
 /// What goes before a file.
-priv fn zip_head(mut out: Vec<u8>, l: Load, i: u64, f: Filed, zone: Zone) {
+priv fn zip_head(mut out: Vec<u8>, l: Load, i: u64, f: Filed) {
     put4(mut out, 0x0403_4B50u32)
-    zip_common(mut out, l, i, f, zone)
+    zip_common(mut out, l, i, f)
     put2(mut out, (zip_head_length(l, i) - 30u64 - zip_name_length(l, i)).to_u32())
     zip_name(mut out, l, i)
     if l.is_wide(i) {
@@ -794,7 +884,8 @@ priv fn zip_head_fix(mut out: Vec<u8>, f: Filed) {
 }
 
 /// The list of everything, which goes at the end and is where reading a zip starts.
-priv fn zip_tail(mut out: Vec<u8>, l: Load, filed: Vec<Filed>, at: u64, zone: Zone) {
+priv fn zip_tail(mut out: Vec<u8>, l: Load, filed: Vec<Filed>, at: u64) {
+    out.reserve(filed.len() * 80u64 + l.ways.len() + 128u64)
     let count: u64 = 0u64
     for i in 0u64..filed.len() {
         let f = filed[i]
@@ -807,7 +898,7 @@ priv fn zip_tail(mut out: Vec<u8>, l: Load, filed: Vec<Filed>, at: u64, zone: Zo
         put4(mut out, 0x0201_4B50u32)
         // Made in Unix, so what is said of permissions counts.
         put2(mut out, 0x031Eu32)
-        zip_common(mut out, l, i, f, zone)
+        zip_common(mut out, l, i, f)
         put2(mut out, ((if more > 0u64 { more + 4u64 } else { 0u64 }) + (if has_stamp(it.secs) { 9u64 } else { 0u64 })).to_u32())
         // No comment, first disk, nothing about what is inside.
         put2(mut out, 0u32)
@@ -935,26 +1026,36 @@ priv fn tar_note(mut out: Vec<u8>, key: str, value: [u8]) {
 priv fn tar_head(mut out: Vec<u8>, l: Load, i: u64) {
     out.truncate(0u64)
     let it = l.items[i]
-    let name = std.bytes.Bytes.with_capacity(it.len.to_u64() + 1u64)
-    name.push_bytes(l.way(i))
-    if it.is_dir() { name.push_byte('/') }
     let notes = tar_notes_length(l, i)
+    if it.is_dir() {
+        let name = std.bytes.Bytes.with_capacity(it.len.to_u64() + 1u64)
+        name.push_bytes(l.way(i))
+        name.push_byte('/')
+        if notes > 0u64 {
+            tar_block(mut out, b"PaxHeader", b"", 'x', 0o644u32, notes, it.secs)
+            if name.len() > 100u64 { tar_note(mut out, "path", name.view_of()) }
+            if it.is_odd_day() { tar_note(mut out, "mtime", std.bytes.of_str("${it.secs}")) }
+            fill_block(mut out)
+        }
+        tar_block(mut out, name.view_of(), b"", '5', it.mode & 0o7777u32, 0u64, it.secs)
+        return
+    }
+    let name = l.way(i)
     if notes > 0u64 {
         tar_block(mut out, b"PaxHeader", b"", 'x', 0o644u32, notes, it.secs)
-        if name.len() > 100u64 { tar_note(mut out, "path", name.view_of()) }
+        if name.len > 100u64 { tar_note(mut out, "path", name) }
         if it.is_link() && it.size > 100u64 { tar_note(mut out, "linkpath", l.lead(i)) }
         if it.bytes() > TAR_BIG { tar_note(mut out, "size", std.bytes.of_str("${it.size}")) }
         if it.is_odd_day() { tar_note(mut out, "mtime", std.bytes.of_str("${it.secs}")) }
         fill_block(mut out)
     }
     let lead: [u8] = if it.is_link() { l.lead(i) } else { b"" }
-    tar_block(mut out, name.view_of(), lead, if it.is_dir() { '5' } else if it.is_link() { '2' } else { '0' }, it.mode & 0o7777u32, it.bytes(), it.secs)
+    tar_block(mut out, name, lead, if it.is_link() { '2' } else { '0' }, it.mode & 0o7777u32, it.bytes(), it.secs)
 }
 
 priv fn fill_block(mut out: Vec<u8>) { while out.len() % BLOCK != 0u64 { out.push(0u8) } }
 
 priv fn tar_block(mut out: Vec<u8>, name: [u8], lead: [u8], kind: u8, mode: u32, size: u64, secs: i64) {
-    let at = out.len()
     let b = [0u8; 512]
     for k in 0u64..std.num.min(name.len, 100u64) { b[k] = name[k] }
     digits(mut b, 100u64, 7u64, mode.to_u64())
@@ -963,6 +1064,7 @@ priv fn tar_block(mut out: Vec<u8>, name: [u8], lead: [u8], kind: u8, mode: u32,
     digits(mut b, 116u64, 7u64, 0u64)
     digits(mut b, 124u64, 11u64, if size > TAR_BIG { 0u64 } else { size })
     digits(mut b, 136u64, 11u64, if secs < 0 { 0u64 } else { std.num.min(secs.to_u64(), TAR_BIG) })
+    for k in 148u64..156u64 { b[k] = ' ' }
     b[156u64] = kind
     for k in 0u64..std.num.min(lead.len, 100u64) { b[157u64 + k] = lead[k] }
     let magic: [u8; 8] = b"ustar\x0000"
@@ -970,11 +1072,11 @@ priv fn tar_block(mut out: Vec<u8>, name: [u8], lead: [u8], kind: u8, mode: u32,
     digits(mut b, 329u64, 7u64, 0u64)
     digits(mut b, 337u64, 7u64, 0u64)
     let sum: u64 = 0u64
-    for k in 0u64..BLOCK { sum += if k >= 148u64 && k < 156u64 { 32u64 } else { b[k].to_u64() } }
+    for k in 0u64..BLOCK { sum += b[k].to_u64() }
     digits(mut b, 148u64, 6u64, sum)
+    b[154u64] = 0u8
     b[155u64] = ' '
     out.push_bytes(b)
-    let _ = at
 }
 
 /// `value` in octal, with `n` digits.
@@ -988,7 +1090,7 @@ priv fn digits(mut b: [u8; 512], at: u64, n: u64, value: u64) {
 
 /// Writes in `raw` what goes from `from` to `to` in the tar of `l`. Files that are no longer what
 /// they were are filled up with zeros and noted in `missed`.
-priv fn lay_tar(l: Load, spots: Vec<u64>, from: u64, to: u64, top: std.os.DirFd, mut raw: Vec<u8>, mut head: Vec<u8>, mut missed: Vec<(u64, i32)>)
+priv fn lay_tar(l: Load, spots: Vec<u64>, from: u64, to: u64, top: std.os.DirFd, mut raw: Vec<u8>, mut head: Vec<u8>, mut missed: Vec<(u64, i32)>, mut dir_fd: i32, mut dir_way: std.bytes.Bytes)
     needs { Sys, std.os.Libc }
 {
     // The last one that starts there or before.
@@ -1014,7 +1116,7 @@ priv fn lay_tar(l: Load, spots: Vec<u64>, from: u64, to: u64, top: std.os.DirFd,
             let part = raw.slice_mut(at - from, at - from + n)
             let got: u64 = 0u64
             let code = try {
-                got = read_part(top, l.path(i), at - data, mut part)?
+                got = read_cached(top, l, i, at - data, mut part, mut dir_fd, mut dir_way)?
                 if got < n { SHRANK } else { 0 }
             } catch { e => e.code }
             if code != 0 { missed.push((i, code)) }
@@ -1033,72 +1135,66 @@ priv fn lay_tar(l: Load, spots: Vec<u64>, from: u64, to: u64, top: std.os.DirFd,
     }
 }
 
-/// Makes a tar that goes through the program `xz`, which uses every core by itself.
+/// Makes a tar compressed with multi-threaded liblzma in-process.
 priv fn press_through_xz(move load: Load, top: std.os.DirFd, out: std.os.Fd, p: Progress, mut h: Haul) -> (u64, u64)
     needs { Sys, std.os.Libc, std.sys.Process, std.tasks.Tasks } fails { std.os.Errno, Stopped }
 {
     let spots = tar_spots(load)
     let total = tar_length(spots)
     p.total.store(total, .Relaxed)
-    let what = std.sys.command("xz")
-    what.args = ["-c", "-T0"]
-    // The file is already open, and going through its number any name will do.
-    let opts = std.sys.SpawnOptions {
-        stdin: .Pipe, stdout: .File { path: "/proc/self/fd/${out.borrow().raw_fd()}" }, stderr: .Null
-        own_group: true, reset_sigpipe: true
-    }
-    let xz = try { std.sys.spawn_io(what, opts)? } catch { _ => fail std.os.Errno { code: NO_XZ } }
+    let threads = std.num.min(std.num.max(std.os.cpu_count(), 1u64), 32u64).to_u32()
+    // 4 MiB blocks keep all threads busy on medium archives while keeping XZ compression ratio high.
+    let enc = Sys.codec_xz_enc_new(6u32, threads, 4_194_304u64)
+    if enc == 0u64 { fail std.os.Errno { code: std.os.ENOMEM } }
+    defer Sys.codec_xz_free(enc)
     let raw = Vec.filled<u8>(STRETCH, 0u8)
+    let obuf = Vec.filled<u8>(STRETCH, 0u8)
     let head: Vec<u8> = []
     let missed: Vec<(u64, i32)> = []
+    let dir_fd: i32 = -1
+    let dir_way = std.bytes.Bytes.new()
+    defer { if dir_fd >= 0 { std.os.close_quiet(std.os.from_raw(dir_fd)) } }
     let at: u64 = 0u64
-    let fine = true
-    let fed = std.sync.Latch.new(1u64)
-    let id = xz.pid().to_u64()
-    scope {
-        // With every core busy it may take seconds to want more. Somebody else looks meanwhile at
-        // whether it has to stop, and nobody has waited for it yet, so that number is still its own.
-        let guard = fork {
-            while !fed.wait_timeout(std.time.millis(50)) {
-                if p.stop.load(.Relaxed) {
-                    let _ = try std.sys.Process.kill(id, std.sys.SIGKILL)
-                    break
-                }
+    let written: u64 = 0u64
+    while at < total {
+        p.check()?
+        let to = std.num.min(at + STRETCH, total)
+        let n = to - at
+        lay_tar(load, spots, at, to, top, mut raw, mut head, mut missed, mut dir_fd, mut dir_way)
+        let pos: u64 = 0u64
+        while pos < n {
+            p.check()?
+            let st = CodecStep {}
+            let r = Sys.codec_xz_code(enc, raw[pos..n], mut obuf.slice_mut(0u64, STRETCH), 0, mut st)
+            if r < 0 { fail std.os.Errno { code: std.os.EIO } }
+            pos += st.used
+            if st.made > 0u64 {
+                write_all_at(out, obuf[0u64..st.made], written)?
+                written += st.made
             }
         }
-        while at < total && fine && !p.stop.load(.Relaxed) {
-            let to = std.num.min(at + STRETCH, total)
-            lay_tar(load, spots, at, to, top, mut raw, mut head, mut missed)
-            fine = try { xz.write_all(raw[0u64..to - at])?; true } catch { _ => false }
-            p.done.store(to, .Relaxed)
-            at = to
-        }
-        fed.count_down()
-        guard.join_ok()
+        p.done.store(to, .Relaxed)
+        at = to
     }
-    // It still has a lot to do with what it was given.
     p.step.store(SEALING, .Relaxed)
     defer p.step.store(BYTES, .Relaxed)
-    xz.close_stdin()
-    while !p.stop.load(.Relaxed) {
-        if try { xz.wait_within(LOOK_EVERY)? is .Some(_) } catch { _ => true } { break }
-    }
-    if p.stop.load(.Relaxed) {
-        (move xz).abort()
-        fail Stopped {}
-    }
-    let end: Option<std.sys.Exit> = try { .Some((move xz).close_exit()?) } catch { _ => .None }
-    if !fine || !(end is .Some(e)) || !(e is .Code { code: 0u8 }) {
-        // It does not say why, but the disk does if it is asked for a little more.
-        write_all_at(out, raw[0u64..65_536u64], std.sys.stat_size(out.borrow().fstat()?).to_u64())?
-        fail std.os.Errno { code: std.os.EIO }
+    loop {
+        p.check()?
+        let st = CodecStep {}
+        let r = Sys.codec_xz_code(enc, b"", mut obuf.slice_mut(0u64, STRETCH), 1, mut st)
+        if r < 0 { fail std.os.Errno { code: std.os.EIO } }
+        if st.made > 0u64 {
+            write_all_at(out, obuf[0u64..st.made], written)?
+            written += st.made
+        }
+        if r == 1 { break }
     }
     let lost = NOWHERE
     for m in missed {
         if m.0 != lost { h.leave_out(last_part(load.way(m.0)), m.1) }
         lost = m.0
     }
-    (load.bytes(), std.sys.stat_size(out.borrow().fstat()?).to_u64())
+    (load.bytes(), written)
 }
 
 /// Not an error of the system: there is no `xz` to run.

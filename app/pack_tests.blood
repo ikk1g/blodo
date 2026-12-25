@@ -53,7 +53,7 @@ priv fn all_in(dir: std.path.OsPath, under: str, mut out: Vec<str>) needs { Sys,
         } else {
             let had = std.bytes.Bytes.new()
             let _ = try { std.os.read_file_bytes(path.view_of(), mut had)?; true } catch { _ => false }
-            out.push("$line ${had.len()} ${std.hash.crc32(had.view_of())}")
+            out.push("$line ${had.len()} ${Sys.codec_crc32(0u32, had.view_of())}")
         }
     }
 }
@@ -212,5 +212,47 @@ test "compressing can be stopped while xz finishes with what it was given" {
         assert text == "parado: no se ha comprimido nada"
         assert list_text(root) == "ruido"
         assert took < 1_000_000_000u64
+    }
+}
+
+test "multi-part deflate and indexed gzip round-trip cleanly" {
+    provide { Sys } {
+        let data = noise(40_000u64)
+        for i in 0u64..120_000u64 { data.push((i % 251u64).to_u8()) }
+        // Multi-part raw DEFLATE (zlib-ng Z_SYNC_FLUSH parts + libdeflate final part).
+        let zdef = Sys.codec_zdef_new(LEVEL)
+        let dcomp = Sys.codec_deflate_comp_new(LEVEL)
+        let decomp = Sys.codec_deflate_decomp_new()
+        defer {
+            Sys.codec_zdef_free(zdef)
+            Sys.codec_deflate_comp_free(dcomp)
+            Sys.codec_deflate_decomp_free(decomp)
+        }
+        let joined: Vec<u8> = []
+        let tmp = Vec.filled<u8>(200_000u64, 0u8)
+        let cuts = [0u64, 50_000u64, 180_000u64, data.len()]
+        for c in 0u64..3u64 {
+            let part = data[cuts[c]..cuts[c + 1u64]]
+            let n = if c < 2u64 { Sys.codec_zdef_part(zdef, part, mut tmp.slice_mut(0u64, tmp.len()), 0) }
+                else { Sys.codec_deflate_compress(dcomp, part, mut tmp.slice_mut(0u64, tmp.len())) }
+            assert n > 0u64
+            joined.push_bytes(tmp[0u64..n])
+        }
+        let back = Vec.filled<u8>(data.len(), 0u8)
+        let st = CodecStep {}
+        assert Sys.codec_deflate_decompress(decomp, joined[0u64..joined.len()], mut back.slice_mut(0u64, data.len()), mut st) == 0
+        assert st.made == data.len() && std.bytes.eq(back[0u64..data.len()], data[0u64..data.len()])
+        // Concatenated EX-indexed GZIP members.
+        let gz: Vec<u8> = []
+        for c in 0u64..3u64 {
+            let part = data[cuts[c]..cuts[c + 1u64]]
+            let n = Sys.codec_gzip_member_compress(dcomp, part, mut tmp.slice_mut(0u64, tmp.len()))
+            assert n > 0u64
+            gz.push_bytes(tmp[0u64..n])
+        }
+        let back2 = Vec.filled<u8>(data.len(), 0u8)
+        let st2 = CodecStep {}
+        assert Sys.codec_gzip_members_decompress(decomp, gz[0u64..gz.len()], mut back2.slice_mut(0u64, data.len()), mut st2) == 0
+        assert st2.made == data.len() && std.bytes.eq(back2[0u64..data.len()], data[0u64..data.len()])
     }
 }

@@ -344,7 +344,7 @@ priv fn list_of(ix: Index, best: Vec<Hit1>) -> Listing {
         ix.push_text(mut keys, best[k], best[k].key)
     }
     keys.push_u64_be(0u64)
-    sort_by_text(mut order, l, keys.view_of(), at)
+    sort_by_text(mut order, l, keys.view_of(), at, 0u64)
     l.by_name = move order
     l
 }

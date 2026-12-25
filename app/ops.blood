@@ -920,7 +920,7 @@ fn Trail.end(move t: Trail) {
 
 /// How many threads work at the same time in a disk. In one that turns they would only get in each
 /// other's way.
-priv fn hands_for(turning: bool) -> u64 { if turning { 1u64 } else { HANDS } }
+priv fn hands_for(turning: bool) -> u64 needs { std.os.Libc } { if turning { 1u64 } else { std.num.min(std.num.max(std.os.cpu_count(), 1u64), 12u64) } }
 
 /// The way to `name`, which is in the folder `way` leads to.
 priv fn way_to(way: std.bytes.Bytes, name: [u8]) -> std.bytes.Bytes {
@@ -1078,8 +1078,12 @@ priv fn copy_dir(from_dir: std.os.DirFd, name: [u8], to_dir: std.os.DirFd, as_na
 /// Opens the folder that `way` leads to. A link on the way is an error, since it could lead anywhere.
 /// `also` may be `STAY`.
 priv fn open_way(top: std.os.DirFd, way: std.bytes.Bytes, also: u64) -> std.os.DirFd needs { Sys, std.os.Libc } fails { std.os.Errno } {
+    open_way_slice(top, way.view_of(), also)?
+}
+
+priv fn open_way_slice(top: std.os.DirFd, way: [u8], also: u64) -> std.os.DirFd needs { Sys, std.os.Libc } fails { std.os.Errno } {
     let here: [u8] = b"."
-    let path = c_path(if way.len() == 0u64 { here } else { way.view_of() })
+    let path = c_path(if way.len == 0u64 { here } else { way })
     let how = OpenHow { resolve: NO_LINKS | BENEATH | also }
     let fd = Sys.openat2(SYS_OPENAT2, top.raw_fd().to_i64(), path.view_of(), how, 24u64)?
     std.os.DirFd.from_raw(fd.to_i32())
@@ -1199,20 +1203,31 @@ priv fn keep_details(from: i32, to: i32, st: std.sys.CStat) needs { Sys, std.os.
 
 /// Copies what programs note on a file, such as Dolphin's labels, comments and stars.
 priv fn copy_labels(from: i32, to: i32) needs { Sys } {
-    let names = std.bytes.Bytes.zeroed(4_096u64)
-    let n = try { Sys.flistxattr(from, mut names.slice_mut(0u64, 4_096u64))? } catch { _ => 0 }
+    // Most files have no extended attributes: probe with a 0-length slice first to avoid
+    // allocating and zeroing 4 KiB per file during large copies.
+    let probe: [u8; 1] = [0u8]
+    let need = try { Sys.flistxattr(from, mut probe[0u64..0u64])? } catch { _ => 0 }
+    if need <= 0 { return }
+    let cap = std.num.min(need.to_u64(), 65_536u64)
+    let names = std.bytes.Bytes.zeroed(cap)
+    let n = try { Sys.flistxattr(from, mut names.slice_mut(0u64, cap))? } catch { _ => 0 }
     if n <= 0 { return }
     names.truncate(n.to_u64())
     let at: u64 = 0u64
+    let value = std.bytes.Bytes.new()
     while at < names.len() {
         let end = std.bytes.find_byte(names.view_of(), at, names.len(), 0u8)
         let name = names.view_range(at, std.num.min(end + 1u64, names.len()))
         at = end + 1u64
         if !std.bytes.starts_with(name, "user.") { continue }
         let _ = try {
-            let value = std.bytes.Bytes.zeroed(65_536u64)
-            let size = Sys.fgetxattr(from, name, mut value.slice_mut(0u64, 65_536u64))?
-            let _ = Sys.fsetxattr(to, name, value.view_range(0u64, size.to_u64()), 0)?
+            let vlen = Sys.fgetxattr(from, name, mut probe[0u64..0u64])?
+            if vlen >= 0 {
+                let vcap = std.num.min(vlen.to_u64(), 65_536u64)
+                if value.len() < vcap { value.resize(vcap, 0u8) }
+                let size = Sys.fgetxattr(from, name, mut value.slice_mut(0u64, vcap))?
+                let _ = Sys.fsetxattr(to, name, value.view_range(0u64, size.to_u64()), 0)?
+            }
             true
         } catch { _ => false }
     }
@@ -1301,9 +1316,10 @@ priv fn copy_span(src: std.os.Fd, dst: std.os.Fd, from: u64, to: u64, p: Progres
         if n <= 0 { break }
         let _ = p.done.fetch_add(n.to_u64(), .Relaxed)
     }
-    // What it could not do, or the check that nothing was left. That one needs little room.
+    // What it could not do (or if copy_file_range returned 0 early). That one needs little room.
     let at = to_at.to_u64()
-    if at < to && buf.len() == 0u64 { buf.resize(65_536u64, 0u8) }
+    if at >= to { return }
+    if buf.len() == 0u64 { buf.resize(65_536u64, 0u8) }
     while at < to {
         p.check()?
         let n = src.pread(mut buf.slice_mut(0u64, std.num.min(buf.len(), to - at)), at)?

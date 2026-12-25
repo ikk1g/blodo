@@ -1,9 +1,0 @@
-/// `deflate`: raw DEFLATE in parts that can be joined, for compressing one file with every core.
-/// Taken from Blood's standard library by `tools/deflate.py`; pure Blood, no capabilities.
-Package {
-    name: "deflate"
-    caps: []
-    batches: [
-        Batch { name: "deflate", include: ["pkg/deflate/*.blood"] }
-    ]
-}
