@@ -3,6 +3,7 @@ Package {
     name: "explorer"
     entry: "explorer.main"
     deps: [
+        Dep { name: "deflate" }
         Dep { name: "ui", allow_ffi: true }
         Dep { name: "ui.tokens" }
     ]

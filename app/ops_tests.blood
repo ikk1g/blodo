@@ -130,7 +130,7 @@ test "copying keeps contents, permissions, dates and links" {
         assert !again.bad
         assert list_text("$root/b") == "a | a (2)"
         // Undoing a copy sends it to the trash.
-        assert !perform(.Undo { what: again.undo.clone() }, own, p).bad
+        assert perform(.Undo { what: again.undo.clone() }, own, p).text == "deshecho: a (2) está en la papelera"
         assert list_text("$root/b") == "a"
         assert list_text("$root/papelera/files") == "a (2)"
     }
@@ -507,6 +507,33 @@ test "a stopped copy leaves no half-written file" {
         assert !done.bad
         assert done.text == "parado: 0 elementos copiados"
         assert list_text("$root/d") == ""
+    }
+}
+
+test "what is in something chosen goes along with it, and only once" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        for what in ["copy", "move", "trash"] {
+            let tmp = std.r#test.TempDir.new()?
+            defer std.r#test.TempDir.close(move tmp)?
+            let root = tmp.path().clone()
+            let own = at(root, "Trash")
+            let p = Progress {}
+            for d in ["p", "p/a", "p/a/b", "p/a.b", "d"] { std.sys.Fs.create_dir("$root/$d")? }
+            for f in ["p/a/b/uno", "p/a/dos", "p/a.b/tres", "p/a.b/cuatro"] { std.sys.Fs.write("$root/$f", b"x")? }
+            // In a search they may be chosen all together, and in any order.
+            let from: Vec<std.path.OsPath> = [at(root, "p/a/b/uno"), at(root, "p/a.b/tres"), at(root, "p/a/b"), at(root, "p/a"), at(root, "p/a/dos")]
+            let done = perform(if what == "trash" { .Trash { paths: from } } else { .Put { from, into: at(root, "d"), copy: what == "copy" } }, own, p)
+            assert !done.bad
+            let to = if what == "trash" { "$root/Trash/files" } else { "$root/d" }
+            assert "$what ${list_text(to)}" == "$what a | tres"
+            assert list_text("$to/a") == "b | dos"
+            assert list_text("$to/a/b") == "uno"
+            assert list_text("$root/p") == (if what == "copy" { "a | a.b" } else { "a.b" })
+            assert !perform(.Undo { what: done.undo.clone() }, own, p).bad
+            assert list_text("$root/p") == "a | a.b"
+            assert list_text("$root/p/a.b") == "cuatro | tres"
+            assert list_text("$root/p/a") == "b | dos"
+        }
     }
 }
 

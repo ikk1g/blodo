@@ -1,0 +1,61 @@
+/// Deflate in parts, so that several threads can share one big file. Blood's own encoder always
+/// marks its last block as the end of the stream; here nothing is marked, and what comes out ends
+/// on a whole byte, so parts can simply be put one after another. The end itself, which does need
+/// the mark, is for the standard encoder.
+namespace deflate
+
+/// Where a part is written: the first `used` of `bytes`. The list only ever grows, so one sink
+/// used again and again, setting `used` back to 0, asks for memory once.
+pub struct Sink { pub bytes: Vec<u8>, pub used: u64 }
+
+pub fn Sink.new() -> Sink { Sink { bytes: [], used: 0 } }
+
+@inline
+pub fn Sink.len(s: Sink) -> u64 { s.used }
+
+/// Makes sure that `more` bytes fit after those already used.
+@inline
+pub fn Sink.reserve_u8(mut s: Sink, more: u64) {
+    if s.bytes.len() - s.used < more { s.lengthen(more) }
+}
+
+@cold
+priv fn Sink.lengthen(mut s: Sink, more: u64) {
+    let want: u64 = std.num.max(s.used + more, s.bytes.len() * 2)
+    let longer: Vec<u8> = Vec.filled<u8>(want, 0u8)
+    longer.items.copy_from_slice(0, s.bytes[0..s.used], 0, s.used)
+    s.bytes = move longer
+}
+
+@inline
+pub fn Sink.push(mut s: Sink, byte: u8) {
+    s.reserve_u8(1)
+    s.bytes[s.used] = byte
+    s.used += 1
+}
+
+pub fn Sink.push_bytes(mut s: Sink, more: [u8]) {
+    s.reserve_u8(more.len())
+    s.bytes.items.copy_from_slice(s.used, more, 0, more.len())
+    s.used += more.len()
+}
+
+/// Appends `input` to `out` as one more part of a raw DEFLATE stream (RFC 1951), and gives how
+/// many bytes that took. It looks back at nothing written before, so parts may be made in any
+/// order. `level` goes from 6 to 9.
+pub fn part_into(input: [u8], level: u8, mut scratch: Scratch, mut out: Sink) -> u64 {
+    let base: u64 = out.len()
+    let n: u64 = input.len()
+    let w: BitWriter = BitWriter { acc: 0, nb: 0 }
+    // Stored blocks end on a byte by themselves.
+    if n <= 1_024 {
+        emit_stored_multi(mut w, mut out, input, 0, n, false)
+        return out.len() - base
+    }
+    out.reserve_u8(n / 2 + 64)
+    let kept: u8 = if level < 6u8 { 6u8 } else if level > 9u8 { 9u8 } else { level }
+    deflate_planned(mut w, mut out, input, kept, mut scratch.sc)
+    // An empty stored block: the usual way to fill up the byte.
+    emit_stored(mut w, mut out, input, n, n, false)
+    out.len() - base
+}

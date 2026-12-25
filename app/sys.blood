@@ -66,6 +66,13 @@ struct StatVfs {
     rest: [u64; 3] = [0u64; 3]
 }
 
+/// How many bytes fit. A server may say any number, so none is let through that could not be added
+/// to another.
+fn StatVfs.free(s: StatVfs) -> u64 { s.room_of(s.bavail) }
+/// How many are taken.
+fn StatVfs.used(s: StatVfs) -> u64 { s.room_of(s.blocks - std.num.min(s.bfree, s.blocks)) }
+priv fn StatVfs.room_of(s: StatVfs, n: u64) -> u64 { std.num.min(n.saturating_mul(s.frsize), std.u64.MAX / 2u64) }
+
 /// `struct open_how`. The flags are those for a folder.
 @derive(Copy)
 @repr(C)

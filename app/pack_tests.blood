@@ -1,0 +1,216 @@
+namespace explorer
+
+/// Puts `ways`, which are in `root`, in the archive `name`.
+priv fn put_in(root: str, ways: Vec<str>, name: str, p: Progress) -> Outcome needs { Sys, std.os.Libc, std.sys.FsSys, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    perform(.Pack { base: std.path.OsPath.from_str(root), ways: ways.map({ w => bytes_of(w) }), name: bytes_of(name) }, at(root, "Trash"), p)
+}
+
+/// Whether there is a program called `name`.
+priv fn has_program(name: str) -> bool needs { std.sys.Fs } {
+    for d in ["/usr/bin", "/bin", "/usr/local/bin"] { if try { std.sys.Fs.exists("$d/$name")? } catch { _ => false } { return true } }
+    false
+}
+
+/// Bytes that hardly get smaller.
+priv fn noise(words: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let v: u64 = 7u64
+    for _i in 0u64..words {
+        v = v.wrapping_mul(6_364_136_223_846_793_005u64).wrapping_add(1_442_695_040_888_963_407u64)
+        out.push_u64_le(v ^ (v >> 29u32))
+    }
+    out.view_of().to_vec()
+}
+
+/// All there is under `dir`, a line for each thing: what it is, its permissions, its date, and how
+/// much is in it.
+priv fn all_in(dir: std.path.OsPath, under: str, mut out: Vec<str>) needs { Sys, std.os.Libc } {
+    let names = Listing {}
+    let fine = try {
+        let own = std.os.DirFd.open_dir_bytes(dir.view_of())?
+        defer std.os.DirFd.close_quiet(move own)
+        names = read_names(own, { => true })?
+        true
+    } catch { _ => false }
+    if !fine { out.push("$under?") }
+    names.sort()
+    for k in names.by_name {
+        let name = names.name(k.to_u64())
+        let path = dir.join(name)
+        let .Some(st) = look(path.view_of(), false) else { continue }
+        let kind = st.mode.to_u32() & S_IFMT
+        let line = "$under${shown_name(name)}"
+        if kind == S_IFLNK {
+            let lead = std.bytes.Bytes.zeroed(4_096u64)
+            let n = try { Sys.readlinkat(FROM_CWD, c_path(path.view_of()).view_of(), mut lead.slice_mut(0u64, 4_096u64))? } catch { _ => 0 }
+            out.push("$line -> ${shown_name(lead.view_range(0u64, n.to_u64()))}")
+            continue
+        }
+        line.push(" ${st.mode.to_u32() & 0o777u32} ${st.mtime_sec}")
+        if kind == S_IFDIR {
+            out.push("$line carpeta")
+            all_in(path, "$under${shown_name(name)}/", mut out)
+        } else {
+            let had = std.bytes.Bytes.new()
+            let _ = try { std.os.read_file_bytes(path.view_of(), mut had)?; true } catch { _ => false }
+            out.push("$line ${had.len()} ${std.hash.crc32(had.view_of())}")
+        }
+    }
+}
+
+priv fn tree(dir: std.path.OsPath) -> str needs { Sys, std.os.Libc } {
+    let out: Vec<str> = []
+    all_in(dir, "", mut out)
+    std.text.join(out, "\n")
+}
+
+/// Gives a file or folder these permissions and this date.
+priv fn dress(path: std.path.OsPath, mode: u32, secs: i64) needs { std.os.Libc } fails { std.os.Errno } {
+    let f = std.os.open_bytes(path.view_of(), std.os.O_RDONLY, 0u32)?
+    defer std.os.close_quiet(move f)
+    let day = std.os.Timespec { sec: secs, nsec: 0 }
+    std.os.futimens(f.borrow().raw_fd(), std.os.FileTimes { access: day, modified: day })?
+    std.os.fchmod(f.borrow().raw_fd(), mode)?
+}
+
+test "what goes in an archive comes out the same, whatever the format" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        for d in ["a", "b", "a/fotos", "a/fotos/vacía", "a/fotos/sub", "a/fotos/cerrada"] { std.sys.Fs.create_dir("$root/$d")? }
+        let big = noise(150_000u64)
+        for i in 0u64..1_300_000u64 { big.push((i / 9_000u64).to_u8()) }
+        std.sys.Fs.write("$root/a/fotos/sub/grande.bin", big)?
+        std.sys.Fs.write("$root/a/fotos/nada", b"")?
+        std.sys.Fs.write("$root/a/fotos/guion.sh", b"#!/bin/sh\n")?
+        std.sys.Fs.write("$root/a/fotos/ñandú 日本.txt", b"hola")?
+        std.sys.Fs.write("$root/a/fotos/${std.text.repeat("largo", 51u64)}", b"largo")?
+        std.sys.Fs.write_os(at(root, "a/fotos").join(b"raro\xFF.txt"), b"raro")?
+        std.sys.Fs.write("$root/a/fotos/cerrada/dentro", b"si")?
+        std.sys.Fs.symlink("sub/grande.bin", "$root/a/fotos/enlace")?
+        std.sys.Fs.symlink("no/existe", "$root/a/fotos/roto")?
+        dress(at(root, "a/fotos/guion.sh"), 0o751u32, 1_000_000_000)?
+        // From before 1970, and from after 2038.
+        dress(at(root, "a/fotos/nada"), 0o600u32, -100_000_000)?
+        dress(at(root, "a/fotos/ñandú 日本.txt"), 0o644u32, 3_000_000_000)?
+        dress(at(root, "a/fotos/cerrada"), 0o555u32, 1_200_000_000)?
+        dress(at(root, "a/fotos"), 0o755u32, 1_100_000_000)?
+        let was = tree(at(root, "a"))
+        for name in ["f.zip", "f.tar", "f.tar.gz", "f.tar.zst", "f.tar.xz"] {
+            if name == "f.tar.xz" && !has_program("xz") { continue }
+            let p = Progress {}
+            let made = put_in("$root/a", ["fotos"], name, p)
+            assert !made.bad
+            assert std.bytes.starts_with(made.text, name)
+            assert p.done.load(.Relaxed) == p.total.load(.Relaxed)
+            std.sys.Fs.rename("$root/a/$name", "$root/b/$name")?
+            p.reset()
+            let out = take_apart("$root/b", name, p)
+            assert out.text == "fotos: 9 archivos, 2,50 MB"
+            std.sys.Fs.remove("$root/b/$name")?
+            assert "$name\n${tree(at(root, "b"))}" == "$name\n$was"
+            dress(at(root, "b/fotos/cerrada"), 0o755u32, 0)?
+            std.sys.Fs.remove_tree("$root/b/fotos")?
+        }
+        assert tree(at(root, "a")) == was
+        dress(at(root, "a/fotos/cerrada"), 0o755u32, 0)?
+    }
+}
+
+test "compressing can be stopped, and leaves nothing behind" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        std.sys.Fs.write("$root/grande", Vec.filled<u8>(150_000_000u64, 7u8))?
+        for name in ["a.zip", "a.tar", "a.tar.gz", "a.tar.zst"] {
+            let p = Progress {}
+            let text = ""
+            scope {
+                // Somebody presses the button when it has begun.
+                let other = fork {
+                    while p.done.load(.Relaxed) == 0u64 { () }
+                    p.stop.store(true, .Relaxed)
+                }
+                let done = put_in(root, ["grande"], name, p)
+                other.join_ok()
+                assert !done.bad
+                text = done.text.clone()
+            }
+            assert text == "parado: no se ha comprimido nada"
+            assert list_text(root) == "grande"
+        }
+    }
+}
+
+test "a new archive takes another name when there is one with its own" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let p = Progress {}
+        std.sys.Fs.write("$root/uno", b"uno")?
+        std.sys.Fs.write("$root/a.tar.gz", b"de antes")?
+        let done = put_in(root, ["uno"], "a.tar.gz", p)
+        assert !done.bad
+        assert list_text(root) == "a (2).tar.gz | a.tar.gz | uno"
+        assert std.sys.Fs.read_text("$root/a.tar.gz")? == "de antes"
+        // What is new is what shows as chosen.
+        assert done.names.len() == 1u64 && std.bytes.eq(done.names[0u64].view_of(), "a (2).tar.gz")
+        assert !perform(.Undo { what: done.undo.clone() }, at(root, "Trash"), p).bad
+        assert list_text(root) == "Trash | a.tar.gz | uno"
+        // What is no longer there is said, and with nothing left there is no archive.
+        assert put_in(root, ["uno", "otro"], "b.zip", p).text == "b.zip: 3 B en 125 B, menos 1 archivo (otro: ya no existe)"
+        assert put_in(root, ["otro"], "c.zip", p).text == "no hay nada que comprimir, menos 1 archivo (otro: ya no existe)"
+        assert put_in(root, ["uno"], "c.txt", p).bad
+        assert put_in(root, ["uno"], "../c.zip", p).bad
+        assert list_text(root) == "Trash | a.tar.gz | b.zip | uno"
+    }
+}
+
+test "what is in a chosen folder and is chosen too goes in once" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let p = Progress {}
+        for d in ["a", "a/b", "a/b/c", "a.b", "s"] { std.sys.Fs.create_dir("$root/$d")? }
+        for f in ["a/b/c/uno", "a/dos", "a.b/tres"] { std.sys.Fs.write("$root/$f", b"x")? }
+        // In a search the chosen ones may be one inside another.
+        let done = put_in(root, ["a/b/c/uno", "a.b/tres", "a/b", "a/dos"], "x.tar", p)
+        assert !done.bad
+        std.sys.Fs.rename("$root/x.tar", "$root/s/x.tar")?
+        assert take_apart("$root/s", "x.tar", p).text == "x: 3 archivos, 3 B"
+        assert list_text("$root/s/x") == "a | a.b"
+        assert list_text("$root/s/x/a") == "b | dos"
+        assert std.sys.Fs.read_text("$root/s/x/a/b/c/uno")? == "x"
+    }
+}
+
+test "compressing can be stopped while xz finishes with what it was given" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        if !has_program("xz") { return }
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        std.sys.Fs.write("$root/ruido", noise(5_000_000u64))?
+        let p = Progress {}
+        let took: u64 = 0u64
+        let text = ""
+        scope {
+            let other = fork {
+                while p.step.load(.Relaxed) != SEALING { () }
+                p.stop.store(true, .Relaxed)
+                std.perf.now_ns()
+            }
+            let done = put_in(root, ["ruido"], "ruido.tar.xz", p)
+            let ended = std.perf.now_ns()
+            took = ended - other.join_ok()
+            text = done.text.clone()
+        }
+        assert text == "parado: no se ha comprimido nada"
+        assert list_text(root) == "ruido"
+        assert took < 1_000_000_000u64
+    }
+}

@@ -67,6 +67,8 @@ priv fn wishes(mut a: App) -> str {
                 .Trash { paths } => "tira ${paths_text(paths)}"
                 .Restore { paths } => "recupera ${paths_text(paths)}"
                 .Erase { paths } => "borra ${paths_text(paths)}"
+                .Pack { ways, name, .. } => "comprime ${ways.len()} en ${shown_name(name.view_of())}"
+                .Unpack { from } => "extrae ${from.to_str_lossy()}"
                 .Undo { .. } => "deshace"
             }
             .Forget { watch } => "olvida $watch"
@@ -506,11 +508,11 @@ test "the foot tells of the oldest job, and short ones come and go meanwhile" {
     a.now += SLOW_AFTER
     // The window wakes on its own to say it.
     assert a.tick(0u64)
-    assert a.busy() is .Some(first) && a.progress_text(first) == "5 B de 10 B"
+    assert a.busy() is .Some(first) && a.progress_text(first) == "copiando, 5 B de 10 B"
     assert a.advanced(1u64, 6u64, 10u64, BYTES)
     assert !a.advanced(1u64, 6u64, 10u64, BYTES)
     a.start(.NewFolder { dir: path("/casa") }, Errand { rename: true })
-    assert a.busy() is .Some(same) && a.progress_text(same) == "6 B de 10 B, y 1 tarea más"
+    assert a.busy() is .Some(same) && a.progress_text(same) == "copiando, 6 B de 10 B, y 1 tarea más"
     // How far the second one is does not show.
     assert !a.advanced(2u64, 1u64, 1u64, BYTES)
     let _ = a.hear(.Done { id: 2u64, outcome: Outcome { text: "carpeta creada", bad: false, undo: .NewFolder { path: path("/casa/n") }, dir: path("/casa"), names: [bytes_of(b"n")] } })
@@ -737,11 +739,11 @@ test "the menu goes round with the arrows and skips what is off" {
     a.open_menu(100.0, 100.0)
     // With two selected there is no renaming.
     let steps = ""
-    for _i in 0u64..7u64 {
+    for _i in 0u64..8u64 {
         a.key(.Down, PLAIN_KEYS)
         if a.mode is .Menu { items, at, .. } { steps.push("${items[at].label}, ") }
     }
-    assert steps == "abrir, copiar, cortar, pegar, copiar la ruta, tirar a la papelera, abrir, "
+    assert steps == "abrir, copiar, cortar, pegar, comprimir…, copiar la ruta, tirar a la papelera, abrir, "
     a.key(.Up, PLAIN_KEYS)
     a.key(.Enter, PLAIN_KEYS)
     assert wishes(mut a) == "tira /casa/a+/casa/b"

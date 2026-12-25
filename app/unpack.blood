@@ -1,0 +1,618 @@
+/// Taking an archive apart. All of it goes first to a hidden folder beside the archive, so what
+/// shows in the end is whole, and nothing that was there is ever touched. What an archive says is
+/// not to be trusted: no name in it leads out of that folder.
+namespace explorer
+
+/// What each thing in this list ends like is an archive that `unpack` can take apart, and without
+/// that ending it is what comes out of it.
+priv const PACKED: [str; 40] = [
+    ".tar.gz", ".tar.zst", ".tar.xz", ".tar.bz2", ".tar.lz4", ".tar.lzma", ".tar.z", ".zip", ".tar", ".tgz", ".tzst", ".txz", ".tbz2", ".tbz", ".tlz",
+    ".7z", ".7z.001", ".zip.001", ".rar", ".gz", ".xz", ".zst", ".bz2", ".lz4", ".lzma", ".z", ".iso", ".cab", ".deb", ".rpm", ".cpio", ".lha", ".lzh",
+    ".xar", ".ar", ".jar", ".apk", ".cbz", ".cbr", ".xpi",
+]
+
+/// Whether a file with this name can be taken apart.
+pub fn is_packed(name: [u8]) -> bool { packed_end(name) > 0u64 }
+
+priv fn packed_end(name: [u8]) -> u64 {
+    for e in PACKED { if ends_like(name, e) { return e.len } }
+    0u64
+}
+
+/// Whether it is called like a tar, compressed or not. In the list only those begin with a T.
+priv fn says_tar(name: [u8]) -> bool {
+    let end = packed_end(name)
+    end > 0u64 && (name[name.len - end + 1u64] | 0x20u8) == 't'
+}
+
+/// "fotos" for "fotos.tar.gz" and "fotos.part1.rar".
+priv fn stem_of(name: [u8]) -> [u8] {
+    let end = packed_end(name)
+    // One that is also a program, or that is not called what it is.
+    if end == 0u64 && extension(name).len > 0u64 { end = extension(name).len + 1u64 }
+    let stem = name[0u64..name.len - end]
+    // The first of several parts.
+    if ends_like(name, ".rar") {
+        for e in [".part1", ".part01", ".part001"] { if ends_like(stem, e) { return stem[0u64..stem.len - e.len] } }
+    }
+    stem
+}
+
+// Not errors of the system, but of the archive or of what it takes to read it.
+/// What was read is not what it should be, or ends too soon.
+priv const DAMAGED: i32 = -3
+/// It asks for a password.
+priv const LOCKED: i32 = -4
+/// The way it is compressed is known to another program, not here.
+priv const FOREIGN: i32 = -5
+/// The program that knows how is not there.
+priv const NO_BSDTAR: i32 = -6
+priv const NO_7Z: i32 = -7
+/// A name that leads out of the folder.
+priv const OUTSIDE: i32 = -8
+
+/// How much came out of an archive.
+@derive(Copy)
+struct Yield { files: u64 = 0u64, bytes: u64 = 0u64 }
+
+/// What to tell when a program that is needed is not there.
+priv fn program_missing(code: i32) -> Option<str> {
+    let name = if code == NO_XZ { "xz" } else if code == NO_BZIP2 { "bzip2" } else if code == NO_LZ4 { "lz4" } else if code == NO_GZIP { "gzip" }
+        else if code == NO_BSDTAR { "bsdtar" } else if code == NO_7Z { "7z" } else { return .None }
+    .Some("falta el programa $name")
+}
+
+/// Takes the archive `from` apart in the folder where it is.
+priv fn unpack(from: std.path.OsPath, p: Progress) -> Outcome
+    needs { Sys, std.os.Libc, std.sys.FsSys, std.sys.Clock, std.sys.Process, std.tasks.Tasks }
+{
+    let base = parent_of(from)
+    let name = leaf(from)
+    let said = shown_name(name)
+    let h = Haul {}
+    let got = Yield {}
+    let nest = std.path.OsPath.new()
+    let code: i32 = 0
+    try { unpack_in(from, base, mut nest, p, mut h, mut got)? } catch {
+        Stopped {} => {
+            drop_nest(nest)
+            return Outcome { text: "parado: no se ha extraído nada" }
+        }
+        Trouble { text } => {
+            drop_nest(nest)
+            return bad(text)
+        }
+        std.os.Errno { code: why } => code = why
+    }
+    // When nothing came out, why is all there is to tell.
+    if code == 0 && got.files == 0u64 && h.missed > 0u64 { code = h.miss_code }
+    // What came before the damage is worth keeping.
+    let part = code == DAMAGED && got.files > 0u64
+    if code != 0 && !part {
+        drop_nest(nest)
+        return bad("no se pudo extraer $said: ${reason(code)}")
+    }
+    let to = std.path.OsPath.new()
+    let why = try {
+        to = settle_nest(nest, base, stem_of(name))?
+        0
+    } catch { e => e.code }
+    if why != 0 {
+        drop_nest(nest)
+        return bad(if why == std.os.ENOENT { "$said está vacío" } else { "no se pudo extraer $said: ${reason(why)}" })
+    }
+    let what = if got.files == 0u64 { "solo carpetas, sin archivos" } else { "${count_of(got.files, "archivo", "archivos")}, ${size_text(got.bytes)}" }
+    Outcome {
+        text: "${shown_name(leaf(to))}: $what${h.missed_text()}${if part { ". Está dañado: falta lo demás, y lo último puede estar mal" } else { "" }}"
+        bad: h.missed > 0u64 || part
+        undo: .Copy { paths: [to.clone()] }
+        dir: base.clone()
+        names: [bytes_of(leaf(to))]
+    }
+}
+
+/// Makes the hidden folder `nest` in `base` and puts there what is in the archive.
+priv fn unpack_in(from: std.path.OsPath, base: std.path.OsPath, mut nest: std.path.OsPath, p: Progress, mut h: Haul, mut got: Yield)
+    needs { Sys, std.os.Libc, std.sys.FsSys, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { std.os.Errno, Stopped, Trouble }
+{
+    let home = std.os.DirFd.open_dir_bytes(base.view_of())?
+    defer std.os.DirFd.close_quiet(move home)
+    let ark = home.open_at_bytes(leaf(from), std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.O_NONBLOCK, 0u32)?
+    defer std.os.close_quiet(move ark)
+    let st = ark.borrow().fstat()?
+    if (std.sys.stat_mode(st).to_u32() & S_IFMT) != S_IFREG { fail std.os.Errno { code: std.os.EINVAL } }
+    let size = std.sys.stat_size(st).to_u64()
+    let head = [0u8; 600]
+    let had: u64 = 0u64
+    while had < 600u64 {
+        let n = ark.pread(mut head[had..600u64], had)?
+        if n == 0u64 { break }
+        had += n
+    }
+    let kind = kind_of(head[0u64..had], leaf(from))
+    let turning = turns(home)
+    for n in 1u64..1_000u64 {
+        let own = draft_name(stem_of(leaf(from)), n)
+        let code = try { home.mkdir_at_bytes(own.view_of(), 0o777u32)?; 0 } catch { e => e.code }
+        if code == 0 { nest = base.join(own.view_of()) }
+        if code == 0 { break }
+        if code != std.os.EEXIST { fail std.os.Errno { code } }
+    }
+    let top = std.os.DirFd.open_dir_nofollow_bytes(nest.view_of())?
+    defer std.os.DirFd.close_quiet(move top)
+    p.total.store(size, .Relaxed)
+    if kind is .Zip {
+        let code = try { unzip(ark, size, turning, top, p, mut h, mut got)?; 0 } catch {
+            Stopped {} => fail Stopped {}
+            Trouble { text } => fail Trouble { text }
+            std.os.Errno { code: why } => why
+        }
+        if code == 0 { return }
+        p.done.store(0u64, .Relaxed)
+        p.total.store(size, .Relaxed)
+        if code != FOREIGN && code != DAMAGED { fail std.os.Errno { code } }
+        // One that lost the list at its end is read from the start, and one that keeps its files in
+        // another way is for who knows it.
+        let other = try { if code == DAMAGED { run_bsdtar(from, nest, p, mut got)? } else { un7z(from, nest, size, p, mut got)? }; 0 } catch {
+            Stopped {} => fail Stopped {}
+            std.os.Errno { code: why } => why
+        }
+        if other == NO_7Z { return untar(ark, size, .Other, from, turning, top, p, mut h, mut got)? }
+        if code == DAMAGED || other != 0 { fail std.os.Errno { code: if other == 0 || other == NO_BSDTAR { DAMAGED } else { other } } }
+        return
+    }
+    let code = try { if kind is .Seven { un7z(from, nest, size, p, mut got)? } else { untar(ark, size, kind, from, turning, top, p, mut h, mut got)? }; 0 } catch {
+        Stopped {} => fail Stopped {}
+        std.os.Errno { code: why } => why
+    }
+    if code == NO_7Z { return untar(ark, size, .Other, from, turning, top, p, mut h, mut got)? }
+    if code == FOREIGN {
+        // A tar with something that is not understood here. From the start again, all by that program.
+        drop_nest(nest)
+        home.mkdir_at_bytes(leaf(nest), 0o777u32)?
+        got = Yield {}
+        h = Haul {}
+        run_bsdtar(from, nest, p, mut got)?
+        return
+    }
+    if code != 0 { fail std.os.Errno { code } }
+}
+
+/// What an archive is, by how it starts. Its name only counts when that says nothing.
+@derive(Copy, Eq, Show)
+priv enum Ark { Zip, Tar, Gzip, Zstd, Xz, Bzip2, Lz4, Lzw, Seven, Other }
+
+priv fn kind_of(head: [u8], name: [u8]) -> Ark {
+    if head.len >= 4u64 {
+        if std.bytes.starts_with(head, b"PK\x03\x04") || std.bytes.starts_with(head, b"PK\x05\x06") || std.bytes.starts_with(head, b"PK\x07\x08") { return .Zip }
+        if head[0u64] == 0x1Fu8 && head[1u64] == 0x8Bu8 { return .Gzip }
+        let word = std.bytes.load_u32_le(head, 0u64)
+        if word == 0xFD2F_B528u32 || (word & 0xFFFF_FFF0u32) == 0x184D_2A50u32 { return .Zstd }
+        if word == 0x184D_2204u32 { return .Lz4 }
+        if std.bytes.starts_with(head, b"\xFD7zXZ") { return .Xz }
+        if std.bytes.starts_with(head, b"BZh") { return .Bzip2 }
+        if head[0u64] == 0x1Fu8 && head[1u64] == 0x9Du8 { return .Lzw }
+        if head[0u64] == 0x5Du8 && head[1u64] == 0u8 && (ends_like(name, ".lzma") || ends_like(name, ".tlz")) { return .Xz }
+        if std.bytes.starts_with(head, b"7z\xBC\xAF\x27\x1C") || std.bytes.starts_with(head, b"Rar!\x1A\x07") { return .Seven }
+    }
+    if head.len >= BLOCK && (tar_sum_fits(head[0u64..BLOCK]) || (is_blank(head[0u64..BLOCK]) && ends_like(name, ".tar"))) { return .Tar }
+    // One that is also a program starts like a program.
+    if ends_like(name, ".zip") || ends_like(name, ".exe") { return .Zip }
+    if ends_like(name, ".zip.001") || ends_like(name, ".7z.001") { return .Seven }
+    .Other
+}
+
+priv fn is_blank(b: [u8]) -> bool {
+    for x in b { if x != 0u8 { return false } }
+    true
+}
+
+/// Puts what is in the hidden folder where it goes: itself, if there is only one thing in it, or
+/// else in a folder called `name`. `ENOENT` if there is nothing.
+priv fn settle_nest(nest: std.path.OsPath, base: std.path.OsPath, name: [u8]) -> std.path.OsPath needs { Sys, std.os.Libc } fails { std.os.Errno } {
+    let dir = std.os.DirFd.open_dir_nofollow_bytes(nest.view_of())?
+    defer std.os.DirFd.close_quiet(move dir)
+    let l = read_names(dir, { => true })?
+    if l.len() == 0u64 { fail std.os.Errno { code: std.os.ENOENT } }
+    if l.len() > 1u64 { return move_into(nest, base, name, true)? }
+    let only = nest.join(l.name(0u64))
+    let mode = if look(only.view_of(), false) is .Some(st) { st.mode.to_u32() } else { 0u32 }
+    let is_dir = (mode & S_IFMT) == S_IFDIR
+    // A folder that nobody may write in cannot be moved either, so it is opened up for a moment.
+    let shut = is_dir && (mode & 0o200u32) == 0u32
+    if shut { let _ = Sys.fchmodat(dir.raw_fd(), c_path(l.name(0u64)).view_of(), (mode & 0o777u32) | 0o200u32, std.os.AT_SYMLINK_NOFOLLOW)? }
+    let to = move_into(only, base, l.name(0u64), is_dir)?
+    if shut { let _ = try { let _ = Sys.fchmodat(FROM_CWD, c_path(to.view_of()).view_of(), mode & 0o777u32, std.os.AT_SYMLINK_NOFOLLOW)?; true } catch { _ => false } }
+    let _ = try { let _ = Sys.rmdir(c_path(nest.view_of()).view_of())?; true } catch { _ => false }
+    to
+}
+
+/// Removes the hidden folder with all that is in it.
+priv fn drop_nest(nest: std.path.OsPath) needs { Sys, std.os.Libc, std.tasks.Tasks } {
+    if nest.is_empty() { return }
+    let _ = try {
+        let dir = std.os.DirFd.open_dir_bytes(parent_of(nest).view_of())?
+        defer std.os.DirFd.close_quiet(move dir)
+        // Not the one of the job, which may have been told to stop.
+        remove_folder(dir, leaf(nest), 0u64, Haul {}, true, Progress {})?
+    } catch { _ => false }
+}
+
+/// Puts in `out` the way that `name` leads, without anything that is not needed for it. False if it
+/// leads out of the folder, or cannot be a name.
+fn safe_way(name: [u8], mut out: std.bytes.Bytes) -> bool {
+    out.truncate(0u64)
+    let from: u64 = 0u64
+    while from < name.len {
+        let to = std.bytes.find_byte(name, from, name.len, '/')
+        let part = name[from..to]
+        from = to + 1u64
+        if part.len == 0u64 || std.bytes.eq(part, ".") { continue }
+        if std.bytes.eq(part, "..") || std.bytes.find_byte(part, 0u64, part.len, 0u8) < part.len { return false }
+        if out.len() > 0u64 { out.push_byte('/') }
+        if part.len > LONGEST { out.push_bytes(fitted(part, 1u64, false, LONGEST).view_of()) } else { out.push_bytes(part) }
+    }
+    true
+}
+
+/// Adds something that is at `way`. Of a link, `lead` is where it leads.
+fn Load.put(mut l: Load, way: [u8], mode: u32, size: u64, secs: i64, lead: [u8]) {
+    let at = l.ways.len()
+    l.ways.push_bytes(way)
+    l.ways.push_byte(0u8)
+    l.items.push(Thing { at, len: way.len.to_u32(), mode, size: if lead.len > 0u64 { lead.len } else { size }, secs, lead: l.leads.len() })
+    l.leads.push_bytes(lead)
+}
+
+/// Forgets what there was, but not the memory for it.
+fn Load.clear(mut l: Load) {
+    l.ways.truncate(0u64)
+    l.leads.truncate(0u64)
+    l.items.truncate(0u64)
+}
+
+/// One of those that make what was in an archive. It stays in a folder while the next thing goes
+/// there too.
+struct Porter {
+    way: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// The number of that folder, or -1.
+    dir: i32 = -1
+    got: Yield = Yield {}
+    h: Haul = Haul {}
+    /// Why it cannot go on.
+    code: i32 = 0
+}
+
+/// Goes to the folder that `way` leads to, and makes it if it is not there.
+fn Porter.go(mut me: Porter, top: std.os.DirFd, way: [u8]) needs { Sys, std.os.Libc } fails { std.os.Errno } {
+    if me.dir >= 0 && std.bytes.eq(me.way.view_of(), way) { return }
+    me.leave()
+    me.dir = std.os.DirFd.into_raw(open_or_make(top, way)?)
+    me.way.push_bytes(way)
+}
+
+fn Porter.leave(mut me: Porter) needs { std.os.Libc } {
+    if me.dir >= 0 { std.os.close_quiet(std.os.from_raw(me.dir)) }
+    me.dir = -1
+    me.way.truncate(0u64)
+}
+
+/// Opens a folder, and makes it and those it is in if they are not there. It never goes through a
+/// link, since the archive could have put it there to lead somewhere else.
+priv fn open_or_make(top: std.os.DirFd, way: [u8]) -> std.os.DirFd needs { Sys, std.os.Libc } fails { std.os.Errno } {
+    let code = try { return open_way(top, bytes_of(way), 0u64)? } catch { e => e.code }
+    if code != std.os.ENOENT || way.len == 0u64 { fail std.os.Errno { code } }
+    let up = open_or_make(top, home_of(way))?
+    defer std.os.DirFd.close_quiet(move up)
+    let made = try { up.mkdir_at_bytes(last_part(way), 0o777u32)?; 0 } catch { e => e.code }
+    // Somebody else may have made it meanwhile.
+    if made != 0 && made != std.os.EEXIST { fail std.os.Errno { code: made } }
+    up.open_dir_at_nofollow_bytes(last_part(way))?
+}
+
+/// Makes an empty file in the folder it is in. If that name is taken, as when a disk does not tell
+/// capitals apart, it gets a number.
+fn Porter.make(mut me: Porter, name: [u8], mode: u32, mut as_name: std.bytes.Bytes) -> std.os.Fd needs { Sys } fails { std.os.Errno } {
+    let flags = (std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.O_CLOEXEC | O_NOFOLLOW).to_u64()
+    for n in 1u64..10_000u64 {
+        as_name.truncate(0u64)
+        if n == 1u64 { as_name.push_bytes(name) } else { as_name.push_bytes(numbered(name, n, false).view_of()) }
+        as_name.push_byte(0u8)
+        let code = try {
+            return std.os.from_raw(Sys.openat2(SYS_OPENAT2, me.dir.to_i64(), as_name.view_of(), OpenHow { flags, mode: mode.to_u64() }, 24u64)?.to_i32())
+        } catch { e => e.code }
+        if code != std.os.EEXIST { fail std.os.Errno { code } }
+    }
+    fail std.os.Errno { code: std.os.EEXIST }
+}
+
+/// Makes the file that `way` leads to, with all that is in it.
+fn Porter.put_file(mut me: Porter, top: std.os.DirFd, way: [u8], mode: u32, secs: i64, data: [u8]) needs { Sys, std.os.Libc } fails { std.os.Errno } {
+    me.go(top, home_of(way))?
+    let name = std.bytes.Bytes.with_capacity(way.len + 8u64)
+    let fd = me.make(last_part(way), mode_of(mode), mut name)?
+    let code = try {
+        write_all_at(fd, data, 0u64)?
+        set_date(fd.borrow().raw_fd(), secs)
+        0
+    } catch { e => e.code }
+    // Network disks say only here that they are full.
+    let end = try { std.os.close(move fd)?; 0 } catch { e => e.code }
+    if code != 0 || end != 0 {
+        me.unlink(name.view_of())
+        fail std.os.Errno { code: if code != 0 { code } else { end } }
+    }
+    me.got.files += 1u64
+    me.got.bytes += data.len
+}
+
+/// Removes a file in the folder it is in. `name` ends with a zero.
+fn Porter.unlink(me: Porter, name: [u8]) needs { std.os.Libc } {
+    let dir = std.os.DirFd.from_raw(me.dir)
+    let _ = unlink_in(dir, name[0u64..name.len - 1u64], 0)
+    let _ = std.os.DirFd.into_raw(move dir)
+}
+
+/// The permissions for a file that has `mode` in its archive. Some say nothing, and none may run as
+/// somebody else. What the user takes off every new file is taken off by the system.
+priv fn mode_of(mode: u32) -> u32 { if (mode & 0o777u32) == 0u32 { 0o666u32 } else { mode & 0o777u32 } }
+
+priv fn set_date(fd: i32, secs: i64) needs { std.os.Libc } {
+    let at = std.os.Timespec { sec: secs, nsec: 0 }
+    let _ = try { std.os.futimens(fd, std.os.FileTimes { access: at, modified: at })?; true } catch { _ => false }
+}
+
+/// Notes that something could not be made, or that nothing more can be.
+fn Porter.trouble(mut me: Porter, way: [u8], code: i32) {
+    if code == 0 { return }
+    if code < 0 { return me.h.leave_out(last_part(way), code) }
+    try { me.h.pass_over(last_part(way), code)? } catch { e => me.code = e.code }
+}
+
+/// How many links or folders one thread sees to in one go.
+priv const FEW: u64 = 64u64
+
+/// What there is to do at the end.
+@derive(Copy)
+priv enum Chore { Bigs, Links, Make, Folders }
+
+/// What is left for the end: links, which could lead what comes after them elsewhere, files whose
+/// name was taken, and then the dates of the folders, which change with each thing that is put in
+/// them. A link that does not say that it is one is another name for a file.
+fn finish_nest(top: std.os.DirFd, links: Load, folders: Load, bigs: Load, again: Vec<(std.bytes.Bytes, std.bytes.Bytes)>, mut h: Haul, mut got: Yield)
+    needs { Sys, std.os.Libc, std.tasks.Tasks } fails { std.os.Errno }
+{
+    let had = std.sys.stat_mode(top.borrow().fstat()?).to_u32() & 0o777u32
+    let _ = see_to(top, bigs, Vec.from_fn<u32>(bigs.items.len(), { i => i.to_u32() }), .Bigs, had, mut h)?
+    let first: Vec<u32> = []
+    let then: Vec<u32> = []
+    for i in 0u64..links.items.len() { if links.items[i].is_link() { first.push(i.to_u32()) } else { then.push(i.to_u32()) } }
+    got.files += see_to(top, links, first, .Links, had, mut h)? + see_to(top, links, then, .Links, had, mut h)?
+    for x in again {
+        let code = try {
+            let to = open_or_make(top, home_of(x.1.view_of()))?
+            defer std.os.DirFd.close_quiet(move to)
+            std.os.DirFd.rename_at_bytes(top, x.0.view_of(), to, last_part(x.1.view_of()))?
+            0
+        } catch { e => e.code }
+        if code != 0 {
+            h.leave_out(last_part(x.1.view_of()), code)
+            let _ = unlink_in(top, x.0.view_of(), 0)
+        }
+    }
+    let open: Vec<u32> = []
+    let shut: Vec<u32> = []
+    for i in 0u64..folders.items.len() {
+        if folders.items[i].len == 0u32 { continue }
+        open.push(i.to_u32())
+        if folders.items[i].mode & 0o777u32 != 0u32 && (folders.items[i].mode & 0o700u32) != 0o700u32 { shut.push(i.to_u32()) }
+    }
+    // First all of them, since one that is empty also changes the date of the one it is in.
+    let _ = see_to(top, folders, open, .Make, had, mut h)?
+    let _ = see_to(top, folders, open, .Folders, had, mut h)?
+    // Those that will be shut even to the user wait for the rest, and the ones inside go first.
+    shut.sort_by({ a, b => folders.items[b.to_u64()].len.cmp(folders.items[a.to_u64()].len) })
+    for i in shut { let _ = try { finish_folder(top, folders, i.to_u64(), had, 0u32)?; true } catch { _ => false } }
+}
+
+/// Does what is left with those of `load` that are in `which`, some by each thread. Says how many
+/// links it made.
+priv fn see_to(top: std.os.DirFd, load: Load, which: Vec<u32>, chore: Chore, had: u32, mut h: Haul) -> u64 needs { Sys, std.os.Libc, std.tasks.Tasks } fails { std.os.Errno } {
+    if which.len() == 0u64 { return 0u64 }
+    let hands = Vec.from_fn<Porter>((which.len() + FEW - 1u64) / FEW, { _ => Porter {} })
+    std.tasks.par_for_chunks_mut<Porter>(mut hands[0u64..hands.len()], 1u64, |c: u64, mut part: [Porter]| -> () {
+        for k in c * FEW..std.num.min((c + 1u64) * FEW, which.len()) {
+            if part[0u64].code != 0 { break }
+            let i = which[k].to_u64()
+            let code = try {
+                match chore {
+                    .Bigs => finish_big(top, load, i, had)?
+                    .Links => part[0u64].put_link(top, load, i)?
+                    .Make => part[0u64].go(top, load.way(i))?
+                    .Folders => finish_folder(top, load, i, had, 0o700u32)?
+                }
+                0
+            } catch { e => e.code }
+            part[0u64].trouble(load.way(i), code)
+        }
+        part[0u64].leave()
+    })
+    add_up(hands, mut h)?.files
+}
+
+/// Gives its permissions and its date to a file that was written in parts.
+priv fn finish_big(top: std.os.DirFd, bigs: Load, i: u64, had: u32) needs { Sys, std.os.Libc } fails { std.os.Errno } {
+    let dir = open_way(top, bytes_of(home_of(bigs.way(i))), 0u64)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let fd = dir.open_at_bytes(last_part(bigs.way(i)), std.os.O_WRONLY | std.os.O_CLOEXEC | O_NOFOLLOW, 0u32)?
+    defer std.os.close_quiet(move fd)
+    let mode = mode_of(bigs.items[i].mode)
+    if (mode & 0o600u32) != 0o600u32 { let _ = try { std.os.fchmod(fd.borrow().raw_fd(), mode & had)?; true } catch { _ => false } }
+    set_date(fd.borrow().raw_fd(), bigs.items[i].secs)
+}
+
+/// Adds up what some porters did, and what they have to tell.
+priv fn add_up(hands: Vec<Porter>, mut h: Haul) -> Yield fails { std.os.Errno } {
+    let sum = Yield {}
+    let code: i32 = 0
+    for x in hands {
+        sum.files += x.got.files
+        sum.bytes += x.got.bytes
+        h.skipped += x.h.skipped
+        if h.missed == 0u64 && x.h.missed > 0u64 {
+            h.miss = x.h.miss.clone()
+            h.miss_code = x.h.miss_code
+        }
+        h.missed += x.h.missed
+        if x.code != 0 && code == 0 { code = x.code }
+    }
+    if code != 0 { fail std.os.Errno { code } }
+    sum
+}
+
+priv fn Porter.put_link(mut me: Porter, top: std.os.DirFd, links: Load, i: u64) needs { Sys, std.os.Libc } fails { std.os.Errno } {
+    let way = links.way(i)
+    me.go(top, home_of(way))?
+    let name = c_path(last_part(way))
+    for again in [true, false] {
+        let code = try {
+            if links.items[i].is_link() { let _ = Sys.symlinkat(c_path(links.lead(i)).view_of(), me.dir, name.view_of())? }
+            else { me.put_twin(top, links.lead(i), last_part(way), links.items[i])? }
+            0
+        } catch { e => e.code }
+        if code == 0 {
+            me.got.files += 1u64
+            return
+        }
+        // In an archive the last one counts.
+        if code != std.os.EEXIST || !again { fail std.os.Errno { code } }
+        me.unlink(name.view_of())
+    }
+}
+
+/// "Too many links": that file has all the names it can have.
+priv const EMLINK: i32 = 31
+
+/// Gives the file at `lead` another name, or copies it where a file can only have one.
+priv fn Porter.put_twin(mut me: Porter, top: std.os.DirFd, lead: [u8], name: [u8], it: Thing) needs { Sys, std.os.Libc } fails { std.os.Errno } {
+    let from = open_way(top, bytes_of(home_of(lead)), 0u64)?
+    defer std.os.DirFd.close_quiet(move from)
+    let to = std.os.DirFd.from_raw(me.dir)
+    let code = try { std.os.DirFd.link_at_bytes(from, last_part(lead), to, name, 0)?; 0 } catch { e => e.code }
+    let _ = std.os.DirFd.into_raw(move to)
+    if code != std.os.EPERM && code != std.os.ENOTSUP && code != std.os.ENOSYS && code != EMLINK && code != std.os.EACCES {
+        if code != 0 { fail std.os.Errno { code } }
+        return
+    }
+    let src = from.open_at_bytes(last_part(lead), std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.O_NONBLOCK | O_NOFOLLOW, 0u32)?
+    defer std.os.close_quiet(move src)
+    let as_name = std.bytes.Bytes.new()
+    let dst = me.make(name, mode_of(it.mode), mut as_name)?
+    let why = try {
+        let buf = Vec.filled<u8>(STRETCH, 0u8)
+        let at: u64 = 0u64
+        loop {
+            let n = src.pread(mut buf.slice_mut(0u64, STRETCH), at)?
+            if n == 0u64 { break }
+            write_all_at(dst, buf[0u64..n], at)?
+            at += n
+        }
+        set_date(dst.borrow().raw_fd(), it.secs)
+        0
+    } catch { e => e.code }
+    std.os.close_quiet(move dst)
+    if why != 0 {
+        me.unlink(as_name.view_of())
+        fail std.os.Errno { code: why }
+    }
+}
+
+/// Gives a folder its permissions, `also` those the user needs meanwhile, and its date. `had` is
+/// what a new one gets.
+priv fn finish_folder(top: std.os.DirFd, folders: Load, i: u64, had: u32, also: u32) needs { Sys, std.os.Libc } fails { std.os.Errno } {
+    let dir = open_or_make(top, folders.way(i))?
+    defer std.os.DirFd.close_quiet(move dir)
+    let mode = folders.items[i].mode & 0o777u32
+    // What the user takes off every new folder shows in the one that was made for this.
+    let want = if mode == 0u32 { had } else { (mode & (had | 0o700u32)) | also }
+    if want != had { let _ = try { std.os.fchmod(dir.raw_fd(), want)?; true } catch { _ => false } }
+    set_date(dir.raw_fd(), folders.items[i].secs)
+}
+
+/// Takes apart with the program `7z` what only it knows how to.
+priv fn un7z(from: std.path.OsPath, nest: std.path.OsPath, size: u64, p: Progress, mut got: Yield)
+    needs { Sys, std.os.Libc, std.sys.Process, std.tasks.Tasks } fails { std.os.Errno, Stopped }
+{
+    let into = bytes_of("-o")
+    into.push_bytes(nest.view_of())
+    // An empty password, or it would ask for one where nobody can see it.
+    let argv: Vec<std.bytes.Bytes> = [bytes_of("7z"), bytes_of("x"), bytes_of("-y"), bytes_of("-p"), bytes_of("-bso1"), bytes_of("-bse1"), bytes_of("-bsp1"), move into, bytes_of("--"), bytes_of(from.view_of())]
+    let said = std.bytes.Bytes.new()
+    let fine = run_program(argv, NO_7Z, p, mut said, { text => if last_percent(text) is .Some(n) { p.done.store(size / 100u64 * n, .Relaxed) } })?
+    let text = said.view_of()
+    count_nest(nest, p, mut got)?
+    if fine { return }
+    fail std.os.Errno { code: if says(text, "Wrong password") || says(text, "encrypted") { LOCKED } else if says(text, "No space left") || says(text, "not enough space") { std.os.ENOSPC } else { DAMAGED } }
+}
+
+priv fn says(text: [u8], what: str) -> bool { std.bytes.find(text, 0u64, text.len, what) < text.len }
+
+/// The same with `bsdtar`.
+priv fn run_bsdtar(from: std.path.OsPath, nest: std.path.OsPath, p: Progress, mut got: Yield)
+    needs { Sys, std.os.Libc, std.sys.Process, std.tasks.Tasks } fails { std.os.Errno, Stopped }
+{
+    let argv: Vec<std.bytes.Bytes> = [bytes_of("bsdtar"), bytes_of("-x"), bytes_of("-C"), bytes_of(nest.view_of()), bytes_of("-f"), bytes_of(from.view_of())]
+    let said = std.bytes.Bytes.new()
+    let fine = run_program(argv, NO_BSDTAR, p, mut said, { _ => () })?
+    count_nest(nest, p, mut got)?
+    if !fine { fail std.os.Errno { code: DAMAGED } }
+}
+
+/// How often to look, while a program works, at whether it has to stop.
+const LOOK_EVERY: u64 = 100_000_000u64
+
+/// Reads what a program says, which may be nothing for a long time. 0 when it ends, or has to stop.
+fn read_or_stop(mut c: std.sys.ReadPipeChild, mut into: std.bytes.Bytes, p: Progress) -> u64 needs { std.sys.Process } fails { std.sys.IoError } {
+    while !p.stop.load(.Relaxed) {
+        try { return c.read_within(mut into, LOOK_EVERY)? } catch { e => if !(e.kind is .TimedOut) { fail e } }
+    }
+    0u64
+}
+
+/// Runs a program until it ends and keeps the last that it said. Says whether all went well.
+priv fn run_program(argv: Vec<std.bytes.Bytes>, missing: i32, p: Progress, mut said: std.bytes.Bytes, each: |[u8]| -> ())
+    -> bool needs { std.sys.Process } fails { std.os.Errno, Stopped }
+{
+    let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let c = try { std.sys.spawn_stdout_raw(std.sys.RawCommand { argv: argv.clone(), cwd: "" }, opts)? } catch { _ => fail std.os.Errno { code: missing } }
+    let more = true
+    while more && !p.stop.load(.Relaxed) {
+        let from = said.len()
+        more = try { read_or_stop(mut c, mut said, p)? > 0u64 } catch { _ => false }
+        each(said.view_range(from, said.len()))
+        if said.len() > 65_536u64 { said = bytes_of(said.view_range(said.len() - 16_384u64, said.len())) }
+    }
+    if p.stop.load(.Relaxed) {
+        (move c).abort()
+        fail Stopped {}
+    }
+    let end: Option<std.sys.Exit> = try { .Some((move c).close()?) } catch { _ => .None }
+    end is .Some(e) && e is .Code { code: 0u8 }
+}
+
+/// The last "34%" in a text.
+priv fn last_percent(text: [u8]) -> Option<u64> {
+    let .Some(at) = std.bytes.rfind_byte(text, '%') else { return .None }
+    let from = at
+    while from > 0u64 && at - from < 3u64 && text[from - 1u64] >= '0' && text[from - 1u64] <= '9' { from -= 1u64 }
+    if from == at { .None } else { .Some(std.num.min(first_number(text[from..at]), 100u64)) }
+}
+
+/// Counts what a program put in the hidden folder.
+priv fn count_nest(nest: std.path.OsPath, p: Progress, mut got: Yield) needs { Sys, std.os.Libc, std.tasks.Tasks } fails { std.os.Errno } {
+    let dir = std.os.DirFd.open_dir_bytes(nest.view_of())?
+    defer std.os.DirFd.close_quiet(move dir)
+    let w = weigh_dir(dir, p)
+    got.files = w.files
+    got.bytes = w.bytes
+}

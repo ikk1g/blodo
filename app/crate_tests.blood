@@ -1,0 +1,161 @@
+namespace explorer
+
+/// The labels of the menu, with those that are off in brackets.
+priv fn menu_text(a: App) -> str {
+    let out = ""
+    for it in a.menu_items() { out.push(if it.on { "${it.label}, " } else { "(${it.label}), " }) }
+    out
+}
+
+/// Types in the field, in place of what is selected.
+priv fn write_in(mut a: App, text: str) {
+    let _ = a.field.commit(text, 0u64)
+    a.pack_written()
+}
+
+test "taking apart is offered only when all that is selected is an archive" {
+    let a = opened(["carpeta.zip/", "a.zip", "b.tar.gz", "c.txt"])
+    a.pick_only(1u64)
+    assert menu_text(a) == "abrir, extraer aquí, copiar, cortar, pegar, cambiar el nombre, comprimir…, copiar la ruta, tirar a la papelera, "
+    a.pick_toggle(2u64)
+    a.act(.Unpack)
+    // Each one is a job, so one that fails does not hold up the other.
+    assert wishes(mut a) == "extrae /casa/a.zip, extrae /casa/b.tar.gz"
+    a.pick_toggle(3u64)
+    assert menu_text(a) == "abrir, copiar, cortar, pegar, (cambiar el nombre), comprimir…, copiar la ruta, tirar a la papelera, "
+    a.key(.Char { ch: 101u32 }, ui.Mods { cmd: true })
+    assert wishes(mut a) == ""
+    assert said(a) == "no todos son archivos comprimidos"
+    // A folder is not an archive, whatever it is called.
+    a.pick_only(0u64)
+    a.act(.Unpack)
+    assert wishes(mut a) == ""
+    assert said(a) == "eso no es un archivo comprimido"
+}
+
+test "compressing asks for a name, and the one it gives is that of the thing or of its folder" {
+    let a = opened(["fotos/", "informe.final.pdf", "viejo.tar.gz"])
+    let first = ""
+    for i in 0u64..3u64 {
+        a.pick_only(i)
+        a.act(.Pack)
+        assert a.focus is .Field
+        first.push("${a.field.value} [${a.field.selected()}], ")
+        a.cancel()
+        assert a.mode is .Browse
+    }
+    assert first == "fotos.zip [fotos], informe.final.zip [informe.final], viejo.zip [viejo], "
+    a.pick_all()
+    a.key(.Char { ch: 69u32 }, ui.Mods { cmd: true, shift: true })
+    assert a.field.value == "casa.zip"
+    a.accept()
+    assert a.mode is .Browse
+    assert wishes(mut a) == "comprime 3 en casa.zip"
+    // Nothing selected, nothing to ask.
+    a.pick_none()
+    a.act(.Pack)
+    assert a.mode is .Browse
+}
+
+test "the format and the ending of the name go together" {
+    let a = opened(["fotos/"])
+    a.pick_only(0u64)
+    a.start_pack()
+    a.pack_next(false)
+    assert a.field.value == "fotos.tar.zst"
+    // All of the name was selected and still is.
+    assert a.field.selected() == "fotos"
+    a.pack_next(true)
+    a.pack_next(true)
+    assert a.field.value == "fotos.tar.xz"
+    a.pack_as(.TarGz)
+    assert a.field.value == "fotos.tar.gz"
+    assert a.pack_hint() == "se abre en cualquier Linux y en Mac"
+
+    // An ending that is written chooses the format.
+    write_in(mut a, "playa")
+    assert a.field.value == "playa.tar.gz"
+    a.pack_as(.Zip)
+    assert a.field.value == "playa.zip"
+    // What was typed is not selected, so going on typing does not lose it.
+    assert a.field.selected() == ""
+    a.field.select_all()
+    write_in(mut a, "mar.TGZ")
+    assert a.form is .TarGz
+    a.field.select_all()
+    write_in(mut a, "mar.tar")
+    assert a.form is .Tar
+    assert a.pack_hint() == "los junta sin comprimir"
+    a.pack_next(false)
+    assert a.field.value == "mar.zip"
+
+    // Without an ending it gets that of the format.
+    a.field.select_all()
+    write_in(mut a, "mar.v2")
+    a.accept()
+    assert wishes(mut a) == "comprime 1 en mar.v2.zip"
+}
+
+test "the card says what is wrong with a name, and waits for another" {
+    let a = opened(["fotos/", "fotos.zip"])
+    a.pick_only(0u64)
+    a.act(.Pack)
+    assert a.pack_hint() == "ya hay uno que se llama así: este llevará un número"
+    for (text, why) in [("", "escribe un nombre"), (".zip", "escribe un nombre"), ("a/b.zip", "el nombre no puede llevar /"), ("..", "se abre en cualquier ordenador")] {
+        a.field.select_all()
+        if text.len == 0u64 { a.field.set("") } else { write_in(mut a, text) }
+        assert a.pack_hint() == why
+    }
+    a.field.set("a/b.zip")
+    a.focus = .Keep
+    a.accept()
+    assert wishes(mut a) == ""
+    assert a.mode is .Pack { .. }
+    assert a.focus is .Field
+    // The format is remembered for the next one.
+    a.pack_as(.TarZst)
+    a.cancel()
+    a.act(.Pack)
+    assert a.field.value == "fotos.tar.zst"
+}
+
+test "what is compressed is what was selected when it was asked" {
+    let a = opened(["a", "b", "c"])
+    a.pick_only(0u64)
+    a.act(.Pack)
+    // Meanwhile a copy ends, and what it left here is selected.
+    let _ = a.hear(.Done { id: 9u64, outcome: Outcome { text: "copiado", bad: false, undo: .Copy { paths: [path("/casa/c")] }, dir: path("/casa"), names: [bytes_of(b"c")] } })
+    answer(mut a, "/casa", ["a", "b", "c"], 1)
+    assert screen(a) == "a b [c]"
+    a.wants.clear()
+    a.accept()
+    assert a.wants[0u64] is .Do { task } && task.job is .Pack { base, ways, .. } && base == path("/casa") && ways.len() == 1u64 && std.bytes.eq(ways[0u64].view_of(), b"a")
+}
+
+test "a long name leaves room for the ending" {
+    let long = ""
+    for _i in 0u64..85u64 { long.push("ñu") }
+    let a = opened([long])
+    a.pick_only(0u64)
+    a.act(.Pack)
+    a.pack_as(.TarZst)
+    assert a.field.value.len <= 255u64
+    assert a.pack_hint() == "el más rápido, y ocupa poco"
+}
+
+test "each place of the card does its own" {
+    let formats = ""
+    let x: f32 = 0.0
+    while x < 460.0 {
+        let s = crate_spot(x, 120.0)
+        let one = if s is .Format { ix } { "$ix" } else { "-" }
+        if !std.text.ends_with(formats, one) { formats.push(one) }
+        x += 1.0
+    }
+    assert formats == "-0-1-2-3-"
+    assert crate_spot(400.0, 200.0) is .Accept
+    assert crate_spot(250.0, 200.0) is .Cancel
+    assert crate_spot(20.0, 20.0) is .Blank
+    assert crate_spot(-1.0, 20.0) is .Outside
+    assert crate_spot(20.0, 400.0) is .Outside
+}

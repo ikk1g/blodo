@@ -136,7 +136,7 @@ priv fn is_useful(m: Mount) -> bool {
 fn fullness(path: std.path.OsPath) -> Option<(u64, u64)> needs { Sys } {
     let st = StatVfs {}
     let ok = try { let _ = Sys.statvfs(c_path(path.view_of()).view_of(), mut st)?; true } catch { _ => false }
-    if ok { .Some(((st.blocks - st.bfree) * st.frsize, st.bavail * st.frsize)) } else { .None }
+    if ok { .Some((st.used(), st.free())) } else { .None }
 }
 
 /// Asks each disk how full it is. A disk that does not answer is left out, and servers are not asked.

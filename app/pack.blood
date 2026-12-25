@@ -1,0 +1,1107 @@
+/// Making an archive out of files. Threads read and compress stretches of it in any order, and each
+/// is written once it is known where it goes, so every core works and the archive still comes out
+/// the same every time.
+namespace explorer
+
+/// The archives that can be made. The end of the name says which.
+@derive(Copy, Eq)
+pub enum Form { Zip, Tar, TarGz, TarZst, TarXz }
+
+priv const ENDINGS: [(str, Form); 8] = [
+    (".zip", .Zip), (".tar.zst", .TarZst), (".tar.gz", .TarGz), (".tar.xz", .TarXz),
+    (".tar", .Tar), (".tzst", .TarZst), (".tgz", .TarGz), (".txz", .TarXz),
+]
+
+/// The archive that a file with this name would be, if it is one that can be made.
+pub fn form_of(name: [u8]) -> Option<Form> {
+    for e in ENDINGS { if ends_like(name, e.0) { return .Some(e.1) } }
+    .None
+}
+
+/// Whether `name` ends in `end`, in capitals or not, and has something before it.
+fn ends_like(name: [u8], end: str) -> bool {
+    if name.len <= end.len { return false }
+    for i in 0u64..end.len { if lower(name[name.len - end.len + i]) != end.byte(i) { return false } }
+    true
+}
+
+/// One thing that goes in an archive.
+@derive(Copy)
+struct Thing {
+    /// Where its way starts in `Load.ways`.
+    at: u64
+    len: u32
+    mode: u32
+    /// Of a link, how long is what it says.
+    size: u64
+    secs: i64
+    /// Where what a link says starts in `Load.leads`.
+    lead: u64
+}
+
+/// All that goes in an archive, each folder before what is in it.
+struct Load {
+    /// The way to each thing from the folder everything is in. A zero follows each one.
+    ways: std.bytes.Bytes = std.bytes.Bytes.new()
+    leads: std.bytes.Bytes = std.bytes.Bytes.new()
+    items: Vec<Thing> = []
+}
+
+fn Load.way(l: Load, i: u64) -> [u8] { l.ways.view_range(l.items[i].at, l.items[i].at + l.items[i].len.to_u64()) }
+/// The same with its zero, for the system.
+priv fn Load.path(l: Load, i: u64) -> [u8] { l.ways.view_range(l.items[i].at, l.items[i].at + l.items[i].len.to_u64() + 1u64) }
+fn Load.lead(l: Load, i: u64) -> [u8] { l.leads.view_range(l.items[i].lead, l.items[i].lead + l.items[i].size) }
+
+fn Thing.is_dir(it: Thing) -> bool { (it.mode & S_IFMT) == S_IFDIR }
+fn Thing.is_link(it: Thing) -> bool { (it.mode & S_IFMT) == S_IFLNK }
+/// How many bytes there are to read.
+fn Thing.bytes(it: Thing) -> u64 { if (it.mode & S_IFMT) == S_IFREG { it.size } else { 0u64 } }
+
+fn Load.bytes(l: Load) -> u64 {
+    let sum: u64 = 0u64
+    for it in l.items { sum = sum.saturating_add(it.bytes()) }
+    sum
+}
+
+priv fn Load.add(mut l: Load, way: std.bytes.Bytes, name: [u8], st: std.sys.CStat, lead: [u8]) {
+    let at = l.ways.len()
+    l.ways.push_bytes(way.view_of())
+    if way.len() > 0u64 && name.len > 0u64 { l.ways.push_byte('/') }
+    l.ways.push_bytes(name)
+    let mode = std.sys.stat_mode(st).to_u32()
+    let size = if (mode & S_IFMT) == S_IFREG { std.sys.stat_size(st).to_u64() } else { lead.len }
+    l.items.push(Thing { at, len: (l.ways.len() - at).to_u32(), mode, size, secs: std.sys.stat_mtime(st).sec, lead: l.leads.len() })
+    l.ways.push_byte(0u8)
+    l.leads.push_bytes(lead)
+}
+
+/// Puts what `other` has after what `l` has.
+fn Load.append(mut l: Load, other: Load) {
+    let at = l.ways.len()
+    let lead = l.leads.len()
+    l.ways.push_bytes(other.ways.view_of())
+    l.leads.push_bytes(other.leads.view_of())
+    for it in other.items {
+        let moved = it
+        moved.at += at
+        moved.lead += lead
+        l.items.push(moved)
+    }
+}
+
+/// What one thread found: a heap for each folder it went through, with the folder and its files.
+priv struct Stock { heaps: Vec<Heap> = [], h: Haul = Haul {}, me: u32, buf: std.bytes.Bytes = std.bytes.Bytes.zeroed(4_096u64) }
+priv struct Heap { way: std.bytes.Bytes, load: Load = Load {} }
+
+/// How many of the things chosen one thread looks at in one go.
+priv const SOME: u64 = 256u64
+
+/// All there is in `ways`, which go from the folder `top`. What cannot be read is left out, and `h`
+/// says so.
+fn take_stock(top: std.os.DirFd, ways: Vec<std.bytes.Bytes>, turning: bool, p: Progress, mut h: Haul) -> Load
+    needs { Sys, std.os.Libc, std.tasks.Tasks } fails { Stopped }
+{
+    let first: Vec<Nook> = []
+    let some = Listing {}
+    for i in 0u64..ways.len() {
+        some.push(ways[i].view_of(), 0u8)
+        if some.len() < SOME && i + 1u64 < ways.len() { continue }
+        first.push(Nook { some: .Some(std.mem.replace(mut some, Listing {})) })
+    }
+    if first.len() == 0u64 { return Load {} }
+    let trail = Trail.of(move first)
+    defer Trail.end(move trail)
+    let me = Sys.getuid()
+    let hands = Vec.from_fn<Stock>(hands_for(turning), { _ => Stock { me } })
+    std.tasks.par_for_chunks_mut<Stock>(mut hands[0u64..hands.len()], 1u64, |_c: u64, mut part: [Stock]| -> () {
+        while trail.next() is .Some(n) {
+            let inner: Vec<Nook> = []
+            if !p.stop.load(.Relaxed) { part[0u64].look_in(top, n, turning, mut inner) }
+            trail.step(move inner)
+        }
+    })
+    p.check()?
+    let all: Vec<Heap> = []
+    for s in move hands {
+        let Stock { heaps, h: had, .. } = move s
+        for x in move heaps { all.push(move x) }
+        h.skipped += had.skipped
+        if h.missed == 0u64 && had.missed > 0u64 {
+            h.miss = had.miss.clone()
+            h.miss_code = had.miss_code
+        }
+        h.missed += had.missed
+    }
+    all.sort_by({ a, b => std.bytes.cmp(a.way.view_of(), b.way.view_of()) })
+    let out = Load {}
+    for x in all { out.append(x.load) }
+    out
+}
+
+priv fn Stock.look_in(mut me: Stock, top: std.os.DirFd, n: Nook, turning: bool, mut inner: Vec<Nook>) needs { Sys, std.os.Libc } {
+    let heap = Heap { way: n.way.clone() }
+    if n.some is .Some(list) {
+        for i in 0u64..list.len() { me.look_at(top, n, list.name(i), mut heap.load, mut inner) }
+    } else {
+        let code = try {
+            let dir = open_way(top, n.way, 0u64)?
+            defer std.os.DirFd.close_quiet(move dir)
+            let l = read_names(dir, { => true })?
+            heap.load.add(n.way, b"", dir.borrow().fstat()?, b"")
+            let order = Vec.from_fn<u32>(l.len(), { i => i.to_u32() })
+            // A disk that turns goes one way only. For the rest, names that look alike go together,
+            // since what is in them often does too.
+            if turning { order.sort_by({ a, b => l.spot[a.to_u64()].cmp(l.spot[b.to_u64()]) }) }
+            else { order.sort_by({ a, b => std.bytes.cmp(l.name(a.to_u64()), l.name(b.to_u64())) }) }
+            for i in order {
+                if l.is_dir(i.to_u64()) { inner.push(n.inside(l.name(i.to_u64()))) } else { me.look_at(dir, n, l.name(i.to_u64()), mut heap.load, mut inner) }
+            }
+            0
+        } catch { e => e.code }
+        if code != 0 { me.h.leave_out(last_part(n.way.view_of()), code) }
+    }
+    me.heaps.push(move heap)
+}
+
+/// Adds the entry `name` of the folder `dir`, or leaves it for later if it is a folder too.
+priv fn Stock.look_at(mut me: Stock, dir: std.os.DirFd, n: Nook, name: [u8], mut to: Load, mut inner: Vec<Nook>) needs { Sys, std.os.Libc } {
+    let code = try {
+        let st = dir.fstatat_bytes(name, std.os.AT_SYMLINK_NOFOLLOW)?
+        let mode = std.sys.stat_mode(st).to_u32()
+        let kind = mode & S_IFMT
+        if kind == S_IFDIR { inner.push(n.inside(name)) }
+        else if kind == S_IFREG {
+            // Asking whether each one can be read would take as long as this, so only when it may not.
+            let sure = if std.sys.stat_uid(st) == me.me { 0o400u32 } else { 0o004u32 }
+            if me.me != 0u32 && (mode & sure) == 0u32 { let _ = Sys.faccessat(dir.raw_fd(), c_path(name).view_of(), R_OK, 0)? }
+            to.add(n.way, name, st, b"")
+        } else if kind == S_IFLNK {
+            let len = Sys.readlinkat(dir.raw_fd(), c_path(name).view_of(), mut me.buf.slice_mut(0u64, 4_096u64))?
+            to.add(n.way, name, st, me.buf.view_range(0u64, len.to_u64()))
+        } else { me.h.skipped += 1u64 }
+        0
+    } catch { e => e.code }
+    if code != 0 { me.h.leave_out(last_part(name), code) }
+}
+
+priv const R_OK: i32 = 4
+
+/// The CRC-32 of two stretches put together, from that of each and how long the second is.
+fn crc_join(a: u32, b: u32, len: u64) -> u32 {
+    // Moving on by a byte is multiplying by x^8. The highest bit is the 1.
+    let by: u32 = 0x8000_0000u32
+    let step: u32 = 0x0080_0000u32
+    let left = len
+    while left > 0u64 {
+        if (left & 1u64) == 1u64 { by = crc_times(by, step) }
+        step = crc_times(step, step)
+        left >>= 1u64
+    }
+    crc_times(by, a) ^ b
+}
+
+/// The product of two polynomials, modulo that of CRC-32.
+@overflow(wrap)
+priv fn crc_times(a: u32, b: u32) -> u32 {
+    let sum: u32 = 0u32
+    let left = a
+    let part = b
+    while left != 0u32 {
+        if (left & 0x8000_0000u32) != 0u32 { sum ^= part }
+        left <<= 1u32
+        part = (part >> 1u32) ^ (if (part & 1u32) == 1u32 { 0xEDB8_8320u32 } else { 0u32 })
+    }
+    sum
+}
+
+// Making it.
+
+/// How much of a zip or of a tar goes in each stretch. The more, the smaller the archive, and the
+/// more memory it takes.
+priv const STRETCH: u64 = 1_048_576u64
+/// The same for zstd, which looks further back.
+priv const LONG_STRETCH: u64 = 4_194_304u64
+priv const LEVEL: u8 = 6u8
+
+/// A stretch of a zip: `count` whole files from `first` on, or with no count the bytes of `first`
+/// from `from` to `to`, which are its last ones if `last`.
+@derive(Copy)
+priv struct Unit { first: u64, count: u64 = 0u64, from: u64 = 0u64, to: u64 = 0u64, last: bool = false }
+
+/// What the list at the end of a zip says of one file.
+@derive(Copy)
+priv struct Filed {
+    /// Where it starts, or `NOWHERE` if it could not be read.
+    at: u64 = NOWHERE
+    size: u64 = 0u64
+    packed: u64 = 0u64
+    crc: u32 = 0u32
+    /// As it is, not compressed.
+    plain: bool = true
+}
+
+priv const NOWHERE: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
+
+/// A stretch of the archive that is ready to be written, or about to be made.
+priv struct Slip {
+    n: u64 = 0u64
+    /// What to write is here, or in `sink` if there is anything in it.
+    out: Vec<u8> = []
+    sink: deflate.Sink = deflate.Sink.new()
+    /// How much went in, and its CRC.
+    raw: u64 = 0u64
+    crc: u32 = 0u32
+    /// What came of each file in it, counting from where the stretch starts.
+    filed: Vec<Filed> = []
+    /// Files that could not be read, and why.
+    missed: Vec<(u64, i32)> = []
+}
+
+priv fn Slip.view(s: Slip) -> [u8] { if s.sink.used > 0u64 { s.sink.bytes[0u64..s.sink.used] } else { s.out[0u64..s.out.len()] } }
+
+/// Where what is ready waits for what goes before it, and what is known of the archive so far.
+priv struct Rack {
+    ready: Vec<Option<Slip>>
+    next: u64 = 0u64
+    /// Where the next one goes.
+    at: u64 = 0u64
+    raw: u64 = 0u64
+    crc: u32 = 0u32
+    filed: Vec<Filed> = []
+    /// The file that is coming in several stretches.
+    big: Filed = Filed {}
+    /// The last file that could not be read, and the last one that was told about.
+    lost: u64 = NOWHERE
+    told: u64 = NOWHERE
+    h: Haul
+    code: i32 = 0
+}
+
+/// What those that make an archive have in common.
+priv struct Press {
+    load: Load
+    form: Form
+    zone: Zone
+    /// The stretches of a zip.
+    units: Vec<Unit> = []
+    /// Where each thing starts in a tar, and where they end.
+    spots: Vec<u64> = []
+    total: u64 = 0u64
+    stretch: u64 = STRETCH
+    count: u64 = 0u64
+    /// The files are in a disk that turns, so only one thread reads at a time, and in order.
+    turning: bool
+    turn: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
+    spare: std.sync.Channel<Slip> = std.sync.Channel.unbounded<Slip>()
+    rack: std.sync.Mutex<Rack>
+    broken: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+}
+
+/// One of them, with the memory that it uses again and again.
+priv struct Presser {
+    raw: Vec<u8>
+    head: Vec<u8> = []
+    /// How much of each file of the stretch is in `raw`, or -1 for one that could not be read.
+    got: Vec<i64> = []
+    flate: std.compress.deflate.CompressScratch = std.compress.deflate.CompressScratch.new()
+    part: deflate.Scratch = deflate.Scratch.new()
+    zstd: std.compress.zstd.CompressScratch = std.compress.zstd.CompressScratch.new()
+}
+
+/// The most that is put in an archive: 70 TB. More than that is a file that says so, not one that is.
+priv const PACK_MOST: u64 = 0x4000_0000_0000u64
+
+/// Puts what `ways` lead to in an archive called `name`. All of them are in the folder `base`, where
+/// the archive goes too.
+priv fn pack(base: std.path.OsPath, ways: Vec<std.bytes.Bytes>, name: [u8], p: Progress) -> Outcome
+    needs { Sys, std.os.Libc, std.sys.FsSys, std.sys.Clock, std.sys.Process, std.tasks.Tasks }
+{
+    if name_problem(name) is .Some(why) { return bad(why.clone()) }
+    let .Some(form) = form_of(name) else { return bad("no se puede comprimir así: el nombre tiene que acabar en .zip, .tar.zst, .tar.gz o .tar.xz") }
+    let h = Haul {}
+    let sizes = (0u64, 0u64)
+    let draft = std.bytes.Bytes.new()
+    let code: i32 = 0
+    try {
+        let top = std.os.DirFd.open_dir_bytes(base.view_of())?
+        defer std.os.DirFd.close_quiet(move top)
+        let turning = turns(top)
+        let along = go_along(ways)
+        let few: Vec<std.bytes.Bytes> = []
+        for i in 0u64..ways.len() { if !along[i] { few.push(ways[i].clone()) } }
+        let load = take_stock(top, few, turning, p, mut h)?
+        if load.items.len() == 0u64 { return bad("no hay nada que comprimir${h.missed_text()}") }
+        if load.bytes() > PACK_MOST { fail std.os.Errno { code: std.os.EFBIG } }
+        let out = start_draft(top, name, mut draft)?
+        let done = try {
+            sizes = if form == .TarXz { press_through_xz(move load, top, out, p, mut h)? } else { press_all(move load, form, turning, top, out, p, mut h)? }
+            true
+        } catch {
+            Stopped {} => false
+            std.os.Errno { code: why } => {
+                code = why
+                false
+            }
+        }
+        if done { std.os.close(move out)? } else { std.os.close_quiet(move out) }
+        if !done && code == 0 { fail Stopped {} }
+    } catch {
+        Stopped {} => {
+            drop_draft(base, draft)
+            return Outcome { text: "parado: no se ha comprimido nada" }
+        }
+        std.os.Errno { code: why } => code = why
+    }
+    let at: Option<std.path.OsPath> = if code != 0 { .None } else {
+        try { .Some(move_into(base.join(draft.view_of()), base, name, false)?) } catch { e => {
+            code = e.code
+            .None
+        } }
+    }
+    let .Some(to) = move at else {
+        drop_draft(base, draft)
+        return bad("no se pudo comprimir: ${reason(code)}")
+    }
+    Outcome {
+        text: "${shown_name(leaf(to))}: ${size_text(sizes.0)} en ${size_text(sizes.1)}${h.missed_text()}"
+        bad: h.missed > 0u64
+        undo: .Copy { paths: [to.clone()] }
+        dir: base.clone()
+        names: [bytes_of(leaf(to))]
+    }
+}
+
+/// Makes a file in `dir` for what will be called `name` once it is whole. Until then it is hidden.
+priv fn start_draft(dir: std.os.DirFd, name: [u8], mut draft: std.bytes.Bytes) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+    for n in 1u64..1_000u64 {
+        let own = draft_name(name, n)
+        let code = try {
+            let fd = dir.open_at_bytes(own.view_of(), std.os.O_RDWR | std.os.O_CREAT | std.os.O_EXCL | std.os.O_CLOEXEC, 0o666u32)?
+            draft = move own
+            return fd
+        } catch { e => e.code }
+        if code != std.os.EEXIST { fail std.os.Errno { code } }
+    }
+    fail std.os.Errno { code: std.os.EEXIST }
+}
+
+/// ".fotos.zip.parte"
+priv fn draft_name(name: [u8], n: u64) -> std.bytes.Bytes {
+    let own = std.bytes.Bytes.new()
+    own.push_byte('.')
+    own.push_bytes(fitted(name, 1u64, true, LONGEST - 16u64).view_of())
+    own.push_str(".parte")
+    numbered(own.view_of(), n, true)
+}
+
+priv fn drop_draft(base: std.path.OsPath, draft: std.bytes.Bytes) needs { Sys } {
+    if draft.len() == 0u64 { return }
+    let _ = try { let _ = Sys.unlink(c_path(base.join(draft.view_of()).view_of()).view_of())?; true } catch { _ => false }
+}
+
+/// Makes the archive with every core, and says how much went in and how much came out.
+priv fn press_all(move load: Load, form: Form, turning: bool, top: std.os.DirFd, out: std.os.Fd, p: Progress, mut h: Haul) -> (u64, u64)
+    needs { Sys, std.os.Libc, std.sys.Clock, std.tasks.Tasks } fails { std.os.Errno, Stopped }
+{
+    let bytes = load.bytes()
+    let from: u64 = 0u64
+    if form == .TarGz {
+        // The date is left out, so that the same files always make the same archive.
+        let start: [u8; 10] = [0x1Fu8, 0x8B, 8, 0, 0, 0, 0, 0, 0, 3]
+        write_all_at(out, start, 0u64)?
+        from = 10u64
+    }
+    let n = std.num.min(std.num.max(std.os.cpu_count(), 1u64), 32u64)
+    let slips = n * 2u64 + 1u64
+    let w = Press { load: move load, form, turning, zone: Zone.load(std.sys.Clock.wall().ns / 1_000_000_000)
+        rack: std.sync.Mutex.new(Rack { ready: Vec.from_fn<Option<Slip>>(slips, { _ => .None }), at: from, h: std.mem.replace(mut h, Haul {}) }) }
+    w.plan()
+    p.total.store(if form == .Zip { bytes } else { w.total }, .Relaxed)
+    for _ in 0u64..slips { let _ = w.spare.send(Slip {}) }
+    let hands = Vec.from_fn<Presser>(n, { _ => Presser { raw: Vec.filled<u8>(w.stretch, 0u8) } })
+    std.tasks.par_for_chunks_mut<Presser>(mut hands[0u64..n], 1u64, |_c: u64, mut part: [Presser]| -> () { part[0u64].work(w, top, out, p) })
+    let Press { load: all, zone, spare, rack, turn, .. } = move w
+    std.sync.Channel.release(move spare)
+    let _ = std.sync.Mutex.into_inner(move turn)
+    let Rack { at, raw, crc, filed, h: had, code, .. } = std.sync.Mutex.into_inner(move rack)
+    h = move had
+    p.check()?
+    if code != 0 { fail std.os.Errno { code } }
+    let tail: Vec<u8> = []
+    if form == .Zip { zip_tail(mut tail, all, filed, at, zone) }
+    if form == .TarGz {
+        // An empty last block, and what a reader checks.
+        put2(mut tail, 3u32)
+        put4(mut tail, crc)
+        put4(mut tail, (raw & 0xFFFF_FFFFu64).to_u32())
+    }
+    write_all_at(out, tail[0u64..tail.len()], at)?
+    (bytes, at + tail.len())
+}
+
+/// Works out the stretches.
+priv fn Press.plan(mut w: Press) {
+    if w.form == .Zip {
+        let from: u64 = 0u64
+        let sum: u64 = 0u64
+        for i in 0u64..w.load.items.len() {
+            let size = w.load.items[i].bytes()
+            if i > from && (sum + size > STRETCH || i - from >= SOME) {
+                w.units.push(Unit { first: from, count: i - from })
+                from = i
+                sum = 0u64
+            }
+            sum += size
+            if size <= STRETCH { continue }
+            let at: u64 = 0u64
+            while at < size {
+                let to = std.num.min(at + STRETCH, size)
+                w.units.push(Unit { first: i, from: at, to, last: to == size })
+                at = to
+            }
+            from = i + 1u64
+            sum = 0u64
+        }
+        if from < w.load.items.len() { w.units.push(Unit { first: from, count: w.load.items.len() - from }) }
+        w.count = w.units.len()
+        return
+    }
+    if w.form == .TarZst { w.stretch = LONG_STRETCH }
+    w.spots = tar_spots(w.load)
+    w.total = tar_length(w.spots)
+    w.count = (w.total + w.stretch - 1u64) / w.stretch
+}
+
+/// Makes stretches until there are none left, or somebody cannot go on.
+priv fn Presser.work(mut me: Presser, w: Press, top: std.os.DirFd, out: std.os.Fd, p: Progress) needs { Sys, std.os.Libc } {
+    while !w.broken.load(.Relaxed) {
+        let next: Option<Slip> = try { .Some(w.spare.recv()?) } catch { _ => .None }
+        let .Some(s) = move next else { return }
+        s.out.truncate(0u64)
+        s.sink.used = 0u64
+        s.raw = 0u64
+        s.filed.truncate(0u64)
+        s.missed.truncate(0u64)
+        s.n = w.turn.with({ mut n =>
+            let mine = n
+            if mine < w.count {
+                n += 1u64
+                if w.turning { me.read(w, mine, top, mut s) }
+            }
+            mine
+        })
+        if s.n >= w.count {
+            // For whoever else is waiting for one.
+            let _ = w.spare.send(move s)
+            return
+        }
+        if !w.turning { me.read(w, s.n, top, mut s) }
+        me.press(w, mut s)
+        let code = try { w.hand_in(move s, out, p)?; 0 } catch { e => e.code }
+        if code != 0 { w.rack.with({ mut r => r.code = code }) }
+        if code != 0 || p.stop.load(.Relaxed) {
+            w.broken.store(true, .Relaxed)
+            w.spare.close()
+        }
+    }
+}
+
+/// Reads what goes in stretch `n` into `raw`.
+priv fn Presser.read(mut me: Presser, w: Press, n: u64, top: std.os.DirFd, mut s: Slip) needs { Sys, std.os.Libc } {
+    if w.form != .Zip {
+        let from = n * w.stretch
+        let to = std.num.min(from + w.stretch, w.total)
+        lay_tar(w.load, w.spots, from, to, top, mut me.raw, mut me.head, mut s.missed)
+        s.raw = to - from
+        return
+    }
+    let u = w.units[n]
+    if u.count == 0u64 {
+        let code = try {
+            s.raw = read_part(top, w.load.path(u.first), u.from, mut me.raw.slice_mut(0u64, u.to - u.from))?
+            if s.raw < u.to - u.from { SHRANK } else { 0 }
+        } catch { e => e.code }
+        if code != 0 { s.missed.push((u.first, code)) }
+        return
+    }
+    me.got.truncate(0u64)
+    for i in u.first..u.first + u.count {
+        let size = w.load.items[i].bytes()
+        let got: i64 = if size == 0u64 { 0 } else {
+            try { read_part(top, w.load.path(i), 0u64, mut me.raw.slice_mut(s.raw, s.raw + size))?.to_i64() } catch { e => {
+                s.missed.push((i, e.code))
+                -1
+            } }
+        }
+        me.got.push(got)
+        if got >= 0 && got.to_u64() < size { s.missed.push((i, SHRANK)) }
+        if got > 0 { s.raw += got.to_u64() }
+    }
+}
+
+/// Reads a file from `from` on, until `into` is full or the file ends. `path` ends with a zero.
+fn read_part(top: std.os.DirFd, path: [u8], from: u64, mut into: [u8]) -> u64 needs { Sys, std.os.Libc } fails { std.os.Errno } {
+    let how = OpenHow { flags: (std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.O_NONBLOCK | O_NOFOLLOW).to_u64(), resolve: NO_LINKS | BENEATH }
+    let fd = std.os.from_raw(Sys.openat2(SYS_OPENAT2, top.raw_fd().to_i64(), path, how, 24u64)?.to_i32())
+    defer std.os.close_quiet(move fd)
+    let done: u64 = 0u64
+    let len = into.len
+    while done < len {
+        let n = fd.pread(mut into[done..len], from + done)?
+        if n == 0u64 { break }
+        done += n
+    }
+    done
+}
+
+/// Turns what was read into what goes in the archive.
+priv fn Presser.press(mut me: Presser, w: Press, mut s: Slip) {
+    if w.form == .Tar { return me.pass(mut s) }
+    if w.form == .TarZst {
+        let _ = std.compress.zstd.compress_with_scratch_into(me.raw[0u64..s.raw], mut me.zstd, mut s.out)
+        return
+    }
+    s.crc = std.hash.crc32(me.raw[0u64..s.raw])
+    if w.form == .TarGz {
+        let _ = deflate.part_into(me.raw[0u64..s.raw], LEVEL, mut me.part, mut s.sink)
+        return
+    }
+    let u = w.units[s.n]
+    if u.count > 0u64 { return me.press_files(w, u, mut s) }
+    if is_dense(w.load.way(u.first)) { return me.pass(mut s) }
+    if u.last { let _ = std.compress.deflate.deflate_level_with_scratch_into(me.raw[0u64..s.raw], LEVEL, mut me.flate, mut s.out) }
+    else { let _ = deflate.part_into(me.raw[0u64..s.raw], LEVEL, mut me.part, mut s.sink) }
+}
+
+/// What was read goes as it is. The memory it is in changes hands, so nothing is copied.
+priv fn Presser.pass(mut me: Presser, mut s: Slip) {
+    let room = me.raw.len()
+    std.mem.swap(mut me.raw, mut s.sink.bytes)
+    s.sink.used = s.raw
+    if me.raw.len() < room { me.raw = Vec.filled<u8>(room, 0u8) }
+}
+
+/// Some whole files of a zip, each after its header.
+priv fn Presser.press_files(mut me: Presser, w: Press, u: Unit, mut s: Slip) {
+    let from: u64 = 0u64
+    for k in 0u64..u.count {
+        if me.got[k] < 0 {
+            s.filed.push(Filed {})
+            continue
+        }
+        let i = u.first + k
+        let len = me.got[k].to_u64()
+        let is_link = w.load.items[i].is_link()
+        let raw: [u8] = if is_link { w.load.lead(i) } else { me.raw[from..from + len] }
+        from += len
+        let f = Filed { at: s.out.len(), size: raw.len, crc: std.hash.crc32(raw) }
+        zip_head(mut s.out, w.load, i, f, w.zone)
+        let start = s.out.len()
+        if raw.len > 0u64 && !is_link && !is_dense(w.load.way(i)) {
+            let _ = std.compress.deflate.deflate_level_with_scratch_into(raw, LEVEL, mut me.flate, mut s.out)
+            f.plain = s.out.len() - start >= raw.len
+            if f.plain { s.out.truncate(start) }
+        }
+        if f.plain { s.out.push_bytes(raw) }
+        f.packed = s.out.len() - start
+        zip_head_fix(mut s.out, f)
+        s.filed.push(f)
+    }
+}
+
+/// What is already compressed. Doing it again takes long and gains nothing.
+priv const DENSE: [str; 46] = [
+    "jpg", "jpeg", "png", "gif", "webp", "avif", "heic", "jxl", "mp4", "m4v", "mkv", "webm", "mov", "avi", "wmv", "mpg",
+    "mp3", "m4a", "aac", "ogg", "opus", "flac", "wma", "zip", "rar", "7z", "gz", "tgz", "bz2", "xz", "txz", "zst", "tzst",
+    "lz4", "br", "docx", "xlsx", "pptx", "odt", "ods", "epub", "jar", "apk", "cbz", "deb", "rpm",
+]
+priv const DENSE_WORDS: [u64; 46] = dense_words()
+
+priv fn dense_words() -> [u64; 46] {
+    let out = [0u64; 46]
+    for i in 0u64..46u64 {
+        let ext = DENSE[i]
+        for k in 0u64..8u64 { out[i] = (out[i] << 8u64) | (if k < ext.len { ext.byte(k).to_u64() } else { 0u64 }) }
+    }
+    out
+}
+
+priv fn is_dense(way: [u8]) -> bool {
+    let word = kind_word(last_part(way))
+    if word == 0u64 { return false }
+    for w in DENSE_WORDS { if w == word { return true } }
+    false
+}
+
+/// Leaves a stretch in the rack, and writes all those that can go now.
+priv fn Press.hand_in(w: Press, move s: Slip, out: std.os.Fd, p: Progress) needs { std.os.Libc } fails { std.os.Errno } {
+    w.rack.with({ mut r =>
+        let i = s.n % r.ready.len()
+        r.ready[i] = .Some(move s)
+    })
+    while w.rack.with({ mut r => r.place(w) }) is .Some(x) {
+        write_all_at(out, x.slip.view(), x.at)?
+        if x.begun is .Some(f) {
+            let head: Vec<u8> = []
+            zip_head(mut head, w.load, x.whose, f, w.zone)
+            write_all_at(out, head[0u64..head.len()], f.at)?
+        }
+        let _ = p.done.fetch_add(x.slip.raw, .Relaxed)
+        let _ = w.spare.send(move x.slip)
+    }
+}
+
+/// The next stretch and where it goes. With `begun` it was the last of file `whose`, and now what
+/// goes before that file is known.
+priv struct Placed { slip: Slip, at: u64, begun: Option<Filed> = .None, whose: u64 = 0u64 }
+
+priv fn Rack.place(mut r: Rack, w: Press) -> Option<Placed> {
+    let i = r.next % r.ready.len()
+    let .Some(s) = r.ready[i].take() else { return .None }
+    r.next += 1u64
+    for m in s.missed {
+        // One that got shorter is in the archive, as far as it went.
+        if m.1 != SHRANK { r.lost = m.0 }
+        if m.0 == r.told { continue }
+        r.told = m.0
+        r.h.leave_out(last_part(w.load.way(m.0)), m.1)
+    }
+    let len = s.view().len
+    let begun: Option<Filed> = .None
+    let whose: u64 = 0u64
+    if w.form == .TarGz {
+        r.crc = crc_join(r.crc, s.crc, s.raw)
+        r.raw += s.raw
+    }
+    if w.form == .Zip {
+        let u = w.units[s.n]
+        whose = u.first
+        if u.count > 0u64 {
+            for f in s.filed {
+                let moved = f
+                if moved.at != NOWHERE { moved.at += r.at }
+                r.filed.push(moved)
+            }
+        } else {
+            if u.from == 0u64 {
+                r.big = Filed { at: r.at, plain: is_dense(w.load.way(u.first)) }
+                // Its header is written last, when all that it says is known.
+                r.at += zip_head_length(w.load, u.first)
+            }
+            r.big.crc = crc_join(r.big.crc, s.crc, s.raw)
+            r.big.size += s.raw
+            r.big.packed += len
+            if u.last {
+                // One that could not be read whole stays where it is, but nobody will look for it.
+                if r.lost != u.first { begun = .Some(r.big) }
+                r.filed.push(if r.lost != u.first { r.big } else { Filed {} })
+            }
+        }
+    }
+    let at = r.at
+    r.at += len
+    .Some(Placed { slip: move s, at, begun, whose })
+}
+
+fn write_all_at(out: std.os.Fd, bytes: [u8], at: u64) needs { std.os.Libc } fails { std.os.Errno } {
+    let done: u64 = 0u64
+    while done < bytes.len { done += out.pwrite(bytes[done..bytes.len], at + done)? }
+}
+
+fn put2(mut out: Vec<u8>, v: u32) {
+    out.push((v & 0xFFu32).to_u8())
+    out.push(((v >> 8u32) & 0xFFu32).to_u8())
+}
+
+fn put4(mut out: Vec<u8>, v: u32) {
+    put2(mut out, v & 0xFFFFu32)
+    put2(mut out, v >> 16u32)
+}
+
+fn put8(mut out: Vec<u8>, v: u64) {
+    put4(mut out, (v & 0xFFFF_FFFFu64).to_u32())
+    put4(mut out, (v >> 32u64).to_u32())
+}
+
+// The zip format, as PKWARE's APPNOTE describes it.
+
+/// From this size on a file needs the long kind of header. It is a little less than what fits in
+/// the short one, since a file that does not compress comes out a little longer.
+priv const WIDE: u64 = 0xFF00_0000u64
+priv const FULL4: u32 = 0xFFFF_FFFFu32
+
+priv fn Load.is_wide(l: Load, i: u64) -> bool { l.items[i].bytes() >= WIDE }
+
+/// Whether the date fits in the extra field that has it to the second.
+priv fn has_stamp(secs: i64) -> bool { secs >= -2_147_483_648 && secs <= 2_147_483_647 }
+
+priv fn zip_name_length(l: Load, i: u64) -> u64 { l.items[i].len.to_u64() + (if l.items[i].is_dir() { 1u64 } else { 0u64 }) }
+
+priv fn zip_head_length(l: Load, i: u64) -> u64 {
+    30u64 + zip_name_length(l, i) + (if l.is_wide(i) { 20u64 } else { 0u64 }) + (if has_stamp(l.items[i].secs) { 9u64 } else { 0u64 })
+}
+
+/// What both the header of a file and the list at the end say of it, from the version on.
+priv fn zip_common(mut out: Vec<u8>, l: Load, i: u64, f: Filed, zone: Zone) {
+    let way = l.way(i)
+    put2(mut out, if l.is_wide(i) { 45u32 } else { 20u32 })
+    // The name is UTF-8. Without this, whoever reads it may take it for something else.
+    put2(mut out, if !is_ascii(way) && std.bytes.is_valid_utf8(way) { 0x0800u32 } else { 0u32 })
+    put2(mut out, if f.plain { 0u32 } else { 8u32 })
+    put4(mut out, dos_time(l.items[i].secs, zone))
+    put4(mut out, f.crc)
+    put4(mut out, if l.is_wide(i) { FULL4 } else { f.packed.to_u32() })
+    put4(mut out, if l.is_wide(i) { FULL4 } else { f.size.to_u32() })
+    put2(mut out, zip_name_length(l, i).to_u32())
+}
+
+priv fn zip_name(mut out: Vec<u8>, l: Load, i: u64) {
+    out.push_bytes(l.way(i))
+    if l.items[i].is_dir() { out.push('/') }
+}
+
+/// The date to the second, which the format itself has no room for.
+priv fn zip_stamp(mut out: Vec<u8>, secs: i64) {
+    if !has_stamp(secs) { return }
+    put2(mut out, 0x5455u32)
+    put2(mut out, 5u32)
+    out.push(1u8)
+    put4(mut out, (secs & 0xFFFF_FFFF).to_u32())
+}
+
+/// What goes before a file.
+priv fn zip_head(mut out: Vec<u8>, l: Load, i: u64, f: Filed, zone: Zone) {
+    put4(mut out, 0x0403_4B50u32)
+    zip_common(mut out, l, i, f, zone)
+    put2(mut out, (zip_head_length(l, i) - 30u64 - zip_name_length(l, i)).to_u32())
+    zip_name(mut out, l, i)
+    if l.is_wide(i) {
+        put2(mut out, 1u32)
+        put2(mut out, 16u32)
+        put8(mut out, f.size)
+        put8(mut out, f.packed)
+    }
+    zip_stamp(mut out, l.items[i].secs)
+}
+
+/// Puts right what was not known when the header at `f.at` was written.
+priv fn zip_head_fix(mut out: Vec<u8>, f: Filed) {
+    let head = out.slice_mut(f.at, f.at + 30u64)
+    std.bytes.store_u16_le_slice(mut head, 8u64, if f.plain { 0u16 } else { 8u16 })
+    std.bytes.store_u32_le_slice(mut head, 14u64, f.crc)
+    std.bytes.store_u32_le_slice(mut head, 18u64, f.packed.to_u32())
+    std.bytes.store_u32_le_slice(mut head, 22u64, f.size.to_u32())
+}
+
+/// The list of everything, which goes at the end and is where reading a zip starts.
+priv fn zip_tail(mut out: Vec<u8>, l: Load, filed: Vec<Filed>, at: u64, zone: Zone) {
+    let count: u64 = 0u64
+    for i in 0u64..filed.len() {
+        let f = filed[i]
+        if f.at == NOWHERE { continue }
+        count += 1u64
+        let it = l.items[i]
+        let wide = l.is_wide(i)
+        let far = f.at >= FULL4.to_u64()
+        let more = (if wide { 16u64 } else { 0u64 }) + (if far { 8u64 } else { 0u64 })
+        put4(mut out, 0x0201_4B50u32)
+        // Made in Unix, so what is said of permissions counts.
+        put2(mut out, 0x031Eu32)
+        zip_common(mut out, l, i, f, zone)
+        put2(mut out, ((if more > 0u64 { more + 4u64 } else { 0u64 }) + (if has_stamp(it.secs) { 9u64 } else { 0u64 })).to_u32())
+        // No comment, first disk, nothing about what is inside.
+        put2(mut out, 0u32)
+        put2(mut out, 0u32)
+        put2(mut out, 0u32)
+        put4(mut out, ((it.mode & 0xFFFFu32) << 16u32) | (if it.is_dir() { 0x10u32 } else { 0u32 }))
+        put4(mut out, if far { FULL4 } else { f.at.to_u32() })
+        zip_name(mut out, l, i)
+        if more > 0u64 {
+            put2(mut out, 1u32)
+            put2(mut out, more.to_u32())
+            if wide {
+                put8(mut out, f.size)
+                put8(mut out, f.packed)
+            }
+            if far { put8(mut out, f.at) }
+        }
+        zip_stamp(mut out, it.secs)
+    }
+    let size = out.len()
+    let long = count >= 0xFFFFu64 || size >= FULL4.to_u64() || at >= FULL4.to_u64()
+    if long {
+        put4(mut out, 0x0606_4B50u32)
+        put8(mut out, 44u64)
+        put2(mut out, 0x031Eu32)
+        put2(mut out, 45u32)
+        put4(mut out, 0u32)
+        put4(mut out, 0u32)
+        put8(mut out, count)
+        put8(mut out, count)
+        put8(mut out, size)
+        put8(mut out, at)
+        put4(mut out, 0x0706_4B50u32)
+        put4(mut out, 0u32)
+        put8(mut out, at + size)
+        put4(mut out, 1u32)
+    }
+    put4(mut out, 0x0605_4B50u32)
+    put2(mut out, 0u32)
+    put2(mut out, 0u32)
+    put2(mut out, if long { 0xFFFFu32 } else { count.to_u32() })
+    put2(mut out, if long { 0xFFFFu32 } else { count.to_u32() })
+    put4(mut out, if long { FULL4 } else { size.to_u32() })
+    put4(mut out, if long { FULL4 } else { at.to_u32() })
+    put2(mut out, 0u32)
+}
+
+fn is_ascii(text: [u8]) -> bool {
+    for b in text { if b >= 0x80u8 { return false } }
+    true
+}
+
+/// A date as MS-DOS had it: local time, from 1980 to 2107, in steps of two seconds.
+fn dos_time(secs: i64, zone: Zone) -> u32 {
+    let t = local_moment(secs, zone)
+    let year = t.date.year.to_i64()
+    if year < 1980 { return 0x0021_0000u32 }
+    if year > 2107 { return 0xFF9F_BF7Du32 }
+    let day = ((year - 1980) << 9) | (t.date.month.to_i64() << 5) | t.date.day.to_i64()
+    let past = (secs + zone.at(secs)) % 60
+    if past < 0 { past += 60 }
+    ((day << 16) | (t.hour << 11) | (t.minute << 5) | (past / 2)).to_u32()
+}
+
+// The tar format, as POSIX describes it: a block of 512 bytes before each file, and before that
+// another two or more for what does not fit in it.
+
+priv const BLOCK: u64 = 512u64
+/// The most that fits in the eleven digits for the size.
+priv const TAR_BIG: u64 = 0o77777777777u64
+
+priv fn blocks(n: u64) -> u64 { (n + BLOCK - 1u64) / BLOCK * BLOCK }
+
+/// Where each thing starts in a tar, and where the last one ends.
+priv fn tar_spots(l: Load) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity<u64>(l.items.len() + 1u64)
+    let at: u64 = 0u64
+    for i in 0u64..l.items.len() {
+        out.push(at)
+        at += tar_head_length(l, i) + blocks(l.items[i].bytes())
+    }
+    out.push(at)
+    out
+}
+
+/// A tar ends with at least two empty blocks, and tapes had twenty to a turn.
+priv fn tar_length(spots: Vec<u64>) -> u64 { (spots[spots.len() - 1u64] + 2u64 * BLOCK + 10_239u64) / 10_240u64 * 10_240u64 }
+
+priv fn tar_name_length(l: Load, i: u64) -> u64 { l.items[i].len.to_u64() + (if l.items[i].is_dir() { 1u64 } else { 0u64 }) }
+
+/// How long the notes of a file are, for what does not fit in its header.
+priv fn tar_notes_length(l: Load, i: u64) -> u64 {
+    let sum: u64 = 0u64
+    if tar_name_length(l, i) > 100u64 { sum += note_length(4u64, tar_name_length(l, i)) }
+    if l.items[i].is_link() && l.items[i].size > 100u64 { sum += note_length(8u64, l.items[i].size) }
+    if l.items[i].bytes() > TAR_BIG { sum += note_length(4u64, "${l.items[i].size}".len) }
+    if l.items[i].is_odd_day() { sum += note_length(5u64, "${l.items[i].secs}".len) }
+    sum
+}
+
+/// Whether its date does not fit in a header: from before 1970, or from after 2242.
+priv fn Thing.is_odd_day(it: Thing) -> bool { it.secs < 0 || it.secs > 0o77777777777 }
+
+/// "27 path=" and the like: the number is how long the whole line is, itself included.
+priv fn note_length(key: u64, value: u64) -> u64 {
+    // A space, an equals sign and the end of the line.
+    let rest = key + value + 3u64
+    let n = rest + 1u64
+    while n != rest + "$n".len { n = rest + "$n".len }
+    n
+}
+
+priv fn tar_head_length(l: Load, i: u64) -> u64 {
+    let notes = tar_notes_length(l, i)
+    if notes == 0u64 { BLOCK } else { 2u64 * BLOCK + blocks(notes) }
+}
+
+priv fn tar_note(mut out: Vec<u8>, key: str, value: [u8]) {
+    out.push_str("${note_length(key.len, value.len)} $key=")
+    out.push_bytes(value)
+    out.push('\n')
+}
+
+/// What goes before a file in a tar, all of it.
+priv fn tar_head(mut out: Vec<u8>, l: Load, i: u64) {
+    out.truncate(0u64)
+    let it = l.items[i]
+    let name = std.bytes.Bytes.with_capacity(it.len.to_u64() + 1u64)
+    name.push_bytes(l.way(i))
+    if it.is_dir() { name.push_byte('/') }
+    let notes = tar_notes_length(l, i)
+    if notes > 0u64 {
+        tar_block(mut out, b"PaxHeader", b"", 'x', 0o644u32, notes, it.secs)
+        if name.len() > 100u64 { tar_note(mut out, "path", name.view_of()) }
+        if it.is_link() && it.size > 100u64 { tar_note(mut out, "linkpath", l.lead(i)) }
+        if it.bytes() > TAR_BIG { tar_note(mut out, "size", std.bytes.of_str("${it.size}")) }
+        if it.is_odd_day() { tar_note(mut out, "mtime", std.bytes.of_str("${it.secs}")) }
+        fill_block(mut out)
+    }
+    let lead: [u8] = if it.is_link() { l.lead(i) } else { b"" }
+    tar_block(mut out, name.view_of(), lead, if it.is_dir() { '5' } else if it.is_link() { '2' } else { '0' }, it.mode & 0o7777u32, it.bytes(), it.secs)
+}
+
+priv fn fill_block(mut out: Vec<u8>) { while out.len() % BLOCK != 0u64 { out.push(0u8) } }
+
+priv fn tar_block(mut out: Vec<u8>, name: [u8], lead: [u8], kind: u8, mode: u32, size: u64, secs: i64) {
+    let at = out.len()
+    let b = [0u8; 512]
+    for k in 0u64..std.num.min(name.len, 100u64) { b[k] = name[k] }
+    digits(mut b, 100u64, 7u64, mode.to_u64())
+    // Whose it was says nothing in another computer, and is nobody's business.
+    digits(mut b, 108u64, 7u64, 0u64)
+    digits(mut b, 116u64, 7u64, 0u64)
+    digits(mut b, 124u64, 11u64, if size > TAR_BIG { 0u64 } else { size })
+    digits(mut b, 136u64, 11u64, if secs < 0 { 0u64 } else { std.num.min(secs.to_u64(), TAR_BIG) })
+    b[156u64] = kind
+    for k in 0u64..std.num.min(lead.len, 100u64) { b[157u64 + k] = lead[k] }
+    let magic: [u8; 8] = b"ustar\x0000"
+    for k in 0u64..8u64 { b[257u64 + k] = magic[k] }
+    digits(mut b, 329u64, 7u64, 0u64)
+    digits(mut b, 337u64, 7u64, 0u64)
+    let sum: u64 = 0u64
+    for k in 0u64..BLOCK { sum += if k >= 148u64 && k < 156u64 { 32u64 } else { b[k].to_u64() } }
+    digits(mut b, 148u64, 6u64, sum)
+    b[155u64] = ' '
+    out.push_bytes(b)
+    let _ = at
+}
+
+/// `value` in octal, with `n` digits.
+priv fn digits(mut b: [u8; 512], at: u64, n: u64, value: u64) {
+    let rest = value
+    for k in 0u64..n {
+        b[at + n - 1u64 - k] = '0' + (rest & 7u64).to_u8()
+        rest >>= 3u64
+    }
+}
+
+/// Writes in `raw` what goes from `from` to `to` in the tar of `l`. Files that are no longer what
+/// they were are filled up with zeros and noted in `missed`.
+priv fn lay_tar(l: Load, spots: Vec<u64>, from: u64, to: u64, top: std.os.DirFd, mut raw: Vec<u8>, mut head: Vec<u8>, mut missed: Vec<(u64, i32)>)
+    needs { Sys, std.os.Libc }
+{
+    // The last one that starts there or before.
+    let i: u64 = 0u64
+    let end = l.items.len()
+    while end - i > 1u64 {
+        let mid = (i + end) / 2u64
+        if spots[mid] <= from { i = mid } else { end = mid }
+    }
+    let at = from
+    while at < to && i < l.items.len() {
+        let start = spots[i]
+        let data = start + tar_head_length(l, i)
+        let size = l.items[i].bytes()
+        if at < data {
+            tar_head(mut head, l, i)
+            let n = std.num.min(data - at, to - at)
+            raw.items.copy_from_slice(at - from, head[at - start..at - start + n], 0u64, n)
+            at += n
+        }
+        if at < to && at >= data && at < data + size {
+            let n = std.num.min(data + size - at, to - at)
+            let part = raw.slice_mut(at - from, at - from + n)
+            let got: u64 = 0u64
+            let code = try {
+                got = read_part(top, l.path(i), at - data, mut part)?
+                if got < n { SHRANK } else { 0 }
+            } catch { e => e.code }
+            if code != 0 { missed.push((i, code)) }
+            for k in got..n { part[k] = 0u8 }
+            at += n
+        }
+        while at < to && at < spots[i + 1u64] {
+            raw[at - from] = 0u8
+            at += 1u64
+        }
+        i += 1u64
+    }
+    while at < to {
+        raw[at - from] = 0u8
+        at += 1u64
+    }
+}
+
+/// Makes a tar that goes through the program `xz`, which uses every core by itself.
+priv fn press_through_xz(move load: Load, top: std.os.DirFd, out: std.os.Fd, p: Progress, mut h: Haul) -> (u64, u64)
+    needs { Sys, std.os.Libc, std.sys.Process, std.tasks.Tasks } fails { std.os.Errno, Stopped }
+{
+    let spots = tar_spots(load)
+    let total = tar_length(spots)
+    p.total.store(total, .Relaxed)
+    let what = std.sys.command("xz")
+    what.args = ["-c", "-T0"]
+    // The file is already open, and going through its number any name will do.
+    let opts = std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .File { path: "/proc/self/fd/${out.borrow().raw_fd()}" }, stderr: .Null
+        own_group: true, reset_sigpipe: true
+    }
+    let xz = try { std.sys.spawn_io(what, opts)? } catch { _ => fail std.os.Errno { code: NO_XZ } }
+    let raw = Vec.filled<u8>(STRETCH, 0u8)
+    let head: Vec<u8> = []
+    let missed: Vec<(u64, i32)> = []
+    let at: u64 = 0u64
+    let fine = true
+    let fed = std.sync.Latch.new(1u64)
+    let id = xz.pid().to_u64()
+    scope {
+        // With every core busy it may take seconds to want more. Somebody else looks meanwhile at
+        // whether it has to stop, and nobody has waited for it yet, so that number is still its own.
+        let guard = fork {
+            while !fed.wait_timeout(std.time.millis(50)) {
+                if p.stop.load(.Relaxed) {
+                    let _ = try std.sys.Process.kill(id, std.sys.SIGKILL)
+                    break
+                }
+            }
+        }
+        while at < total && fine && !p.stop.load(.Relaxed) {
+            let to = std.num.min(at + STRETCH, total)
+            lay_tar(load, spots, at, to, top, mut raw, mut head, mut missed)
+            fine = try { xz.write_all(raw[0u64..to - at])?; true } catch { _ => false }
+            p.done.store(to, .Relaxed)
+            at = to
+        }
+        fed.count_down()
+        guard.join_ok()
+    }
+    // It still has a lot to do with what it was given.
+    p.step.store(SEALING, .Relaxed)
+    defer p.step.store(BYTES, .Relaxed)
+    xz.close_stdin()
+    while !p.stop.load(.Relaxed) {
+        if try { xz.wait_within(LOOK_EVERY)? is .Some(_) } catch { _ => true } { break }
+    }
+    if p.stop.load(.Relaxed) {
+        (move xz).abort()
+        fail Stopped {}
+    }
+    let end: Option<std.sys.Exit> = try { .Some((move xz).close_exit()?) } catch { _ => .None }
+    if !fine || !(end is .Some(e)) || !(e is .Code { code: 0u8 }) {
+        // It does not say why, but the disk does if it is asked for a little more.
+        write_all_at(out, raw[0u64..65_536u64], std.sys.stat_size(out.borrow().fstat()?).to_u64())?
+        fail std.os.Errno { code: std.os.EIO }
+    }
+    let lost = NOWHERE
+    for m in missed {
+        if m.0 != lost { h.leave_out(last_part(load.way(m.0)), m.1) }
+        lost = m.0
+    }
+    (load.bytes(), std.sys.stat_size(out.borrow().fstat()?).to_u64())
+}
+
+/// Not an error of the system: there is no `xz` to run.
+priv const NO_XZ: i32 = -2
+/// Not one either: a file got shorter while it was being read.
+priv const SHRANK: i32 = -1

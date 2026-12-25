@@ -25,7 +25,7 @@ struct Shop {
 }
 
 pub fn Task.new(id: u64, net: std.bytes.Bytes, move job: Job) -> Task {
-    Task { claim: Claim { id, net: net.clone(), heavy: job is .Put { copy: true, .. }, touch: job.touches() }, job: move job }
+    Task { claim: Claim { id, net: net.clone(), heavy: job is .Put { copy: true, .. } || job is .Pack { .. } || job is .Unpack { .. }, touch: job.touches() }, job: move job }
 }
 
 /// Everything a job reads, makes or changes.
@@ -40,6 +40,13 @@ pub fn Job.touches(j: Job) -> Vec<std.path.OsPath> {
             out
         }
         .Trash { paths } | .Restore { paths } | .Erase { paths } => paths.clone()
+        .Pack { base, ways, name } => {
+            let out: Vec<std.path.OsPath> = [base.join(name.view_of())]
+            for w in ways { out.push(base.join(w.view_of())) }
+            out
+        }
+        // What comes out of it has a name that nobody else is using.
+        .Unpack { from } => [from.clone()]
         .Undo { what } => match what {
             .Nothing => []
             .NewFolder { path } => [path.clone()]
@@ -132,8 +139,10 @@ priv fn mover(l: Line, p: Progress) needs { Sys, Wake, std.os.Libc, std.sys.FsSy
         p.id.store(id, .Release)
         let outcome = perform(task.job, l.bin, p)
         p.id.store(0u64, .Release)
-        l.shop.with({ mut s => s.busy.retain({ c => c.id != id }) })
+        // It is told before anybody can go on from what this one did: whoever undoes starts with
+        // the last one told.
         l.say(.Done { id, outcome: move outcome })
+        l.shop.with({ mut s => s.busy.retain({ c => c.id != id }) })
         // What this one was in the way of.
         let _ = l.jobs.send(true)
     }

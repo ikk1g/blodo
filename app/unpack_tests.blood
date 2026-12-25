@@ -1,0 +1,172 @@
+namespace explorer
+
+/// Takes apart `name`, which is in `root`.
+priv fn take_apart(root: str, name: str, p: Progress) -> Outcome needs { Sys, std.os.Libc, std.sys.FsSys, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    perform(.Unpack { from: at(root, name) }, at(root, "Trash"), p)
+}
+
+test "a program that says nothing for long can be stopped too" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let p = Progress {}
+        let said = std.bytes.Bytes.new()
+        let began = std.perf.now_ns()
+        let stopped = false
+        scope {
+            let other = fork {
+                let _ = try std.tasks.sleep(std.time.millis(50))
+                p.stop.store(true, .Relaxed)
+            }
+            stopped = try {
+                let _ = run_program([bytes_of("sleep"), bytes_of("20")], NO_7Z, p, mut said, { _ => () })?
+                false
+            } catch {
+                Stopped {} => true
+                std.os.Errno { .. } => false
+            }
+            other.join_ok()
+        }
+        assert stopped
+        assert std.perf.now_ns() - began < 5_000_000_000u64
+    }
+}
+
+/// Writes `to` over every `from` in the file at `path`. Both have the same length.
+priv fn swap_in(path: str, from: [u8], to: [u8]) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data = std.sys.Fs.read(path)?
+    let count: u64 = 0u64
+    let at: u64 = 0u64
+    while at + from.len <= data.len() {
+        if std.bytes.eq(data[at..at + from.len], from) {
+            for k in 0u64..to.len { data[at + k] = to[k] }
+            count += 1u64
+        }
+        at += 1u64
+    }
+    std.sys.Fs.write(path, data)?
+    count
+}
+
+test "what comes out of an archive never goes over anything" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let p = Progress {}
+        for f in ["uno", "dos"] { std.sys.Fs.write("$root/$f", b"nuevo")? }
+        assert !put_in(root, ["uno", "dos"], "par.tar.zst", p).bad
+        assert !put_in(root, ["uno"], "solo.zip", p).bad
+        for f in ["uno", "dos"] { std.sys.Fs.write("$root/$f", b"mio")? }
+        // Several things come out in a folder with the name of the archive.
+        assert take_apart(root, "par.tar.zst", p).text == "par: 2 archivos, 10 B"
+        let again = take_apart(root, "par.tar.zst", p)
+        assert again.text == "par (2): 2 archivos, 10 B"
+        // One comes out as it is.
+        assert take_apart(root, "solo.zip", p).text == "uno (2): 1 archivo, 5 B"
+        assert list_text(root) == "par | par (2) | dos | par.tar.zst | solo.zip | uno | uno (2)"
+        assert list_text("$root/par (2)") == "dos | uno"
+        assert std.sys.Fs.read_text("$root/uno")? == "mio"
+        assert std.sys.Fs.read_text("$root/uno (2)")? == "nuevo"
+        assert !perform(.Undo { what: again.undo.clone() }, at(root, "Trash"), p).bad
+        assert list_text(root) == "par | Trash | dos | par.tar.zst | solo.zip | uno | uno (2)"
+        assert take_apart(root, "nada.zip", p).text == "no se pudo extraer nada.zip: ya no existe"
+        assert take_apart(root, "uno", p).bad
+        assert list_text(root) == "par | Trash | dos | par.tar.zst | solo.zip | uno | uno (2)"
+    }
+}
+
+test "nothing in an archive goes out of its folder" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        for name in ["raro.zip", "raro.tar"] {
+            let tmp = std.r#test.TempDir.new()?
+            defer std.r#test.TempDir.close(move tmp)?
+            let root = tmp.path().clone()
+            let p = Progress {}
+            for d in [".a.", "b"] { std.sys.Fs.create_dir("$root/$d")? }
+            std.sys.Fs.write("$root/.a./x", b"malo")?
+            std.sys.Fs.write("$root/bueno.txt", b"bueno")?
+            assert !put_in(root, [".a.", "bueno.txt"], name, p).bad
+            std.sys.Fs.rename("$root/$name", "$root/b/$name")?
+            // With the same letters, so what a tar adds up is still right.
+            assert swap_in("$root/b/$name", ".a./x", "../ax")? > 0u64
+            let done = take_apart("$root/b", name, p)
+            assert done.bad
+            assert std.bytes.starts_with(done.text, "raro: 1 archivo, 5 B, menos 1 archivo (")
+            assert list_text("$root/b") == "raro | $name"
+            assert list_text("$root/b/raro") == ".a. | bueno.txt"
+            assert list_text(root) == ".a. | b | bueno.txt"
+        }
+    }
+}
+
+test "a damaged archive gives what it can, and says so" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let p = Progress {}
+        std.sys.Fs.create_dir("$root/d")?
+        for i in 10u64..40u64 { std.sys.Fs.write("$root/d/$i", bytes_of("k7Qz$i").view_of().to_vec())? }
+        assert !put_in(root, ["d"], "a.zip", p).bad
+        assert !put_in(root, ["d"], "a.tar", p).bad
+        std.sys.Fs.remove_tree("$root/d")?
+        // What is inside no longer adds up.
+        assert swap_in("$root/a.zip", "k7Qz25", "k7Qz26")? == 1u64
+        let one = take_apart(root, "a.zip", p)
+        assert one.text == "d: 29 archivos, 174 B, menos 1 archivo (25: está dañado o incompleto)"
+        assert one.bad && !std.sys.Fs.exists("$root/d/25")?
+        // Half of it is missing.
+        let half = std.sys.Fs.read("$root/a.tar")?
+        half.truncate(20_000u64)
+        std.sys.Fs.write("$root/a.tar", half)?
+        let two = take_apart(root, "a.tar", p)
+        assert two.bad
+        assert two.text == "d (2): 19 archivos, 114 B. Está dañado: falta lo demás, y lo último puede estar mal"
+        assert std.sys.Fs.read_text("$root/d (2)/10")? == "k7Qz10"
+        assert list_text(root) == "d | d (2) | a.tar | a.zip"
+    }
+}
+
+test "taking apart can be stopped, and leaves nothing behind" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        std.sys.Fs.create_dir("$root/a")?
+        std.sys.Fs.write("$root/a/grande", Vec.filled<u8>(150_000_000u64, 7u8))?
+        for i in 0u64..3_000u64 { std.sys.Fs.write("$root/a/$i", b"algo")? }
+        for name in ["a.zip", "a.tar", "a.tar.gz", "a.tar.zst"] { assert !put_in(root, ["a"], name, Progress {}).bad }
+        std.sys.Fs.remove_tree("$root/a")?
+        for name in ["a.zip", "a.tar", "a.tar.gz", "a.tar.zst"] {
+            let p = Progress {}
+            let text = ""
+            scope {
+                let other = fork {
+                    while p.done.load(.Relaxed) == 0u64 { () }
+                    p.stop.store(true, .Relaxed)
+                }
+                let done = take_apart(root, name, p)
+                other.join_ok()
+                assert !done.bad
+                text = done.text.clone()
+            }
+            assert "$name $text" == "$name parado: no se ha extraído nada"
+            assert list_text(root) == "a.tar | a.tar.gz | a.tar.zst | a.zip"
+        }
+    }
+}
+
+test "what an archive is called, and what it is" {
+    for (name, stem) in [("fotos.tar.gz", "fotos"), ("a.ZIP", "a"), ("v1.2.tgz", "v1.2"), ("peli.part01.rar", "peli"), ("x.7z.001", "x"), ("nota.txt.gz", "nota.txt"), ("instalar.exe", "instalar"), ("suelto", "suelto"), (".zip", ".zip")] {
+        assert "$name ${shown_name(stem_of(name))}" == "$name $stem"
+    }
+    assert is_packed("a.tar.zst") && is_packed("A.Rar") && !is_packed("a.txt") && !is_packed("zip")
+    assert says_tar("a.tbz2") && says_tar("a.TAR.XZ") && !says_tar("a.txt.gz") && !says_tar("a.zip")
+    assert kind_of(b"PK\x03\x04 y mas", "da igual") == .Zip
+    assert kind_of(b"\x28\xB5\x2F\xFD\x00\x00", "a.zip") == .Zstd
+    assert kind_of(b"Rar!\x1A\x07\x01\x00", "a") == .Seven
+    assert kind_of(b"un texto cualquiera", "a.txt") == .Other
+    let out = std.bytes.Bytes.new()
+    for (name, way) in [("a/b", "a/b"), ("/a//b/", "a/b"), ("./a/./b", "a/b"), ("..", "?"), ("a/../b", "?"), ("a/..", "?"), ("a/...", "a/..."), ("", "")] {
+        assert "$name ${if safe_way(name, mut out) { shown_name(out.view_of()) } else { "?" }}" == "$name $way"
+    }
+}

@@ -1,0 +1,41 @@
+/// Does one job of `ops.blood` from the command line, without a window. The scripts in
+/// `tools/tests` use it to check what ends up on the disk and to measure how long it takes:
+/// `optest TRASH copy|move|trash|restore|erase undo|- INTO|- PATH...`,
+/// `optest TRASH pack undo|- FOLDER NAME WAY...` and `optest TRASH unpack undo|- - ARCHIVE`.
+/// `TRASH` is the folder that is taken for the user's own trash. With `undo` it is taken back too.
+namespace explorer.optest
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Clock.Live, std.os.Libc, std.sys.FsSys, explorer.Sys, std.sys.SystemProcess, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let given: Vec<std.path.OsPath> = []
+        while std.sys.Env.arg(given.len()) is .Some(text) { given.push(std.path.OsPath.from_str(text)) }
+        if given.len() < 5u64 {
+            std.sys.Stdio.eprintln("uso: optest TRASH copy|move|trash|restore|erase|pack|unpack undo|- INTO|- PATH...")
+            return 2u8
+        }
+        let into = given[3u64].clone()
+        let paths = given[4u64..given.len()].to_vec()
+        let job: explorer.Job = match std.sys.Env.arg(1u64) ?? "" {
+            "copy" => .Put { from: move paths, into, copy: true }
+            "move" => .Put { from: move paths, into, copy: false }
+            "trash" => .Trash { paths: move paths }
+            "restore" => .Restore { paths: move paths }
+            "erase" => .Erase { paths: move paths }
+            "pack" => .Pack { base: into, ways: Vec.from_fn<std.bytes.Bytes>(paths.len() - 1u64, { i => explorer.bytes_of(paths[i + 1u64].view_of()) }), name: explorer.bytes_of(paths[0u64].view_of()) }
+            "unpack" => .Unpack { from: paths[0u64].clone() }
+            what => {
+                std.sys.Stdio.eprintln("optest: no sé hacer «$what»")
+                return 2u8
+            }
+        }
+        let p = explorer.Progress {}
+        let began = std.perf.now_ns()
+        let o = explorer.perform(job, given[0u64], explorer.SPANISH, p)
+        std.sys.Stdio.eprintln("${if o.bad { "MAL " } else { "bien" }} ${o.text}   [${p.done.load(.Relaxed)} de ${p.total.load(.Relaxed)}, ${(std.perf.now_ns() - began) / 1_000u64} us]")
+        if (std.sys.Env.arg(2u64) ?? "") == "undo" {
+            let u = explorer.perform(.Undo { what: o.undo.clone() }, given[0u64], explorer.SPANISH, p)
+            std.sys.Stdio.eprintln("deshacer: ${if u.bad { "MAL " } else { "bien" }} ${u.text}")
+        }
+    }
+    0u8
+}

@@ -1,0 +1,232 @@
+/// The driver of levels 6 to 9.
+///
+/// Notice: the optimal parser follows Zstandard (Copyright Meta Platforms, Inc., BSD License);
+/// modified for Blood. See `pkg/deflate/NOTICES.md`.
+namespace deflate
+
+priv fn BlockPlan.new() -> BlockPlan {
+    BlockPlan {
+        lit_lens: [0u8; 288],
+        dist_lens: [0u8; 32],
+        cl_lens: [0u8; 20],
+        run_syms: [0u8; 320],
+        run_extras: [0u8; 320],
+        run_len: 0,
+        hlit: 257,
+        hdist: 1,
+        hclen: 4,
+    }
+}
+
+priv fn TokStream.new(tok_off: u64, cap: u64, rows_off: u64, apart: u64, max_marks: u64) -> TokStream {
+    TokStream {
+        from: 0,
+        count: 0,
+        cap,
+        tok_off,
+        rows_off,
+        apart,
+        mark_count: 1,
+        max_marks,
+        seen: [0u32; 320],
+        mark_tok: [0u64; 256],
+        mark_byte: [0u64; 256],
+        plan: BlockPlan.new(),
+    }
+}
+
+priv fn Counts.new(data: [u8]) -> Counts {
+    let lately = [8u32; 320]
+    counts_init_lately(mut lately, data)
+    Counts { lately, seen: [0u32; 320] }
+}
+
+@overflow(wrap)
+priv fn deflate_planned(mut w: BitWriter, mut out: Sink, data: [u8], level: u8, mut sc: EncScratch) {
+    let n: u64 = data.len()
+    if n > (1u64 << 60) { return }
+    let eff: PlanEffort = plan_effort(level)
+    let has_short: bool = eff.short_dear > 0u32
+    let (lm, ltot) = links_meta_new(n, 0)
+    let (sm, stot) = if has_short { links_meta_new(n, ltot) } else { (lm, 0u64) }
+    let u16_len: u64 = ltot + stot
+    let hlen: u64 = lm.head_len
+    let waiting: u64 = 61 * ENC_STRETCH
+    let tok_cap: u64 = if n <= LINK_PART { n + 16 } else { (if n < waiting { n } else { waiting }) + 2 * ENC_STRETCH }
+    let leads_len: u64 = if has_short { 4 * LINK_PART } else { 2 * LINK_PART }
+    let est_marks: u64 = if eff.apart > 0 { n / eff.apart + 4 } else { eff.max_marks }
+    let max_marks: u64 = if est_marks < eff.max_marks { est_marks } else { eff.max_marks }
+    let rows_off: u64 = tok_cap + leads_len
+    let u32_need: u64 = rows_off + max_marks * SYM_STRIDE
+
+    // One-shot calls allocate 4 Vec slabs (uslab_u16, slab_u32, table_u64, copy_u8).
+    // Scratch-reused calls reuse uslab_u16 and zero only the hash-head slice via memset.
+    let u_new: bool = sc.uslab_u16.len() < u16_len
+    if u_new { grow_u16_zeroed(mut sc.uslab_u16, u16_len) }
+    if sc.slab_u32.len() < u32_need { let _ = ensure_u32_raw(mut sc.slab_u32, u32_need) }
+    if sc.table_u64.len() < PLAN_TABLE || !sc.table_init { ensure_table_u64(mut sc) }
+    if sc.copy_u8.len() < PLAN_WINDOW || !sc.copy_init { ensure_copy_window(mut sc) }
+    if sc.uslab_u16.len() < u16_len || sc.slab_u32.len() < u32_need || sc.table_u64.len() < PLAN_TABLE || sc.copy_u8.len() < PLAN_WINDOW { return }
+    if u16_len > (1u64 << 60) || u32_need > (1u64 << 60) || tok_cap > u32_need || leads_len > u32_need - tok_cap || lm.earlier_off > u16_len || lm.mask >= u16_len - lm.earlier_off || sm.earlier_off > u16_len || sm.mask >= u16_len - sm.earlier_off { return }
+    let dirty_lo: u64 = sc.copy_dirty_lo
+    let dirty_hi: u64 = sc.copy_dirty_hi
+    // Mark the full copy window dirty upfront so an unwinding trap restores 0xf7 sentinels
+    // on the next call; narrow back to [dirty_lo, dirty_hi) on normal exit.
+    sc.copy_dirty_lo = 0u64
+    sc.copy_dirty_hi = PLAN_WINDOW
+
+    let uslab = sc.uslab_u16.slice_mut(0, u16_len)
+    if !u_new {
+        zero_u16_range(mut uslab, lm.head_off, lm.head_off + hlen)
+        if has_short { zero_u16_range(mut uslab, sm.head_off, sm.head_off + hlen) }
+    }
+    let slab = sc.slab_u32.slice_mut(0, u32_need)
+    zero_u32_range(mut slab, rows_off, rows_off + SYM_STRIDE)
+    let table = sc.table_u64.slice_mut(0, PLAN_TABLE)
+    let wcopy = sc.copy_u8.slice_mut(0, PLAN_WINDOW)
+
+    let ts = TokStream.new(0, tok_cap, rows_off, eff.apart, max_marks)
+    let counts = Counts.new(data)
+    let from: u64 = 0
+    let at: u64 = 0
+    let is_dear: bool = true
+    let incomp_streak: u64 = 0
+
+    while from < n {
+        let left: u64 = n - from
+        if left <= 8 {
+            if at < n {
+                ts_reserve(mut slab, mut ts, mut w, mut out, data, at, n - at)
+                ts_literals(mut slab, mut ts, data, at, n)
+                at = n
+            }
+            break
+        }
+        let len: u64 = if left < LINK_PART { left } else { LINK_PART }
+        let part_end: u64 = from + len
+
+        // Fast RLE skip for long uniform runs (>= 16 KiB, merging consecutive uniform 4 KiB parts).
+        if left >= 4 * LINK_PART && from <= n - 4 * LINK_PART {
+            let b0: u8 = data[from]
+            let w0: u64 = b0.to_u64() * 0x0101_0101_0101_0101u64
+            if std.bytes.load_u64_le(data, from) == w0 && std.bytes.load_u64_le(data, from + 4 * LINK_PART - 8) == w0 && is_all_byte_simd(data, from, 4 * LINK_PART, b0) {
+                let (run_end, nat, ndear) = plan_rle_skip(
+                    data, from, at, b0, w0, eff, has_short, is_dear,
+                    mut uslab, mut lm, mut sm, mut slab, mut ts, mut counts, mut w, mut out,
+                )
+                from = run_end
+                at = nat
+                is_dear = ndear
+                incomp_streak = 0
+                continue
+            }
+        }
+
+        if incomp_streak >= 8u64 && from >= PLAN_HERE && at == from && left >= LINK_PART && plan_part_high_entropy(data, from, 1_660u32) {
+            let (run_end, is_done) = plan_stored_skip(
+                data, from, has_short,
+                mut lm, mut sm, mut slab, mut ts, mut w, mut out,
+            )
+            if is_done {
+                sc.copy_dirty_lo = dirty_lo
+                sc.copy_dirty_hi = dirty_hi
+                return
+            }
+            from = run_end
+            at = run_end
+            incomp_streak = 0
+            continue
+        }
+
+        let use_direct: bool = from >= PLAN_HERE && left >= PLAN_WINDOW - PLAN_HERE
+        if !use_direct {
+            let before: u64 = if from < PLAN_HERE { from } else { PLAN_HERE }
+            let after: u64 = if left < LINK_PART + 512 { left } else { LINK_PART + 512 }
+            let new_lo: u64 = PLAN_HERE - before
+            let new_hi: u64 = PLAN_HERE + after
+            if dirty_lo < new_lo { fill_u8_range(mut wcopy, dirty_lo, new_lo, 0xf7u8) }
+            if new_hi < dirty_hi { fill_u8_range(mut wcopy, new_hi, dirty_hi, 0xf7u8) }
+            copy_window_bytes(mut wcopy, new_lo, data, from - before, before + after)
+            dirty_lo = new_lo
+            dirty_hi = new_hi
+        }
+        let was_dear: bool = is_dear
+        if (from & (4 * LINK_PART - 1)) == 2 * LINK_PART {
+            let reset: bool = (from & (64 * LINK_PART - 1)) == 2 * LINK_PART && counts_doubt(mut counts)
+            is_dear = reset || counts_are_dear(counts, was_dear)
+        }
+        let linked: u64 = if is_dear == was_dear { lm.next } else if from > WINDOW { from - WINDOW } else { 0 }
+        let max_link: u64 = if len < left - 8 { len } else { left - 8 }
+        let to_link: u64 = from + max_link
+        let lk: u32 = if is_dear { eff.key_dear } else { eff.key_cheap }
+        let sk: u32 = if is_dear { eff.short_dear } else { eff.short_cheap }
+        links_add(mut uslab, mut lm, data, linked, to_link, lk)
+        if has_short {
+            let slinked: u64 = if is_dear == was_dear { sm.next } else if from > WINDOW { from - WINDOW } else { 0 }
+            links_add(mut uslab, mut sm, data, slinked, to_link, sk)
+        }
+        let le_base: u64 = lm.earlier_off + (from & lm.mask)
+        let se_base: u64 = sm.earlier_off + (from & sm.mask)
+        if le_base > u16_len || LINK_PART > u16_len - le_base || se_base > u16_len || LINK_PART > u16_len - se_base { return }
+        if max_link < len {
+            let z: u64 = max_link
+            while z < len {
+                uslab[le_base + z] = 0u16
+                if has_short { uslab[se_base + z] = 0u16 }
+                z += 1
+            }
+        }
+        let win: [u8] = if use_direct { data[from - PLAN_HERE..n] } else { wcopy }
+        let check_base: u64 = if has_short { se_base } else { le_base }
+        let is_planned: bool = len < LINK_PART || (check_base <= u16_len - LINK_PART && plan_has_matches(win, from, uslab[check_base..check_base + LINK_PART]))
+        if is_planned {
+            plan_lay_out(from, len, uslab[le_base..le_base + len], mut slab, tok_cap)
+            if has_short {
+                plan_lay_out(from, len, uslab[se_base..se_base + len], mut slab, tok_cap + 2 * LINK_PART)
+            }
+            counts_price(counts, mut table)
+            let earlier: [u16] = uslab[lm.earlier_off..lm.earlier_off + lm.mask + 1]
+            let depth: u64 = links_depth(earlier, lm.mask, from, part_end, eff.depth)
+            let leads: [u32] = slab[tok_cap..tok_cap + leads_len]
+            if !has_short {
+                plan_run_long(win, from, len, depth, eff.cover, earlier, lm.mask, leads, mut table)
+            } else {
+                if eff.long == 4u64 {
+                    plan_run_both_4(win, from, len, depth, eff.cover, earlier, lm.mask, leads, mut table)
+                } else {
+                    plan_run_both(win, from, len, eff.long, depth, eff.cover, earlier, lm.mask, leads, mut table)
+                }
+            }
+        }
+        if table.len() < PLAN_TABLE { return }
+        let steps: [u64] = table[PLAN_STEPS..PLAN_TABLE]
+        while at < part_end {
+            let rem_p: u64 = part_end - at
+            let stop: u64 = at + (if rem_p < ENC_STRETCH { rem_p } else { ENC_STRETCH })
+            ts_reserve(mut slab, mut ts, mut w, mut out, data, at, stop - at)
+            if is_planned {
+                if use_direct {
+                    let (nat, ncnt) = plan_hurry_direct(from, at, stop, steps, mut slab, ts.count, mut ts.seen)
+                    at = nat; ts.count = ncnt
+                } else {
+                    let (nat, ncnt) = plan_hurry_edge(n, from, at, stop, steps, mut slab, ts.count, mut ts.seen)
+                    at = nat; ts.count = ncnt
+                }
+                if at < stop {
+                    at = plan_follow(data, from, at, stop, steps, mut slab, mut ts)
+                }
+            } else {
+                ts_literals(mut slab, mut ts, data, at, stop)
+                at = stop
+            }
+        }
+        incomp_streak = if is_planned { 0 } else { incomp_streak + 1 }
+        if part_end < n {
+            counts_learn(mut counts, ts.seen)
+        }
+        from = part_end
+    }
+    sc.copy_dirty_lo = dirty_lo
+    sc.copy_dirty_hi = dirty_hi
+    ts_finish(mut slab, mut ts, mut w, mut out, data)
+}

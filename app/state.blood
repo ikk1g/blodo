@@ -76,6 +76,7 @@ pub struct Errand {
     id: u64 = 0u64
     /// When it was asked.
     began: u64 = 0u64
+    what: Doing = .Other
     /// How far it has got, and what is being counted.
     done: u64 = 0u64
     total: u64 = 0u64
@@ -86,11 +87,26 @@ pub struct Errand {
     uncut: u64 = 0u64
 }
 
+/// What a job is about, for the foot to say.
+@derive(Copy, Eq)
+pub enum Doing { Other, Copying, Moving, Packing, Unpacking }
+
+priv fn Job.doing(j: Job) -> Doing {
+    match j {
+        .Put { copy, .. } => if copy { .Copying } else { .Moving }
+        .Pack { .. } => .Packing
+        .Unpack { .. } => .Unpacking
+        _ => .Other
+    }
+}
+
 pub enum Mode {
     Browse
     /// Writing where to go.
     Path
     Rename { entry: u64 }
+    /// Naming a new archive with what `ways` lead to, all of it in `base`.
+    Pack { base: std.path.OsPath, ways: Vec<std.bytes.Bytes> }
     Menu { x: f32, y: f32, items: Vec<Item>, at: u64 }
     /// Asking before what cannot be undone.
     Confirm { paths: Vec<std.path.OsPath>, yes: bool }
@@ -189,6 +205,8 @@ pub struct App {
     note: Option<Note> = .None
     mode: Mode = .Browse
     field: ui.TextField = ui.TextField {}
+    /// The format of the last archive that was made, or of the one that is being named.
+    form: Form = .Zip
     focus: Focus = .Keep
     drag: Drag = .None
     wants: Vec<Want> = []
@@ -328,7 +346,7 @@ fn App.tally(mut a: App) {
     for i in 0u64..a.picked.len() {
         if a.picked[i] {
             a.count += 1u64
-            a.weight += a.page.weight(i)
+            a.weight = a.weight.saturating_add(a.page.weight(i))
         }
     }
 }
@@ -652,7 +670,7 @@ priv fn App.meet(mut a: App) {
     a.anchor = first
     a.tally()
     a.reveal(first)
-    if a.rename_next { a.start_rename() }
+    if a.rename_next && a.mode is .Browse { a.start_rename() }
 }
 
 // Answers
@@ -866,7 +884,7 @@ pub fn App.weigh(mut a: App) {
 
 pub fn App.start(mut a: App, move job: Job, errand: Errand) {
     a.jobs += 1u64
-    a.errands.push(Errand { id: a.jobs, began: a.now, ..errand })
+    a.errands.push(Errand { id: a.jobs, began: a.now, what: job.doing(), ..errand })
     let task = Task.new(a.jobs, std.bytes.Bytes.new(), move job)
     task.claim.net = a.server_of(task.claim.touch)
     a.wants.push(.Do { task: move task })

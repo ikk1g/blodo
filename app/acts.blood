@@ -2,7 +2,7 @@
 namespace explorer
 
 @derive(Copy, Eq, Show)
-pub enum Act { Open, Reveal, Copy, Cut, Paste, Rename, CopyPath, NewFolder, Terminal, Trash, Restore, Erase, EraseAll }
+pub enum Act { Open, Reveal, Copy, Cut, Paste, Rename, Pack, Unpack, CopyPath, NewFolder, Terminal, Trash, Restore, Erase, EraseAll }
 
 /// An entry of the menu. `gap` leaves a space before it.
 pub struct Item { act: Act, label: str, keys: str, on: bool, gap: bool = false }
@@ -29,15 +29,19 @@ pub fn App.menu_items(a: App) -> Vec<Item> {
         ]
     }
     if some && a.finds() {
-        return [
+        let out: Vec<Item> = [
             Item { act: .Open, label: "abrir", keys: "intro", on: true }
+            Item { act: .Unpack, label: "extraer en su carpeta", keys: "ctrl e", on: true }
             Item { act: .Reveal, label: "ir a su carpeta", keys: "ctrl intro", on: a.count == 1u64 }
             Item { act: .Copy, label: "copiar", keys: "ctrl c", on: true, gap: true }
             Item { act: .Cut, label: "cortar", keys: "ctrl x", on: true }
             Item { act: .Rename, label: "cambiar el nombre", keys: "f2", on: a.count == 1u64, gap: true }
+            Item { act: .Pack, label: "comprimir…", keys: "ctrl mayús e", on: true }
             Item { act: .CopyPath, label: "copiar la ruta", keys: "", on: true }
             Item { act: .Trash, label: "tirar a la papelera", keys: "supr", on: true, gap: true }
         ]
+        if !a.all_packed() { out.retain({ it => !(it.act is .Unpack) }) }
+        return out
     }
     let paste = Item { act: .Paste, label: "pegar", keys: "ctrl v", on: true }
     if !some {
@@ -48,15 +52,19 @@ pub fn App.menu_items(a: App) -> Vec<Item> {
             Item { act: .CopyPath, label: "copiar la ruta", keys: "", on: true }
         ]
     }
-    [
+    let out: Vec<Item> = [
         Item { act: .Open, label: "abrir", keys: "intro", on: true }
+        Item { act: .Unpack, label: "extraer aquí", keys: "ctrl e", on: true }
         Item { act: .Copy, label: "copiar", keys: "ctrl c", on: true, gap: true }
         Item { act: .Cut, label: "cortar", keys: "ctrl x", on: true }
         move paste
         Item { act: .Rename, label: "cambiar el nombre", keys: "f2", on: a.count == 1u64, gap: true }
+        Item { act: .Pack, label: "comprimir…", keys: "ctrl mayús e", on: true }
         Item { act: .CopyPath, label: "copiar la ruta", keys: "", on: true }
         Item { act: .Trash, label: "tirar a la papelera", keys: "supr", on: true, gap: true }
     ]
+    if !a.all_packed() { out.retain({ it => !(it.act is .Unpack) }) }
+    out
 }
 
 /// Opens the menu with its corner at `x`, `y` of the window, or as near as it fits.
@@ -90,6 +98,8 @@ pub fn App.act(mut a: App, what: Act) {
         .Cut => a.hold(true)
         .Paste => { if !bin { a.wants.push(.Read) } }
         .Rename => a.start_rename()
+        .Pack => a.start_pack()
+        .Unpack => a.unpack_picked()
         .CopyPath => a.copy_path()
         .NewFolder => { if !bin && a.trip is .None { a.start(.NewFolder { dir: a.page.path.clone() }, Errand { rename: true }) } }
         .Terminal => { if !bin { a.wants.push(.Ask { what: .Terminal { path: a.page.path.clone() } }) } }
@@ -222,6 +232,10 @@ pub fn App.start_path(mut a: App) {
 
 /// Enter in the path or the name being written.
 pub fn App.accept(mut a: App) {
+    if a.mode is .Pack { .. } {
+        a.pack_accept()
+        return
+    }
     let text = a.field.value.clone()
     if a.mode is .Path {
         a.mode = .Browse
@@ -318,7 +332,7 @@ pub fn App.answer(mut a: App, yes: bool) {
 pub fn uses_key(key: ui.KeyIn, mods: ui.Mods) -> bool {
     if mods.ctrl { return false }
     match key {
-        .Char { ch } => mods.cmd && !mods.opt && (match letter(ch) { 'a' | 'c' | 'x' | 'v' | 'z' | 'n' | 'l' | 'f' | 'h' | 'r' => true, _ => false })
+        .Char { ch } => mods.cmd && !mods.opt && (match letter(ch) { 'a' | 'c' | 'x' | 'v' | 'z' | 'n' | 'l' | 'f' | 'h' | 'r' | 'e' => true, _ => false })
         .F { n } => n == 2u8 || n == 4u8 || n == 5u8 || n == 10u8
         .Hotkey { .. } => false
         .Tab => false
@@ -380,6 +394,7 @@ pub fn App.key(mut a: App, key: ui.KeyIn, mods: ui.Mods) {
                 'v' => a.act(.Paste)
                 'z' => a.undo()
                 'n' => a.act(.NewFolder)
+                'e' => a.act(if mods.shift { .Pack } else { .Unpack })
                 'r' => a.reread()
                 'l' => a.start_path()
                 'f' => {

@@ -13,6 +13,11 @@ pub enum Job {
     Restore { paths: Vec<std.path.OsPath> }
     /// Entries of a trash are erased for good.
     Erase { paths: Vec<std.path.OsPath> }
+    /// What `ways` lead to, which is all in `base`, goes in a new archive there. The end of `name`
+    /// says of what kind.
+    Pack { base: std.path.OsPath, ways: Vec<std.bytes.Bytes>, name: std.bytes.Bytes }
+    /// What is in an archive goes beside it.
+    Unpack { from: std.path.OsPath }
     Undo { what: Undo }
 }
 
@@ -83,12 +88,51 @@ pub fn perform(job: Job, trash: std.path.OsPath, p: Progress) -> Outcome
     match job {
         .Rename { dir, from, to } => rename(dir, from.view_of(), to.view_of())
         .NewFolder { dir } => new_folder(dir)
-        .Put { from, into, copy } => put(from, into, copy, p)
-        .Trash { paths } => throw_away(paths, trash, p)
+        .Put { from, into, copy } => if tops(from) is .Some(few) { put(few, into, copy, p) } else { put(from, into, copy, p) }
+        .Trash { paths } => if tops(paths) is .Some(few) { throw_away(few, trash, p) } else { throw_away(paths, trash, p) }
         .Restore { paths } => restore(paths, p)
         .Erase { paths } => erase(paths, p)
+        .Pack { base, ways, name } => pack(base, ways, name.view_of(), p)
+        .Unpack { from } => unpack(from, p)
         .Undo { what } => take_back(what, trash, p)
     }
+}
+
+/// In a search both a folder and something in it may be chosen. That goes along with the folder, and
+/// each thing is to go once, so this gives the others. Nothing if none is in another.
+priv fn tops(paths: Vec<std.path.OsPath>) -> Option<Vec<std.path.OsPath>> {
+    // Almost always all of them are in the same folder.
+    let apart = false
+    for i in 1u64..paths.len() { if !std.bytes.eq(home_of(paths[i].view_of()), home_of(paths[0u64].view_of())) { apart = true } }
+    if !apart { return .None }
+    let along = go_along(Vec.from_fn<std.bytes.Bytes>(paths.len(), { i => bytes_of(paths[i].view_of()) }))
+    let out: Vec<std.path.OsPath> = []
+    for i in 0u64..paths.len() { if !along[i] { out.push(paths[i].clone()) } }
+    if out.len() == paths.len() { .None } else { .Some(move out) }
+}
+
+/// Which of `ways` lead to something in another one, or to the same.
+fn go_along(ways: Vec<std.bytes.Bytes>) -> Vec<bool> {
+    let out = Vec.filled<bool>(ways.len(), false)
+    let order = Vec.from_fn<u64>(ways.len(), { i => i })
+    order.sort_by({ a, b => folder_first(ways[a].view_of(), ways[b].view_of()) })
+    let last = 0u64
+    for k in 1u64..order.len() {
+        let dir = ways[order[last]].view_of()
+        let way = ways[order[k]].view_of()
+        if std.bytes.starts_with(way, dir) && (way.len == dir.len || way[dir.len] == '/') { out[order[k]] = true } else { last = k }
+    }
+    out
+}
+
+/// The order in which all that is in a folder comes right after it.
+priv fn folder_first(a: [u8], b: [u8]) -> std.Ordering {
+    for i in 0u64..std.num.min(a.len, b.len) {
+        if a[i] == b[i] { continue }
+        // No name has a zero, so this goes before any other letter.
+        return (if a[i] == '/' { 0u8 } else { a[i] }).cmp(if b[i] == '/' { 0u8 } else { b[i] })
+    }
+    a.len.cmp(b.len)
 }
 
 /// Why a call failed, in words that say what to do about it.
@@ -107,6 +151,11 @@ pub fn reason(code: i32) -> str {
     if code == std.os.ELOOP { return "el enlace da vueltas sin fin" }
     if code == std.os.EXDEV { return "hay otro disco montado dentro" }
     if code == std.os.EFBIG { return "es demasiado grande para este disco" }
+    if code == SHRANK { return "cambió mientras se leía" }
+    if code == DAMAGED { return "está dañado o incompleto" }
+    if code == LOCKED { return "pide una contraseña" }
+    if code == OUTSIDE { return "su nombre lleva fuera de la carpeta" }
+    if program_missing(code) is .Some(why) { return why }
     let e = std.os.Errno { code }
     e.message()
 }
@@ -248,7 +297,7 @@ struct Haul {
 }
 
 /// Notes that `name` could not be copied, or fails if nothing else could be either.
-priv fn Haul.pass_over(mut h: Haul, name: [u8], code: i32) fails { std.os.Errno } {
+fn Haul.pass_over(mut h: Haul, name: [u8], code: i32) fails { std.os.Errno } {
     let own = code == std.os.EACCES || code == std.os.EPERM || code == std.os.EINVAL || code == std.os.ENAMETOOLONG
         || code == std.os.EFBIG || code == std.os.ENOENT || code == std.os.ELOOP || code == std.os.EEXIST || code == std.os.ENOTDIR || code == EILSEQ
     if !own { fail std.os.Errno { code } }
@@ -441,9 +490,9 @@ priv fn make_room(from: Vec<std.path.OsPath>, into: std.path.OsPath, copy: bool,
             else { Weight {} }
         p.total.fetch_add(w.bytes, .Relaxed)
         // Inside one disk some systems copy without taking up space.
-        if !near || fs.copies_take_space() { need += w.room }
+        if !near || fs.copies_take_space() { need = need.saturating_add(w.room) }
     }
-    let free = fs.bavail * fs.frsize
+    let free = fs.free()
     if known && !p.stop.load(.Relaxed) && need > free { .Some("no cabe: ocupa ${size_text(need)} y quedan ${size_text(free)} libres") } else { .None }
 }
 
@@ -749,13 +798,15 @@ priv const X_OK: i32 = 1
 
 /// How much there is in an entry, everything inside included: to read, and to make room for.
 @derive(Copy)
-priv struct Weight { bytes: u64 = 0u64, room: u64 = 0u64 }
+priv struct Weight { bytes: u64 = 0u64, room: u64 = 0u64, files: u64 = 0u64 }
 
 priv fn Weight.add(mut w: Weight, st: std.sys.CStat) {
     let size = std.sys.stat_size(st).to_u64()
-    w.bytes += size
+    // A broken disk may say that a file is as big as a number can be.
+    w.bytes = w.bytes.saturating_add(size)
     // A file with holes takes up less than it says.
-    w.room += std.num.min(size, std.sys.stat_blocks(st).to_u64() * 512u64)
+    w.room = w.room.saturating_add(std.num.min(size, std.sys.stat_blocks(st).to_u64() * 512u64))
+    w.files += 1u64
 }
 
 priv fn weigh(path: std.path.OsPath, p: Progress) -> Weight needs { Sys, std.os.Libc, std.tasks.Tasks } {
@@ -790,8 +841,9 @@ priv fn weigh_dir(top: std.os.DirFd, p: Progress) -> Weight needs { Sys, std.os.
     })
     let sum = Weight {}
     for w in parts {
-        sum.bytes += w.bytes
-        sum.room += w.room
+        sum.bytes = sum.bytes.saturating_add(w.bytes)
+        sum.room = sum.room.saturating_add(w.room)
+        sum.files += w.files
     }
     sum
 }
@@ -1697,8 +1749,8 @@ priv fn take_back(what: Undo, own: std.path.OsPath, p: Progress) -> Outcome need
         }
         .Copy { paths } => {
             let o = throw_away(paths, own, p)
-            if o.bad { return o }
-            Outcome { text: "deshecho: la copia está en la papelera" }
+            if o.bad || p.stop.load(.Relaxed) { return o }
+            Outcome { text: "deshecho: ${o.text}" }
         }
         .Trash { items } => {
             let names: Vec<std.bytes.Bytes> = []
