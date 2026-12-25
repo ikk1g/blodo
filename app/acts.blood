@@ -155,11 +155,15 @@ priv fn App.hold(mut a: App, cut: bool) {
     a.tell(if cut { "$what para mover: ve a otra carpeta y pega" } else { "$what para copiar: ve a otra carpeta y pega" }, false)
 }
 
+/// The paths as plain text, one a line. A list too long for the clipboard, which would be refused
+/// whole, is cut: it is only for text editors, as programs that take files get them all apart.
 priv fn lines_of(paths: Vec<std.path.OsPath>) -> str {
     let out = ""
     for p in paths {
+        let line = p.to_str_lossy()
+        if out.len + line.len >= CLIP_MAX { break }
         if out.len > 0u64 { out.push("\n") }
-        out.push(p.to_str_lossy())
+        out.push(line)
     }
     out
 }

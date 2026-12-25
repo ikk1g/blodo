@@ -47,6 +47,9 @@ typedef uint16_t blood_f16x2 __attribute__((vector_size(4)));
       __has_include(<hb.h>) && __has_include(<hb-ft.h>)
 #    define UI_LINUX_HAS_TEXT 1
 #  endif
+#  if __has_include(<fribidi/fribidi.h>)
+#    define UI_LINUX_HAS_BIDI 1
+#  endif
 #endif
 #ifndef UI_LINUX_HAS_SHELL
 #  define UI_LINUX_HAS_SHELL 0
@@ -65,6 +68,9 @@ typedef uint16_t blood_f16x2 __attribute__((vector_size(4)));
 #endif
 #ifndef UI_LINUX_HAS_TEXT
 #  define UI_LINUX_HAS_TEXT 0
+#endif
+#ifndef UI_LINUX_HAS_BIDI
+#  define UI_LINUX_HAS_BIDI 0
 #endif
 
 // On ELF (Clang or GCC), emit SHT_LLVM_DEPENDENT_LIBRARIES (0x6fff4c04) records only when the

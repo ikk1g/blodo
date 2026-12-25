@@ -662,6 +662,39 @@ test "what is copied while something moves stays on the clipboard" {
     assert !wishes(mut a).contains("vacía")
 }
 
+test "more files than fit written on the clipboard are pasted all the same" {
+    let a = opened(Vec.from_fn<str>(50_000u64, { i => "un nombre bastante largo, para que entre todos no quepan en lo que admite el portapapeles $i" }))
+    a.pick_all()
+    a.act(.Copy)
+    a.wants.clear()
+    assert a.clip.len() == 50_000u64
+    assert a.clip_text.len > CLIP_MAX / 2u64 && a.clip_text.len <= CLIP_MAX
+    a.pasted(a.clip_text.clone())
+    let pasted: u64 = 0u64
+    for w in a.wants { if w is .Do { task } { if task.job is .Put { from, .. } { pasted = from.len() } } }
+    assert pasted == 50_000u64
+}
+
+/// An operation on `n` things ends well.
+priv fn copied_many(mut a: App, n: u64) {
+    let _ = a.hear(.Done { id: 0u64, outcome: Outcome { text: "copiado", undo: .Copy { paths: Vec.from_fn<std.path.OsPath>(n, { _ => path("/casa/x") }) } } })
+}
+
+test "undo goes back a hundred steps, or fewer if they are of very many things" {
+    let a = opened(["x"])
+    for _i in 0u64..120u64 { copied_many(mut a, 1u64) }
+    assert a.undos.len() == 100u64
+    copied_many(mut a, 300_000u64)
+    assert a.undos.len() == 100u64
+    copied_many(mut a, 300_000u64)
+    assert a.undos.len() == 1u64
+    copied_many(mut a, 5u64)
+    assert a.undos.len() == 2u64
+    // However many the last one has, it can be undone.
+    copied_many(mut a, 500_000u64)
+    assert a.undos.len() == 1u64
+}
+
 test "files from another program come as addresses or paths" {
     assert paths_text(held_in("file:///casa/a%20b.txt\r\nfile:///casa/%C3%B1\r\n").paths) == "/casa/a b.txt+/casa/ñ"
     assert paths_text(held_in("/uno\n/dos").paths) == "/uno+/dos"

@@ -43,6 +43,40 @@ test "an accent written on its own sorts like the usual one" {
     assert names_of(l) == "café1 cafe\u{301}2 cafe3 nz n\u{303}a o"
 }
 
+test "other alphabets ignore case and accents too" {
+    let l = listed(["Фото.jpg", "ФОТО 2.png", "ёлка", "Ελλάδα", "Łódź", "ČEŠTINA", "Œuvre", "Việt Nam", "日本", "İstanbul", "STRAẞE", "Ⱥ"])
+    for (query, found) in [("фото", "ФОТО 2.png Фото.jpg"), ("Елка", "ёлка"), ("ελλαδα", "Ελλάδα"), ("ΕΛΛΆΔΑ", "Ελλάδα"), ("lodz", "Łódź"), ("čeština", "ČEŠTINA"), ("cest", "ČEŠTINA"), ("oeuvre", "Œuvre"), ("viet", "Việt Nam"), ("日", "日本"), ("ist", "İstanbul"), ("strasse", "STRAẞE"), ("ⱥ", "Ⱥ ČEŠTINA İstanbul STRAẞE Việt Nam"), ("ж", "")] {
+        assert shown(l, view_order(l, Sort {}, false, query)) == found
+    }
+}
+
+test "no letter of any alphabet grows when folded, and folding again changes nothing" {
+    // Looking for a word in place counts on both.
+    let one = std.bytes.Bytes.new()
+    let folded = std.bytes.Bytes.new()
+    let again = std.bytes.Bytes.new()
+    let odd = ""
+    for c in 0x80u32..0x11_0000u32 {
+        if c >= 0xD800u32 && c < 0xE000u32 { continue }
+        one.clear()
+        folded.clear()
+        again.clear()
+        let len = one.push_scalar(c)
+        push_fold(mut folded, one.view_of())
+        push_fold(mut again, folded.view_of())
+        if folded.len() > len || !std.bytes.eq(again.view_of(), folded.view_of()) { odd = "$odd $c" }
+    }
+    assert odd == ""
+}
+
+test "what is not text folds to itself" {
+    // A zero written the long way, characters cut short, half of a pair and a number past the last one.
+    let odd = b"a\xE0\x80\x80b\xC4 \xF0\x9F\x98c\xED\xA0\x80\xF4\x90\x80\x80\xFF\xD0"
+    let out = std.bytes.Bytes.new()
+    push_fold(mut out, odd)
+    assert std.bytes.eq(out.view_of(), odd)
+}
+
 test "folders go first whatever the sort" {
     let l = listed(["b.txt", "z/", "a.txt", "c/"])
     assert names_of(l) == "c z a.txt b.txt"
@@ -198,7 +232,7 @@ test "many entries: every core gives the same details as one" {
 
 test "looking for a word in place says the same as folding the name first" {
     // Made-up names with a bit of everything, some longer than what is compared at a time.
-    let pieces = ["foto", "FOTO", "ñu", "canci\u{301}on", "Élan", "a", "b", "_", ".", "-2024", "AbC", "日本", "prueba larga de verdad", "zz", "É", "n\u{303}o", "@[`{", "0"]
+    let pieces = ["foto", "FOTO", "ñu", "canci\u{301}on", "Élan", "a", "b", "_", ".", "-2024", "AbC", "日本", "prueba larga de verdad", "zz", "É", "n\u{303}o", "@[`{", "0", "ФОТО", "Łódź", "Œ"]
     let blob = std.bytes.Bytes.new()
     let at: Vec<u64> = []
     let seed: u64 = 12_345u64
@@ -212,7 +246,7 @@ test "looking for a word in place says the same as folding the name first" {
     }
     let scratch = std.bytes.Bytes.new()
     let found: u64 = 0u64
-    for query in ["f", "foto", "FoTo", "ñ", "n", "canción", "é", "a", "abc", "abc foto", "z", "zz", "zzz", "日", "o", "@", "[", "`", "{", "a_", "4a", "de verdad", "prueba larga de verdad.", "-2024", "0", "/"] {
+    for query in ["f", "foto", "FoTo", "ñ", "n", "canción", "é", "a", "abc", "abc foto", "z", "zz", "zzz", "日", "o", "@", "[", "`", "{", "a_", "4a", "de verdad", "prueba larga de verdad.", "-2024", "0", "/", "фото", "Т", "lodz", "e"] {
         let words = Words.of(query)
         for i in 0u64..at.len() {
             let to = if i + 1u64 < at.len() { at[i + 1u64] - 1u64 } else { blob.len() - 1u64 }

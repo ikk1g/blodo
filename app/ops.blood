@@ -33,6 +33,17 @@ pub enum Undo {
     Trash { items: Vec<Trashed> }
 }
 
+/// How many things it names.
+pub fn Undo.len(u: Undo) -> u64 {
+    match u {
+        .Nothing => 0u64
+        .NewFolder { .. } => 1u64
+        .Move { pairs } => pairs.len()
+        .Copy { paths } => paths.len()
+        .Trash { items } => items.len()
+    }
+}
+
 pub struct Moved { from: std.path.OsPath, to: std.path.OsPath }
 
 /// `from` is where it was, `to` where it is in the trash, and `info` the note beside it.
@@ -350,8 +361,8 @@ priv struct Landing {
     stopped: bool = false
     /// Where there is a half-done copy.
     half: Option<std.path.OsPath> = .None
-    /// What the thread that did this one and those after it knows of them.
-    h: Option<Haul> = .None
+    /// What the thread that did this one and those after it knows of them. Only the first of them has it.
+    h: Vec<Haul> = []
 }
 
 priv fn put(from: Vec<std.path.OsPath>, into: std.path.OsPath, copy: bool, p: Progress) -> Outcome
@@ -379,10 +390,12 @@ priv fn put(from: Vec<std.path.OsPath>, into: std.path.OsPath, copy: bool, p: Pr
             part[k].land(from[files[chunk * each + k]], into, copy, p, mut mine)
             if part[k].put is .None { over.store(true, .Relaxed) }
         }
-        part[0u64].h = .Some(move mine)
+        // There is one of these for each handful, and what it copies through is not small.
+        mine.buf = std.bytes.Bytes.new()
+        part[0u64].h.push(move mine)
     })
     for k in 0u64..files.len() {
-        if some[k].h is .Some(mine) {
+        for mine in some[k].h {
             let keys = mine.seen.keys_view()
             let marks = mine.seen.values_view()
             for i in 0u64..keys.len { let _ = h.seen.put(keys[i], marks[i]) }
@@ -1288,9 +1301,9 @@ priv fn copy_span(src: std.os.Fd, dst: std.os.Fd, from: u64, to: u64, p: Progres
         if n <= 0 { break }
         let _ = p.done.fetch_add(n.to_u64(), .Relaxed)
     }
-    // What it could not do, or the check that nothing was left.
+    // What it could not do, or the check that nothing was left. That one needs little room.
     let at = to_at.to_u64()
-    if at < to && buf.len() == 0u64 { buf.resize(1_048_576u64, 0u8) }
+    if at < to && buf.len() == 0u64 { buf.resize(65_536u64, 0u8) }
     while at < to {
         p.check()?
         let n = src.pread(mut buf.slice_mut(0u64, std.num.min(buf.len(), to - at)), at)?
@@ -1299,6 +1312,7 @@ priv fn copy_span(src: std.os.Fd, dst: std.os.Fd, from: u64, to: u64, p: Progres
         while put < n { put += dst.pwrite(buf.view_range(put, n), at + put)? }
         at += n
         let _ = p.done.fetch_add(n, .Relaxed)
+        if n == buf.len() && n < 1_048_576u64 { buf.resize(1_048_576u64, 0u8) }
     }
 }
 
@@ -1449,7 +1463,7 @@ priv fn trash_reason(code: i32) -> str {
 
 /// Throws away `list`, all in the same folder. After one that cannot be, no more are.
 priv fn throw_all(list: Vec<std.path.OsPath>, own: std.path.OsPath, when: str, p: Progress, mut thrown: Vec<Thrown>)
-    needs { Sys, std.os.Libc, std.sys.FsSys, std.sys.Clock, std.tasks.Tasks } fails { std.os.Errno }
+    needs { Sys, std.os.Libc, std.sys.FsSys, std.tasks.Tasks } fails { std.os.Errno }
 {
     let c = Chute.from(parent_of(list[0u64]), own)?
     let notes = std.os.DirFd.open_dir_bytes(c.bin.dir.join("info").view_of())?
@@ -1472,7 +1486,7 @@ priv fn throw_all(list: Vec<std.path.OsPath>, own: std.path.OsPath, when: str, p
 
 /// Moves what is called `name` to the trash. `kept` is why it is also still in its place, if it is.
 priv fn throw_one(name: [u8], c: Chute, notes: std.os.DirFd, when: str, p: Progress, mut kept: Option<str>) -> Trashed
-    needs { Sys, std.os.Libc, std.sys.FsSys, std.sys.Clock, std.tasks.Tasks } fails { std.os.Errno, Stopped }
+    needs { Sys, std.os.Libc, std.sys.FsSys, std.tasks.Tasks } fails { std.os.Errno, Stopped }
 {
     let from = c.real.join(name)
     let .Some(st) = look(from.view_of(), false) else { fail std.os.Errno { code: std.os.ENOENT } }

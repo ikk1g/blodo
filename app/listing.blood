@@ -421,6 +421,11 @@ priv fn has_digit(w: u64) -> bool { ((w + 0x5050_5050_5050_5050u64) & ~(w + 0x46
 
 priv const PLAIN: [u8; 32] = b"aaaaaa\x00ceeeeiiiid\x00ooooo\x00ouuuuy\x00\x00"
 
+/// The plain letter of those from U+0100 to U+024F, and then of those from U+1E00 to U+1EFF: the
+/// Latin alphabet of the rest of Europe, Turkish and Vietnamese. A dot has none, and the capitals A,
+/// I, O and S stand for "ae", "ij", "oe" and "ss".
+priv const LATIN: [u8; 592] = b"aaaaaaccccccccddddeeeeeeeeeegggggggghhhhiiiiiiiiiiIIjjkkkllllllllllnnnnnnn..ooooooOOrrrrrrssssssssttttttuuuuuuuuuuuuwwyyyzzzzzzs................................oo.............uu............................aaiioouuuuuuuuuu.aaaaAA..ggkkoooo..j...gg..nnaaAAooaaaaeeeeiiiioooorrrruuuusstt..hh......aaeeooooooooyy............................aabbbbbbccddddddddddeeeeeeeeeeffgghhhhhhhhhhiiiikkkkkkllllllllmmmmmmnnnnnnnnoooooooopppprrrrrrrrssssssssssttttttttuuuuuuuuuuvvvvwwwwwwwwwwxxxxyyzzzzzzhtwyas..S.aaaaaaaaaaaaaaaaaaaaaaaaeeeeeeeeeeeeeeeeiiiioooooooooooooooooooooooouuuuuuuuuuuuuuyyyyyyyy......"
+
 priv fn push_folded(mut out: std.bytes.Bytes, name: [u8], numbers: bool) {
     let i: u64 = 0u64
     let n = name.len
@@ -496,8 +501,72 @@ priv fn push_accented(mut out: std.bytes.Bytes, name: [u8], at: u64) -> u64 {
         if b == 0xCCu8 && next == 0x83u8 && at > 0u64 && (name[at - 1u64] == 'n' || name[at - 1u64] == 'N') { out.push_byte(0xFFu8) }
         return at + 2u64
     }
+    let size: u64 = if b >= 0xF0u8 { 4u64 } else if b >= 0xE0u8 { 3u64 } else { 2u64 }
+    if wide_letter(name, at, size) is .Some(c) {
+        push_letter(mut out, c)
+        return at + size
+    }
+    // It is not text, so it is only the same as itself.
     out.push_byte(b)
     at + 1u64
+}
+
+/// The character past U+00FF that the `size` bytes from `at` are, if they are one.
+priv fn wide_letter(name: [u8], at: u64, size: u64) -> Option<u32> {
+    if at + size > name.len || name[at] < 0xC4u8 || name[at] > 0xF4u8 { return .None }
+    let c = (name[at] & (0x7Fu8 >> size.to_u8())).to_u32()
+    for k in 1u64..size {
+        if (name[at + k] & 0xC0u8) != 0x80u8 { return .None }
+        c = (c << 6u32) | (name[at + k] & 0x3Fu8).to_u32()
+    }
+    let least: u32 = match size { 2u64 => 0x100u32, 3u64 => 0x800u32, _ => 0x1_0000u32 }
+    if c < least || c > 0x10_FFFFu32 || c >= 0xD800u32 && c < 0xE000u32 { return .None }
+    .Some(c)
+}
+
+/// Appends a letter past U+00FF without its accent and in lower case, in any alphabet that has them.
+priv fn push_letter(mut out: std.bytes.Bytes, c: u32) {
+    let plain: u8 = if c < 0x250u32 { LATIN[c.to_u64() - 0x100u64] }
+        else if c >= 0x1E00u32 && c < 0x1F00u32 { LATIN[c.to_u64() - 0x1E00u64 + 336u64] }
+        else { '.' }
+    match plain {
+        '.' => {
+            let low: u32 = std.text.fold_char(std.text.Char(c))
+            let bare: u32 = match low {
+                // Greek.
+                0x3ACu32 => 0x3B1u32
+                0x3ADu32 => 0x3B5u32
+                0x3AEu32 => 0x3B7u32
+                0x390u32 | 0x3AFu32 | 0x3CAu32 => 0x3B9u32
+                0x3CCu32 => 0x3BFu32
+                0x3B0u32 | 0x3CBu32 | 0x3CDu32 => 0x3C5u32
+                0x3CEu32 => 0x3C9u32
+                // Cyrillic.
+                0x439u32 => 0x438u32
+                0x451u32 => 0x435u32
+                0x453u32 => 0x433u32
+                0x457u32 => 0x456u32
+                0x45Cu32 => 0x43Au32
+                0x45Eu32 => 0x443u32
+                // The only two that would be longer than their capitals.
+                0x2C65u32 => 0x61u32
+                0x2C66u32 => 0x74u32
+                // The sign of the ångström and a rare capital ß end among the letters of the first table.
+                0xE5u32 => 0x61u32
+                0xDFu32 => {
+                    out.push_str("ss")
+                    return
+                }
+                _ => low
+            }
+            let _ = out.push_scalar(bare)
+        }
+        'A' => out.push_str("ae")
+        'I' => out.push_str("ij")
+        'O' => out.push_str("oe")
+        'S' => out.push_str("ss")
+        _ => out.push_byte(plain)
+    }
 }
 
 @derive(Copy, Eq, Show)

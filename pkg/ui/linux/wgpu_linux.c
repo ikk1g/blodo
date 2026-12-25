@@ -2201,6 +2201,7 @@ UI_LINUX_DEP_LIB("freetype");
 #include FT_FREETYPE_H
 #include <hb.h>
 #include <hb-ft.h>
+#include "chain_linux.h"
 
 #define MEASURE_PATH_CAP  1024u
 #define MEASURE_FONT_CAP  64u
@@ -2228,6 +2229,7 @@ typedef struct {
     uint32_t   px_q4;
     FT_Face    ft;
     hb_font_t *hb;
+    float      shrink;
     uint64_t   last_use;
     bool       used;
 } MeasureSizedFont;
@@ -2236,9 +2238,8 @@ typedef struct {
     bool              inited;
     bool              failed;
     FT_Library        ft;
-    hb_buffer_t      *buf;
+    UiShaper          shaper;
     MeasureFaceFile   sys_faces[UI_FACE_USER];
-    MeasureFaceFile   fallback;
     MeasureRegFace    reg_faces[MEASURE_REG_CAP];
     MeasureSizedFont  fonts[MEASURE_FONT_CAP];
     uint64_t          clock;
@@ -2319,9 +2320,8 @@ static bool ui_measure_resolve_spec(FT_Library ft, const char *name, size_t len,
 static bool ui_measure_ensure_init_locked(void) {
     if (g_measure.inited) return !g_measure.failed;
     g_measure.inited = true;
-    g_measure.buf = hb_buffer_create();
-    if (!hb_buffer_allocation_successful(g_measure.buf) || FT_Init_FreeType(&g_measure.ft) != 0 || !FcInit()) {
-        if (g_measure.buf) { hb_buffer_destroy(g_measure.buf); g_measure.buf = NULL; }
+    if (!ui_shaper_init(&g_measure.shaper) || FT_Init_FreeType(&g_measure.ft) != 0 || !FcInit()) {
+        ui_shaper_release(&g_measure.shaper);
         if (g_measure.ft) { FT_Done_FreeType(g_measure.ft); g_measure.ft = NULL; }
         g_measure.failed = true;
         return false;
@@ -2332,10 +2332,6 @@ static bool ui_measure_ensure_init_locked(void) {
     ui_measure_fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &g_measure.sys_faces[UI_FACE_MONO]);
     ui_measure_fc_find(FC_FAMILY, "sans-serif", FC_WEIGHT_LIGHT, false, &g_measure.sys_faces[UI_FACE_LIGHT]);
     ui_measure_fc_find(FC_FAMILY, "monospace", FC_WEIGHT_REGULAR, false, &g_measure.sys_faces[UI_FACE_TABULAR_MONO]);
-    if (!ui_measure_fc_find(FC_FAMILY, "DejaVu Sans", FC_WEIGHT_REGULAR, true, &g_measure.fallback) &&
-        !ui_measure_fc_find(FC_FAMILY, "Noto Sans", FC_WEIGHT_REGULAR, true, &g_measure.fallback)) {
-        g_measure.fallback = g_measure.sys_faces[0];
-    }
     if (!g_measure.sys_faces[0].set) {
         g_measure.failed = true;
         return false;
@@ -2368,22 +2364,10 @@ static MeasureSizedFont *ui_measure_get_sized_locked(const MeasureFaceFile *ff, 
     }
     FT_Face ft_face = NULL;
     if (FT_New_Face(g_measure.ft, ff->path, ff->face_ix, &ft_face) != 0) return NULL;
-    if (FT_Set_Char_Size(ft_face, 0, (FT_F26Dot6)(px_q4 * 16u), 72, 72) != 0) {
-        bool selected = false;
-        if (ft_face->num_fixed_sizes > 0 && ft_face->available_sizes) {
-            int best = 0;
-            double want_px = (double)px_q4 * 0.25;
-            double best_diff = fabs((double)ft_face->available_sizes[0].height - want_px);
-            for (int si = 1; si < ft_face->num_fixed_sizes; si++) {
-                double d = fabs((double)ft_face->available_sizes[si].height - want_px);
-                if (d < best_diff) { best_diff = d; best = si; }
-            }
-            selected = FT_Select_Size(ft_face, best) == 0;
-        }
-        if (!selected) {
-            FT_Done_Face(ft_face);
-            return NULL;
-        }
+    float shrink = 1.0f;
+    if (!ui_chain_size(ft_face, px_q4, &shrink)) {
+        FT_Done_Face(ft_face);
+        return NULL;
     }
     hb_font_t *hb = hb_ft_font_create_referenced(ft_face);
     if (!hb) {
@@ -2396,6 +2380,7 @@ static MeasureSizedFont *ui_measure_get_sized_locked(const MeasureFaceFile *ff, 
     slot->px_q4 = px_q4;
     slot->ft = ft_face;
     slot->hb = hb;
+    slot->shrink = shrink;
     slot->last_use = ++g_measure.clock;
     slot->used = true;
     return slot;
@@ -2478,6 +2463,21 @@ static void ui_measure_forget_text(const UiText *t) {
 }
 #endif
 
+// A face of the chain at the size being measured, for ui_shape_run.
+static bool ui_measure_open_chained_locked(void *who, uint32_t at, UiChainFont *out) {
+    const UiChainFile *cf = ui_chain_file(at);
+    if (!cf) return false;
+    MeasureFaceFile ff = { .face_ix = cf->index, .set = true };
+    size_t n = strlen(cf->path);
+    if (n >= sizeof(ff.path)) return false;
+    memcpy(ff.path, cf->path, n + 1u);
+    ff.path_hash = ui_measure_fnv1a((const uint8_t *)ff.path, n);
+    const MeasureSizedFont *f = ui_measure_get_sized_locked(&ff, *(const uint32_t *)who);
+    if (!f) return false;
+    *out = (UiChainFont){ .hb = f->hb, .shrink = f->shrink };
+    return true;
+}
+
 // Single-pass non-rasterizing HarfBuzz width measurement: never calls ui_text_shape or
 // ui_text_begin_frame, so it never writes to or wipes the live glyph atlas.
 float ui_text_measure(
@@ -2545,36 +2545,14 @@ float ui_text_measure(
         if (!ff) ff = &g_measure.sys_faces[0];
     }
 
-    MeasureSizedFont *fb = ui_measure_get_sized_locked(&g_measure.fallback, px_q4);
     MeasureSizedFont *f = ui_measure_get_sized_locked(ff, px_q4);
     if (!f) {
         pthread_mutex_unlock(&g_measure_mu);
         return 0.0f;
     }
-    if (fb && (!fb->used || fb->px_q4 != px_q4 || fb->path_hash != g_measure.fallback.path_hash ||
-               fb->face_ix != g_measure.fallback.face_ix || strcmp(fb->path, g_measure.fallback.path) != 0)) {
-        fb = NULL;
-    }
-    if (fb == f) fb = NULL;
-
-    hb_buffer_clear_contents(g_measure.buf);
-    hb_buffer_add_utf8(g_measure.buf, (const char *)text, (int)text_len, 0, (int)text_len);
-    hb_buffer_guess_segment_properties(g_measure.buf);
-    hb_shape(f->hb, g_measure.buf, NULL, 0);
-    unsigned int count = 0;
-    const hb_glyph_info_t *info = hb_buffer_get_glyph_infos(g_measure.buf, &count);
-    const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(g_measure.buf, &count);
+    uint32_t count = ui_shape_run(&g_measure.shaper, f->hb, ui_measure_open_chained_locked, &px_q4, text, (uint32_t)text_len);
     double w_px = 0.0;
-    for (unsigned int i = 0; i < count; i++) {
-        if (info[i].codepoint == 0u && fb && fb->used) {
-            FT_UInt fg = FT_Get_Char_Index(fb->ft, ui_utf8_scalar_at(text, (uint32_t)text_len, info[i].cluster));
-            if (fg != 0u && FT_Load_Glyph(fb->ft, fg, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
-                w_px += (double)fb->ft->glyph->advance.x / 64.0;
-                continue;
-            }
-        }
-        w_px += (double)pos[i].x_advance / 64.0;
-    }
+    for (uint32_t i = 0; i < count; i++) w_px += (double)g_measure.shaper.glyphs[i].adv;
     float out_pt = w_px > 0.0 ? (float)(w_px / (double)sc) : 0.0f;
     if (cacheable) {
         ui_measure_width_store(

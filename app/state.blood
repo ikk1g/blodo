@@ -854,10 +854,7 @@ priv fn App.finished(mut a: App, id: u64, move o: Outcome) {
         a.wants.push(.Unhold)
     }
     a.note = .Some(Note { text: move text, bad, undo: changed, until: a.now + NOTE_FOR })
-    if changed {
-        a.undos.push(move undo)
-        if a.undos.len() > 100u64 { a.undos.drop_front(1u64) }
-    }
+    if changed { a.keep_undo(move undo) }
     if names.len() > 0u64 && dir == a.page.path && a.trip is .None {
         a.expect = move names
         a.rename_next = errand.rename
@@ -866,6 +863,20 @@ priv fn App.finished(mut a: App, id: u64, move o: Outcome) {
     }
     a.reread()
     a.weigh()
+}
+
+/// Keeps a way back after the ones there are. The oldest go once there are more than a hundred, or
+/// once they name so many things together that they would weigh on memory.
+priv fn App.keep_undo(mut a: App, move undo: Undo) {
+    let held = undo.len()
+    a.undos.push(move undo)
+    let from = a.undos.len() - 1u64
+    while from > 0u64 && a.undos.len() - from < 100u64 {
+        held += a.undos[from - 1u64].len()
+        if held > 400_000u64 { break }
+        from -= 1u64
+    }
+    if from > 0u64 { a.undos.drop_front(from) }
 }
 
 /// What was copied or cut here is no longer on the clipboard.

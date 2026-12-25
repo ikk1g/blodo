@@ -247,10 +247,10 @@ fn Line.answer(l: Line, move ask: Ask, far: bool) needs { Sys, Wake, std.os.Libc
             let nets = far_roots(table.view_of())
             l.nets.with({ mut n => n = nets.clone() })
             let list = drives(table.view_of())
-            let far: Vec<std.path.OsPath> = []
-            for d in list { if d.far { far.push(d.path.clone()) } }
+            let away: Vec<std.path.OsPath> = []
+            for d in list { if d.far { away.push(d.path.clone()) } }
             l.say(.Drives { list: move list })
-            for path in far { l.write_to(path.view_of(), .Weigh { path: path.clone() }) }
+            for path in away { l.write_to(path.view_of(), .Weigh { path: path.clone() }) }
         }
         .Open { path } => {
             if !open_with_desktop(path) { l.say(.Trouble { text: "no se pudo abrir ${shown_name(leaf(path))}" }) }
