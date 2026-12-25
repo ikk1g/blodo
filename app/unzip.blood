@@ -404,8 +404,15 @@ priv fn Chest.take(mut z: Chest, head: [u8], name: [u8], more: [u8], zone: Zone,
         if tag == 0x7075u16 && n > 5u64 && std.bytes.load_u32_le(v, 1u64) == std.hash.crc32(name) { called = .Some(bytes_of(v[5u64..n])) }
     }
     let from_dos = maker == 0u8 || maker == 10u8 || maker == 11u8 || maker == 14u8
+    // Python's zipfile can write a Unix directory in CP437 but its children in
+    // UTF-8. Limit this guess to plain 2.0 directory entries. Unix files and
+    // entries with Unix extra fields may contain arbitrary filename bytes.
+    let legacy_dir = maker == 3u8 && head[4u64] == 20u8 && more.len == 0u64 && (head[38u64] & 0x10u8) != 0u8
+        && name.len > 0u64 && name[name.len - 1u64] == '/'
     let plain: std.bytes.Bytes = if called is .Some(own) { own.clone() }
-        else if (flags & 0x0800u16) == 0u16 && from_dos && !std.bytes.is_valid_utf8(name) { from_dos_letters(name) }
+        else if (flags & 0x0800u16) == 0u16 && (from_dos || legacy_dir) && !std.bytes.is_valid_utf8(name) {
+            from_dos_letters(name, if legacy_dir { CP437 } else { OLD_LETTERS })
+        }
         else { bytes_of(name) }
     // Some programs for Windows separate folders their own way.
     if from_dos && std.bytes.find_byte(plain.view_of(), 0u64, plain.len(), '/') == plain.len() {
@@ -450,8 +457,9 @@ fn secs_of_dos(date: u32, zone: Zone) -> i64 {
 /// What the bytes from 128 on were in Western Europe before UTF-8.
 priv const OLD_LETTERS: str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜø£Ø×ƒáíóúñÑªº¿®¬½¼¡«»░▒▓│┤ÁÂÀ©╣║╗╝¢¥┐└┴┬├─┼ãÃ╚╔╩╦╠═╬¤ðÐÊËÈıÍÎÏ┘┌█▄¦Ì▀ÓßÔÒõÕµþÞÚÛÙýÝ¯´-±‗¾¶§÷¸°¨·¹³²■ "
 
-fn from_dos_letters(name: [u8]) -> std.bytes.Bytes {
-    let letters: [u8] = OLD_LETTERS
+priv const CP437: str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{A0}"
+
+fn from_dos_letters(name: [u8], letters: [u8]) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.with_capacity(name.len * 2u64)
     for b in name {
         if b < 128u8 {

@@ -325,6 +325,74 @@ test "what cannot be read is said, and the rest is copied" {
     }
 }
 
+test "undo across disks keeps the whole original when a child cannot be read" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        if Sys.getuid() == 0u32 { return }
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let .Some(far) = far_from(root, "omitido") else { return }
+        defer { let _ = try std.sys.Fs.remove_tree(far) }
+        with_shut(far)?
+        let back = Undo.Move { pairs: [Moved { from: at(root, "a"), to: at(far, "a") }] }
+        let done = perform(.Undo { what: move back }, at(root, "Trash"), Progress {})
+        assert list_text("$far/a/sub") == "abierto | cerrado"
+        assert std.sys.Fs.read_text("$far/a/otro")? == "secreto"
+        assert done.bad && std.text.contains(done.text, "cerrado: no tienes permiso")
+        assert done.undo.len() == 1u64
+        assert list_text("$root/a/sub") == "abierto"
+    }
+}
+
+test "undo across disks checks removal permission before making a copy" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        if Sys.getuid() == 0u32 { return }
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let .Some(far) = far_from(root, "permiso") else { return }
+        defer { let _ = try std.sys.Fs.remove_tree(far) }
+        std.sys.Fs.write("$far/x", b"texto")?
+        let dir = std.os.DirFd.open_dir(far)?
+        defer std.os.DirFd.close_quiet(move dir)
+        std.os.fchmod(dir.raw_fd(), 0o555u32)?
+        let back = Undo.Move { pairs: [Moved { from: at(root, "x"), to: at(far, "x") }] }
+        let done = perform(.Undo { what: move back }, at(root, "Trash"), Progress {})
+        std.os.fchmod(dir.raw_fd(), 0o755u32)?
+        assert list_text(root) == ""
+        assert done.bad && done.undo.len() == 1u64
+        assert !perform(.Undo { what: done.undo.clone() }, at(root, "Trash"), Progress {}).bad
+        assert std.sys.Fs.read_text("$root/x")? == "texto"
+    }
+}
+
+test "undo across disks reports a partial folder when stopped" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let .Some(far) = far_from(root, "parado") else { return }
+        defer { let _ = try std.sys.Fs.remove_tree(far) }
+        std.sys.Fs.create_dir("$far/a")?
+        for i in 0u64..4_000u64 { std.sys.Fs.write("$far/a/$i", b"algo")? }
+        let back = Undo.Move { pairs: [Moved { from: at(root, "a"), to: at(far, "a") }] }
+        let p = Progress {}
+        scope {
+            let other = fork {
+                while p.done.load(.Relaxed) == 0u64 && !p.stop.load(.Relaxed) { () }
+                p.halt()
+            }
+            let done = perform(.Undo { what: move back }, at(root, "Trash"), p)
+            p.halt()
+            other.join_ok()
+            assert done.undo.len() == 1u64
+            assert !done.bad && std.text.contains(done.text, "a está a medias")
+            assert done.names.len() == 1u64 && done.names[0u64].view_of().len == 1u64
+            assert std.sys.Fs.read_text("$far/a/0")? == "algo"
+        }
+    }
+}
+
 /// Says where two folders differ, if they do.
 priv fn differ(a: str, b: str) -> Option<str> needs { Sys, std.os.Libc } {
     if list_text(a) != list_text(b) { return .Some("$a: ${list_text(a)} / ${list_text(b)}") }

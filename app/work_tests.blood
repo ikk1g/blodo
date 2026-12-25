@@ -59,6 +59,34 @@ test "short jobs do not wait for a long one, unless it has their things in hand"
     }
 }
 
+test "restoring from the trash waits for the destination and protects it in turn" {
+    provide { Sys, std.os.Libc } {
+        let l = Line.new(way("/casa/Trash"))
+        defer Line.release(move l)
+        let here = std.bytes.Bytes.new()
+        l.hire(Task.new(1u64, here, rename_job("/casa", "fotos", "viejas")))
+        l.hire(Task.new(2u64, here, .Restore { paths: [way("/casa/Trash/files/a.jpg")] }))
+        l.hire(Task.new(3u64, here, .Trash { paths: [way("/casa/fotos")] }))
+        assert next_id(l) == 1u64
+        assert next_id(l) == 0u64
+        done_with(l, 1u64)
+        assert next_id(l) == 2u64
+        assert next_id(l) == 0u64
+        done_with(l, 2u64)
+        assert next_id(l) == 3u64
+    }
+}
+
+test "restoring on a server leaves other disks free" {
+    for bin in ["/mnt/nas/.Trash-1000", "/mnt/nas/.Trash/1000"] {
+        let back = Task.new(1u64, bytes_of("/mnt/nas"), .Restore { paths: [way("$bin/files/nota")] })
+        let near = Task.new(2u64, std.bytes.Bytes.new(), rename_job("/mnt/nas/fotos", "a", "b"))
+        let away = Task.new(3u64, std.bytes.Bytes.new(), rename_job("/mnt/nas2/fotos", "a", "b"))
+        assert clash(back.claim, near.claim)
+        assert !clash(back.claim, away.claim)
+    }
+}
+
 test "a server that never answers keeps only its own jobs waiting" {
     provide { Sys, std.os.Libc } {
         let l = Line.new(way("/casa/Trash"))

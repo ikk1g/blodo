@@ -76,11 +76,25 @@ priv fn block(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, fill: ui.Colo
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill })
 }
 
-/// How wide `text` is. Letters outside Latin may come from another font, so those are measured.
-priv fn width_of(mut v: ui.View<Msg>, text: str, font: ui.Font, advance: f32) -> f32 {
-    let bytes: [u8] = text
-    for i in 0u64..bytes.len { if bytes[i] >= 0xCDu8 { return v.measure_text(text, font) } }
-    letters(text).to_f32() * advance
+/// Keep the end of the name even when a fallback font is wider than OpenMono.
+/// Only measure those names, and use the same width for the stamp and the path.
+priv fn fit_label(mut v: ui.View<Msg>, name: str, room: u64, face: ui.Font) -> (str, f32) {
+    let text = fit(name, room)
+    let bytes: [u8] = name
+    let limit = room.to_f32() * ADVANCE
+    for b in bytes {
+        if b < 0xCDu8 { continue }
+        let wide = v.measure_text(text, face)
+        let n = letters(text)
+        while wide > limit && n > 0u64 {
+            n = std.num.min(n - 1u64, (n.to_f32() * limit / wide).to_u64())
+            text = fit(name, n)
+            wide = v.measure_text(text, face)
+        }
+        return (move text, std.num.min(wide, limit))
+    }
+    let wide = letters(text).to_f32() * ADVANCE
+    (move text, wide)
 }
 
 pub fn draw(a: App, mut v: ui.View<Msg>) {
@@ -240,8 +254,8 @@ priv fn crumbs_row(a: App, look: Look, mut v: ui.View<Msg>) {
             }
             let last = i + 1u64 == n
             let most = if last && !first { ((room - 3.0 * ADVANCE - 17.0) / ADVANCE).to_u64() } else { CRUMB_LETTERS }
-            let text = fit(list[i].label, std.num.min(most, CRUMB_LETTERS))
-            let w = width_of(mut v, text, font(TEXT), ADVANCE) + 12.0
+            let (text, wide) = fit_label(mut v, list[i].label, std.num.min(most, std.num.min(letters(list[i].label), CRUMB_LETTERS)), font(TEXT))
+            let w = wide + 12.0
             v.stack_at("crumb", i, fixed(w, 26.0, hot)) { mut v =>
                 say(mut v, text, 6.0, 0.0, w, 25.0, if last { look.text } else { look.soft }, font(TEXT))
             }
@@ -408,22 +422,22 @@ priv fn rows(a: App, look: Look, w: f32, h: f32, mut v: ui.View<Msg>) {
         if e != writing {
             // The folder of a result goes after its name, in the room the name leaves.
             let way = if raw.len < whole.len { line_of(whole[0u64..whole.len - raw.len - 1u64]) } else { "" }
-            let text = fit(line_of(raw), room - std.num.min(if way.len > 0u64 { letters(way) + 3u64 } else { 0u64 }, room / 3u64))
+            let face = if on { font_bold(TEXT) } else { font(TEXT) }
+            let space = room - std.num.min(if way.len > 0u64 { letters(way) + 3u64 } else { 0u64 }, room / 3u64)
+            let (text, wide) = fit_label(mut v, line_of(raw), space, face)
             if way.len > 0u64 {
-                let from = letters(text) + 3u64
-                if from + 4u64 < room { say(mut v, fit(way, room - from), c.name + from.to_f32() * ADVANCE, y, c.name_w, ROW - 1.0, if on { look.soft } else { look.dim }, font(TEXT)) }
+                let from = (wide / ADVANCE).ceil().to_u64() + 3u64
+                if from + 4u64 < room {
+                    let (path, width) = fit_label(mut v, way, room - from, font(TEXT))
+                    say(mut v, path, c.name + from.to_f32() * ADVANCE, y, width + 8.0, ROW - 1.0, if on { look.soft } else { look.dim }, font(TEXT))
+                }
             }
             if on {
-                let wide = width_of(mut v, text, font_bold(TEXT), ADVANCE)
                 paint_stamp(mut v, ui.Rect.new(c.name - 9.0, y + 3.0, wide + 18.0, ROW - 6.0), look.blood, seed_of(raw))
-                say(mut v, text, c.name, y, wide + 8.0, ROW - 1.0, INK, font_bold(TEXT))
-            } else {
-                if r == a.cursor {
-                    let wide = width_of(mut v, text, font(TEXT), ADVANCE)
-                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(c.name - 8.0, y + 4.0, wide + 16.0, ROW - 8.0), fill: ui.Color.clear(), border_w: 1.0, border_color: look.edge, radius: 2.0 })
-                }
-                say(mut v, text, c.name, y, c.name_w + 8.0, ROW - 1.0, if faint { look.dim } else { look.text }, font(TEXT))
+            } else if r == a.cursor {
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(c.name - 8.0, y + 4.0, wide + 16.0, ROW - 8.0), fill: ui.Color.clear(), border_w: 1.0, border_color: look.edge, radius: 2.0 })
             }
+            say(mut v, text, c.name, y, wide + 8.0, ROW - 1.0, if on { INK } else if faint { look.dim } else { look.text }, face)
             // What the filter found.
             for k in 0u64..words.ends.len() {
                 if match_in(text, words, k) is .Some(hit) {

@@ -99,6 +99,16 @@ def bytes_zip(name, **k): return lambda ark: open(ark, "wb").write(raw_zip(name,
 case("viejo cp850", bytes_zip("Ñandú está ÁÉÍ.txt".encode("cp850")), lambda said, got, box, ark: check("letras de DOS", list(got) == ["Ñandú está ÁÉÍ.txt"], got))
 case("viejo barras", bytes_zip(b"una\\dos\\tres.txt"), lambda said, got, box, ark: check("barras de Windows", got.get("una/dos/tres.txt") == b"hola", got))
 case("viejo utf8", bytes_zip("日本.txt".encode()), lambda said, got, box, ark: check("UTF-8 sin decirlo", list(got) == ["日本.txt"], got))
+def mixed_zip(ark):
+    # A Unix zipfile directory in CP437 and its contents in UTF-8.
+    name = "vacía Ω"
+    with zipfile.ZipFile(ark, "w") as f:
+        f.mkdir("carpeta/")
+        f.writestr(name + "/nota.txt", b"hola")
+    data = open(ark, "rb").read().replace(b"carpeta/", (name + "/").encode("cp437"))
+    open(ark, "wb").write(data)
+case("viejo cp437", mixed_zip, lambda said, got, box, ark: check("una sola carpeta", got == {"vacía Ω": "/", "vacía Ω/nota.txt": b"hola"}, got))
+case("viejo unix", bytes_zip(b"raro\xff", made=3), lambda said, got, box, ark: check("bytes de Unix", list(map(os.fsencode, got)) == [b"raro\xff"], got))
 def zone(said, got, box, ark):
     m = os.stat(os.path.join(box, "f.txt")).st_mtime
     import time; check("la fecha de DOS es hora local", time.localtime(m)[:5] == (2020, 1, 1, 12, 0), time.localtime(m))

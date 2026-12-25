@@ -39,7 +39,20 @@ pub fn Job.touches(j: Job) -> Vec<std.path.OsPath> {
             for p in from { out.push(into.join(leaf(p))) }
             out
         }
-        .Trash { paths } | .Restore { paths } | .Erase { paths } => paths.clone()
+        .Trash { paths } | .Erase { paths } => paths.clone()
+        .Restore { paths } => {
+            // Only the worker reads .trashinfo. Reserve the whole mount until
+            // it finishes. The user's own trash may hold items from any disk.
+            let roots: Vec<std.path.OsPath> = []
+            let i = 0u64
+            while i < paths.len() {
+                let bin = parent_of(parent_of(paths[i]))
+                if std.bytes.eq(leaf(bin), "Trash") { return [std.path.OsPath.from_str("/")] }
+                roots.push(trash_top(bin))
+                i = same_home(paths, i)
+            }
+            move roots
+        }
         .Pack { base, ways, name } => {
             let out: Vec<std.path.OsPath> = [base.join(name.view_of())]
             for w in ways { out.push(base.join(w.view_of())) }

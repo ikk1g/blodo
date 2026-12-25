@@ -1621,6 +1621,12 @@ priv fn bin_of(path: std.path.OsPath) -> Option<std.path.OsPath> needs { Sys } {
     .Some(dir)
 }
 
+/// Mount containing a per-disk trash, either .Trash-uid or .Trash/uid.
+priv fn trash_top(bin: std.path.OsPath) -> std.path.OsPath {
+    let top = parent_of(bin)
+    if std.bytes.eq(leaf(top), ".Trash") { parent_of(top) } else { move top }
+}
+
 /// Where the note says `path` was.
 priv fn origin_of(path: std.path.OsPath, bin: std.path.OsPath) -> std.path.OsPath needs { std.os.Libc } fails { std.os.Errno } {
     let text = std.bytes.Bytes.new()
@@ -1631,9 +1637,7 @@ priv fn origin_of(path: std.path.OsPath, bin: std.path.OsPath) -> std.path.OsPat
     let from = at + 6u64
     let was = from_percent(all[from..std.bytes.find_byte(all, from, all.len, '\n')])
     if was.len() > 0u64 && was.byte(0u64) == '/' { return std.path.OsPath.from_owned_bytes(move was) }
-    let top = parent_of(bin)
-    if std.bytes.eq(leaf(top), ".Trash") { top = parent_of(top) }
-    top.join(was.view_of())
+    trash_top(bin).join(was.view_of())
 }
 
 priv fn restore(paths: Vec<std.path.OsPath>, p: Progress) -> Outcome needs { Sys, std.os.Libc, std.sys.FsSys, std.tasks.Tasks } {
@@ -1790,22 +1794,37 @@ priv fn move_back(pairs: Vec<Moved>, p: Progress) -> Outcome needs { Sys, std.os
     let stopped = false
     let i = pairs.len()
     while i > 0u64 {
+        if p.stop.load(.Relaxed) { stopped = true; break }
         let m = pairs[i - 1u64]
         let code = try { move_entry(m.to.view_of(), m.from.view_of())?; 0 } catch { e => e.code }
+        if code == std.os.EXDEV && !may_change(parent_of(m.to)) { code = std.os.EACCES }
         if code == std.os.EXDEV {
             // It had gone to another disk, so it comes back the same way.
             p.total.fetch_add(weigh(m.to, p).bytes, .Relaxed)
             let key = key_of(0u64, m.to.view_of())
             let skipped = h.skipped
+            h.begun = false
+            h.missed = 0u64
             code = try { copy_to(m.to, m.from, key, p, mut h)?; 0 } catch {
                 Taken {} => std.os.EEXIST
-                Stopped {} => {
-                    stopped = true
-                    break
-                }
+                Stopped {} => { stopped = true; 0 }
                 std.os.Errno { code } => code
             }
-            if code == 0 { far.push(Far { from: m.to.clone(), to: m.from.clone(), key, skipped: h.skipped - skipped }) }
+            // Only complete copies may go on to removal. Leave the failed
+            // pair in the undo list, just as when its old name is taken.
+            if stopped || code != 0 || h.missed > 0u64 || h.skipped != skipped {
+                if h.begun {
+                    names.push(bytes_of(leaf(m.from)))
+                    let why = if stopped { "parado" } else if code != 0 { reason(code) }
+                        else if h.missed > 0u64 { "copia incompleta${h.missed_text()}" } else { "hay archivos especiales" }
+                    trouble = .Some("$why, ${shown_name(leaf(m.from))} está a medias y el original sigue entero")
+                    break
+                }
+                if stopped { break }
+                if code == 0 { trouble = .Some("no se pudo deshacer: hay archivos especiales"); break }
+            } else {
+                far.push(Far { from: m.to.clone(), to: m.from.clone(), key, skipped: 0u64 })
+            }
         }
         if code != 0 {
             trouble = .Some("no se pudo deshacer con ${shown_name(leaf(m.to))}: ${reason(code)}")
@@ -1819,7 +1838,7 @@ priv fn move_back(pairs: Vec<Moved>, p: Progress) -> Outcome needs { Sys, std.os
     let undo: Undo = if i == 0u64 { .Nothing } else { .Move { pairs: pairs[0u64..i].to_vec() } }
     Outcome {
         text: if trouble is .Some(why) { why.clone() } else if stopped { "parado" } else { "deshecho" }
-        bad: trouble is .Some(_)
+        bad: trouble is .Some(_) && !stopped
         undo: move undo
         dir: if pairs.len() > 0u64 { parent_of(pairs[0u64].from) } else { std.path.OsPath.new() }
         names: move names
