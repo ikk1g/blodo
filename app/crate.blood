@@ -2,13 +2,8 @@
 /// a new archive, and what each key and each place of it does.
 namespace explorer
 
-/// The formats the card offers, with their endings and what each is good for.
-priv const OFFERED: [(Form, str, str); 4] = [
-    (.Zip, ".zip", "se abre en cualquier ordenador"),
-    (.TarZst, ".tar.zst", "el más rápido, y ocupa poco"),
-    (.TarGz, ".tar.gz", "se abre en cualquier Linux y en Mac"),
-    (.TarXz, ".tar.xz", "el que menos ocupa, pero tarda mucho más"),
-]
+/// The formats the card offers, with their endings.
+priv const OFFERED: [(Form, str); 4] = [(.Zip, ".zip"), (.TarZst, ".tar.zst"), (.TarGz, ".tar.gz"), (.TarXz, ".tar.xz")]
 
 /// Where a format is in the card, or `NONE` for one it does not offer.
 priv fn Form.spot(f: Form) -> u64 {
@@ -17,6 +12,11 @@ priv fn Form.spot(f: Form) -> u64 {
 }
 
 pub fn Form.ending(f: Form) -> str { if f.spot() == NONE { ".tar" } else { OFFERED[f.spot()].1 } }
+
+/// What a format is good for.
+priv fn Form.how(f: Form, t: Texts) -> str {
+    match f { .Zip => t.zip_how.clone(), .TarZst => t.zst_how.clone(), .TarGz => t.gz_how.clone(), .TarXz => t.xz_how.clone(), _ => t.tar_how.clone() }
+}
 
 /// Whether everything selected is an archive that can be taken apart.
 fn App.all_packed(a: App) -> bool {
@@ -29,7 +29,7 @@ fn App.all_packed(a: App) -> bool {
 pub fn App.unpack_picked(mut a: App) {
     if a.in_bin() || a.count == 0u64 { return }
     if !a.all_packed() {
-        a.tell(if a.count == 1u64 { "eso no es un archivo comprimido" } else { "no todos son archivos comprimidos" }, true)
+        a.tell(if a.count == 1u64 { a.t.not_packed } else { a.t.not_all_packed }, true)
         return
     }
     for p in a.pick_paths() { a.start(.Unpack { from: p.clone() }, Errand {}) }
@@ -43,7 +43,7 @@ pub fn App.start_pack(mut a: App) {
     // One thing gives it its name, and several that of the folder they are in.
     let one = last_part(a.page.list.name(list[0u64]))
     let own: [u8] = if list.len() > 1u64 { leaf(a.page.path) } else if a.page.list.is_dir(list[0u64]) { one } else { stem_of(one) }
-    let stem = if own.len == 0u64 { "archivo" } else { shown_name(fitted(own, 0u64, true, LONGEST - 8u64).view_of()) }
+    let stem = if own.len == 0u64 { a.t.pack_name.clone() } else { shown_name(fitted(own, 0u64, true, LONGEST - 8u64).view_of()) }
     a.mode = .Pack { base: a.page.path.clone(), ways: move ways }
     a.field.set("$stem${a.form.ending()}")
     // The ending is left out of what typing replaces.
@@ -81,15 +81,15 @@ priv fn App.pack_name(a: App) -> str {
 
 /// Why it cannot have that name.
 priv fn App.pack_problem(a: App) -> Option<str> {
-    if a.field.value.len == 0u64 || a.field.value == a.form.ending() { return .Some("escribe un nombre") }
-    name_problem(a.pack_name())
+    if a.field.value.len == 0u64 || a.field.value == a.form.ending() { return .Some(a.t.write_name.clone()) }
+    a.t.name_problem(a.pack_name())
 }
 
 /// What the card says under the formats.
 pub fn App.pack_hint(a: App) -> str {
     if a.pack_problem() is .Some(why) { return why.clone() }
-    if !a.finds() && a.page.list.find(a.pack_name()) is .Some(_) { return "ya hay uno que se llama así: este llevará un número" }
-    if a.form.spot() == NONE { "los junta sin comprimir" } else { OFFERED[a.form.spot()].2 }
+    if !a.finds() && a.page.list.find(a.pack_name()) is .Some(_) { return a.t.pack_again.clone() }
+    a.form.how(a.t)
 }
 
 /// Enter in the card.
@@ -110,29 +110,20 @@ fn App.pack_accept(mut a: App) {
 
 priv const CRATE_H: f32 = 234.0
 priv const FORMS_Y: f32 = 108.0
-priv const FORMS_H: f32 = 30.0
 
 /// What there is at some place of the card.
 @derive(Copy, Eq, Show)
 pub enum Spot { Outside, Blank, Format { ix: u64 }, Cancel, Accept }
 
-/// Where a format starts in the card, and how wide it is.
-priv fn format_at(ix: u64) -> (f32, f32) {
-    let x: f32 = 24.0
-    for i in 0u64..ix { x += format_w(i) + 8.0 }
-    (x, format_w(ix))
-}
-
-priv fn format_w(ix: u64) -> f32 { (OFFERED[ix].1.len - 1u64).to_f32() * ADVANCE + 24.0 }
+/// What the chips of the formats say.
+priv fn offered() -> Vec<str> { Vec.from_fn<str>(OFFERED.len(), { i => OFFERED[i].1[1u64..OFFERED[i].1.len].clone() }) }
 
 /// What is at `x`, `y` from the corner of the card.
 pub fn crate_spot(x: f32, y: f32) -> Spot {
     if x < 0.0 || y < 0.0 || x >= CARD_W || y >= CRATE_H { return .Outside }
-    if y >= FORMS_Y && y < FORMS_Y + FORMS_H {
-        for i in 0u64..OFFERED.len() {
-            let (left, w) = format_at(i)
-            if x >= left && x < left + w { return .Format { ix: i } }
-        }
+    if y >= FORMS_Y && y < FORMS_Y + CHIP {
+        let ix = chip_under(offered(), x - 24.0)
+        if ix != NONE { return .Format { ix } }
     }
     if y >= CRATE_H - 52.0 && y < CRATE_H - 20.0 {
         if x >= CARD_W - 152.0 && x < CARD_W - 24.0 { return .Accept }
@@ -148,24 +139,17 @@ priv fn crate_card(a: App, look: Look, ways: Vec<std.bytes.Bytes>, mut v: ui.Vie
     let x = ((a.size.w - CARD_W) / 2.0).round()
     let y = ((a.size.h - CRATE_H) / 2.0).round()
     v.stack("crate", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
-        block(mut v, 0.0, 0.0, a.size.w, a.size.h, ui.Color.from_rgb(0x000000u32, 0.66))
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, CARD_W, CRATE_H), fill: look.panel, radius: 3.0, border_w: 1.0, border_color: look.edge })
-        let what = if ways.len() == 1u64 { "comprimir ${fit(line_of(last_part(ways[0u64].view_of())), 30u64)}" } else { "comprimir ${count_text(ways.len())} elementos" }
-        say(mut v, what, x + 24.0, y + 18.0, CARD_W - 48.0, 28.0, look.text, font_bold(18.0))
-        for i in 0u64..OFFERED.len() {
-            let (left, w) = format_at(i)
-            let on = OFFERED[i].0 == a.form
-            let at = ui.Rect.new(x + left, y + FORMS_Y, w, FORMS_H)
-            let _ = v.paint_rect(ui.PaintRect { at, fill: if on { look.wash } else { look.raised }, border_w: 1.0, border_color: if on { look.blood } else { look.edge }, radius: 2.0 })
-            let label = OFFERED[i].1
-            say_mid(mut v, label[1u64..label.len], at.x, at.y, w, FORMS_H - 1.0, if on { look.bright } else { look.soft }, if on { font_bold(TEXT) } else { font(TEXT) })
-        }
-        say(mut v, a.pack_hint(), x + 24.0, y + FORMS_Y + FORMS_H + 8.0, CARD_W - 48.0, 22.0, if a.pack_problem() is .Some(_) { look.bright } else { look.soft }, font(SMALL))
-        choice(look, "cancelar", x + CARD_W - 264.0, y + CRATE_H - 52.0, 104.0, false, mut v)
-        choice(look, "comprimir", x + CARD_W - 152.0, y + CRATE_H - 52.0, 128.0, true, mut v)
+        card(a, look, x, y, CRATE_H, mut v)
+        let what = if ways.len() == 1u64 { fit(line_of(last_part(ways[0u64].view_of())), 30u64) } else { a.t.count_of(ways.len(), a.t.item) }
+        say(mut v, fill(a.t.pack_what, [what]), x + 24.0, y + 18.0, CARD_W - 48.0, 28.0, look.text, font_bold(18.0))
+        let forms = offered()
+        for i in 0u64..forms.len() { chip(look, forms[i], x + 24.0 + chip_x(forms, i), y + FORMS_Y, OFFERED[i].0 == a.form, mut v) }
+        say(mut v, a.pack_hint(), x + 24.0, y + FORMS_Y + CHIP + 8.0, CARD_W - 48.0, 22.0, if a.pack_problem() is .Some(_) { look.bright } else { look.soft }, font(SMALL))
+        choice(look, a.t.cancel, x + CARD_W - 264.0, y + CRATE_H - 52.0, 104.0, false, mut v)
+        choice(look, a.t.pack_yes, x + CARD_W - 152.0, y + CRATE_H - 52.0, 128.0, true, mut v)
         // Last, since nothing is painted after what is inside.
         v.col("name", ui.Box { pad: ui.Insets { left: x + 24.0, top: y + 58.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-            v.text_field("field", "nombre", a.field, field_look(look, .Fixed { pt: CARD_W - 48.0 }, look.blood, a.field.value.len == 0u64, mut v), { move ch => .Written { change: move ch } })
+            v.text_field("field", a.t.name, a.field, field_look(look, .Fixed { pt: CARD_W - 48.0 }, look.blood, a.field.value.len == 0u64, mut v), { move ch => .Written { change: move ch } })
             // What is under the card gets no keys, so all that it knows are here.
             v.on_key(.Escape, ui.Mods {}, .Cancel)
             v.on_key(.Enter, ui.Mods {}, .Accept)

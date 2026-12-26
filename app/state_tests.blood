@@ -14,12 +14,13 @@ priv fn page_of(dir: str, names: Vec<str>) -> Page {
         l.meta[i].size = l.name(i).len
     }
     l.sort()
-    Page { path: path(dir), roots: [path(dir)], list: move l, took: 1_000u64, shown: 1_000u64, whole: true }
+    Page { path: path(dir), roots: [path(dir)], list: move l, took: 1_000u64, whole: true }
 }
 
 /// The window with a folder of the home on screen, seen through watch 1.
 priv fn opened(names: Vec<str>) -> App {
     let a = App.new(path("/casa"), path("/casa/Trash"))
+    a.speak(.Spanish)
     a.now = 1_000u64 * MS
     a.go(path("/casa"))
     answer(mut a, "/casa", names, 1)
@@ -59,6 +60,8 @@ priv fn wishes(mut a: App) -> str {
                 .Open { path: p } => "abre ${p.to_str_lossy()}"
                 .Terminal { path: p } => "terminal ${p.to_str_lossy()}"
                 .Weigh { .. } | .DiskBin { .. } | .Links { .. } => "servidor"
+                .Colours => "mira los colores"
+                .Keep => "escribe los ajustes"
             }
             .Do { task } => match task.job {
                 .Rename { dir, from, to } => "renombra ${dir.to_str_lossy()}/${shown_name(from.view_of())} a ${shown_name(to.view_of())}"
@@ -81,6 +84,7 @@ priv fn wishes(mut a: App) -> str {
             .Seek { seek } => "busca '${seek.query}' en ${seek.root.to_str_lossy()}${if seek.fresh { " otra vez" } else { "" }}"
             .Look { at, .. } => "detalles de ${at.len()} hallados"
             .Rest => "deja de buscar"
+            .Keep { key, value } => "ajusta $key = $value"
         })
     }
     out
@@ -294,7 +298,7 @@ test "the rows on screen get their details first" {
 
 test "when the details are in, the order by size is right and the selection stays" {
     let a = opened(["a"])
-    a.sort = Sort { by: .Size, down: true }
+    a.settings.sort = Sort { by: .Size, down: true }
     a.go(path("/casa/lenta"))
     assert a.hear(.Names { turn: a.turn, page: names_of_page("/casa/lenta", ["bb", "a", "ccc"]) })
     assert screen(a) == "a bb ccc"
@@ -313,7 +317,7 @@ test "a folder that cannot be opened leaves the one on screen" {
     a.go(path("/casa/a"))
     let _ = a.hear(.Failed { turn: a.turn, path: path("/casa/a"), code: std.os.EACCES, watch: -1 })
     assert a.page.path == path("/casa")
-    assert said(a) == "no se pudo abrir a: ${reason(std.os.EACCES)}"
+    assert said(a) == "no se pudo abrir a: ${SPANISH.reason(std.os.EACCES)}"
     assert a.trip is .None
     assert a.back.len() == 0u64
     assert a.watch == 1
@@ -339,11 +343,12 @@ test "when the folder on screen goes away, the nearest one that is left shows" {
     assert wishes(mut a) == "lee /casa/x/y, lee /casa/x"
     let _ = a.hear(.Failed { turn: a.turn, path: path("/casa/x"), code: std.os.ENOENT, watch: -1 })
     // It was a trip of its own, so this one stops there and says so.
-    assert said(a) == "no se pudo abrir x: ${reason(std.os.ENOENT)}"
+    assert said(a) == "no se pudo abrir x: ${SPANISH.reason(std.os.ENOENT)}"
 }
 
 test "the window always starts somewhere" {
     let a = App.new(path("/casa"), path("/casa/Trash"))
+    a.speak(.Spanish)
     a.go(path("/no/esta"))
     let _ = a.hear(.Failed { turn: a.turn, path: path("/no/esta"), code: std.os.ENOENT, watch: -1 })
     let _ = a.hear(.Failed { turn: a.turn, path: path("/no"), code: std.os.ENOENT, watch: -1 })
@@ -454,7 +459,7 @@ test "deleting only takes what can be seen" {
     a.key(.Char { ch: 104u32 }, ui.Mods { cmd: true })
     assert screen(a) == "[a] [b]"
     a.key(.Delete, PLAIN_KEYS)
-    assert wishes(mut a) == "tira /casa/a+/casa/b"
+    assert wishes(mut a) == "ajusta hidden = yes, ajusta hidden = no, tira /casa/a+/casa/b"
 }
 
 test "a new folder is named right away" {
@@ -529,25 +534,25 @@ test "the foot tells of the oldest job, and short ones come and go meanwhile" {
 
 test "a server that does not say how full it is keeps what it said before" {
     let a = opened(["b"])
-    let nas = Drive { label: "nas", path: path("/mnt/nas"), used: 0u64, free: 0u64, far: true }
-    let _ = a.hear(.Drives { list: [Drive { label: "sistema", path: path("/"), used: 1u64, free: 1u64 }, nas.clone()] })
+    let nas = Drive { path: path("/mnt/nas"), used: 0u64, free: 0u64, far: true }
+    let _ = a.hear(.Drives { list: [Drive { path: path("/"), used: 1u64, free: 1u64 }, nas.clone()] })
     let _ = a.tick(0u64)
-    assert a.drives[1u64].state_text(a.now) == ""
+    assert a.drives[1u64].state_text(a.now, SPANISH) == ""
     // The window wakes to say it does not answer, and only then.
     assert a.due() == SILENT_AFTER
     a.now += SILENT_AFTER
     assert a.tick(0u64)
-    assert a.drives[1u64].state_text(a.now) == "no contesta"
+    assert a.drives[1u64].state_text(a.now, SPANISH) == "no contesta"
     a.now += 1u64
     assert !a.tick(0u64)
     assert a.due() == std.u64.MAX
     let _ = a.hear(.Weighed { path: path("/mnt/nas"), space: .Some((1_000u64, 3_000u64)) })
-    assert a.drives[1u64].state_text(a.now) == "3,00 kB libres"
+    assert a.drives[1u64].state_text(a.now, SPANISH) == "3,00 kB libres"
     let _ = a.hear(.Drives { list: [nas] })
-    assert a.drives[0u64].state_text(a.now) == "3,00 kB libres"
+    assert a.drives[0u64].state_text(a.now, SPANISH) == "3,00 kB libres"
     assert a.drives[0u64].fill() == 0.25
     let _ = a.hear(.Weighed { path: path("/mnt/nas"), space: .None })
-    assert a.drives[0u64].state_text(a.now) == "no contesta"
+    assert a.drives[0u64].state_text(a.now, SPANISH) == "no contesta"
 }
 
 test "a folder that does not come is said once, and can be left" {
@@ -801,7 +806,7 @@ priv fn trail(a: App) -> str {
 
 test "the path on screen, from the closest place with a name" {
     let a = opened([])
-    a.drives = [Drive { label: "hdd", path: path("/mnt/hdd"), used: 1u64, free: 1u64 }]
+    a.drives = [Drive { path: path("/mnt/hdd"), used: 1u64, free: 1u64 }]
     assert trail(a) == "inicio=/casa "
     a.page.path = path("/casa/a/b")
     assert trail(a) == "inicio=/casa a=/casa/a b=/casa/a/b "

@@ -1,0 +1,399 @@
+/// The settings: what can be chosen, the file that keeps it, what the desktop says of its own
+/// colours, and the card where all of it is changed.
+namespace explorer
+
+@derive(Copy, Eq, Show)
+pub enum Theme { Dark, Light, System }
+
+/// What has been chosen. The defaults are what there is until someone chooses.
+pub struct Settings {
+    theme: Theme = .Dark
+    /// Nothing is the language of the desktop.
+    tongue: Option<Tongue> = .None
+    /// Starts in `folder`, where it was left, and not in the home folder.
+    resume: bool = false
+    folder: std.path.OsPath = std.path.OsPath.new()
+    /// One click opens, instead of two.
+    single: bool = false
+    /// Shows hidden files.
+    hidden: bool = false
+    sort: Sort = Sort {}
+}
+
+/// A row of the card, and a line of the file. Another one needs a case in each function that has
+/// these.
+@derive(Copy, Eq, Show)
+pub enum Knob { Theme, Language, Start, Click, Hidden }
+
+pub const KNOBS: [Knob; 5] = [.Theme, .Language, .Start, .Click, .Hidden]
+
+priv const THEMES: [Theme; 3] = [.Dark, .Light, .System]
+
+/// How the file calls it.
+fn Knob.key(k: Knob) -> str { match k { .Theme => "theme", .Language => "language", .Start => "start", .Click => "click", .Hidden => "hidden" } }
+
+/// How the file calls each thing it can be.
+fn Knob.words(k: Knob) -> Vec<str> {
+    match k {
+        .Theme => ["dark", "light", "system"]
+        .Language => Vec.from_fn<str>(TONGUES.len(), { i => TONGUES[i].code.clone() })
+        .Start => ["home", "last"]
+        .Click => ["double", "single"]
+        .Hidden => ["no", "yes"]
+    }
+}
+
+/// How the window calls it.
+fn Knob.label(k: Knob, t: Texts) -> str {
+    match k { .Theme => t.theme.clone(), .Language => t.language.clone(), .Start => t.start.clone(), .Click => t.click.clone(), .Hidden => t.hidden_files.clone() }
+}
+
+/// How the window calls each thing it can be, in the order of `words`.
+fn Knob.labels(k: Knob, t: Texts) -> Vec<str> {
+    match k {
+        .Theme => [t.dark.clone(), t.light.clone(), t.as_system.clone()]
+        .Language => Vec.from_fn<str>(TONGUES.len(), { i => TONGUES[i].name.clone() })
+        .Start => [t.home.clone(), t.last_folder.clone()]
+        .Click => [t.two_clicks.clone(), t.one_click.clone()]
+        .Hidden => [t.hide.clone(), t.show.clone()]
+    }
+}
+
+/// Makes it the one number `to`.
+fn Settings.set(mut s: Settings, k: Knob, to: u64) {
+    match k {
+        .Theme => { s.theme = THEMES[to] }
+        .Language => { s.tongue = .Some(TONGUES[to].tongue) }
+        .Start => { s.resume = to == 1u64 }
+        .Click => { s.single = to == 1u64 }
+        .Hidden => { s.hidden = to == 1u64 }
+    }
+}
+
+/// How the file calls the order of the list, as in "size down".
+priv const ORDERS: [(Column, str); 3] = [(.Name, "name"), (.Size, "size"), (.Time, "time")]
+
+fn Sort.word(s: Sort) -> str {
+    let word = "name"
+    for (by, name) in ORDERS { if by == s.by { word = name.clone() } }
+    if s.down { "$word down" } else { word }
+}
+
+// The file
+
+/// Where they are kept, in the folder of everybody's settings.
+fn settings_file(config: std.path.OsPath) -> std.path.OsPath { config.join(b"explorer/settings.conf") }
+
+/// What a file says. What it leaves out, or nobody understands, stays as it comes.
+pub fn settings_in(text: [u8]) -> Settings {
+    let s = Settings {}
+    for k in KNOBS {
+        let .Some(said) = value_in(text, "", k.key()) else { continue }
+        let words = k.words()
+        for i in 0u64..words.len() { if std.bytes.eq(said, words[i]) { s.set(k, i) } }
+    }
+    if value_in(text, "", "sort") is .Some(said) {
+        for (by, _name) in ORDERS { for down in [false, true] {
+            let sort = Sort { by, down }
+            if std.bytes.eq(said, sort.word()) { s.sort = sort }
+        } }
+    }
+    if value_in(text, "", "folder") is .Some(said) && std.bytes.starts_with(said, b"file:///") {
+        s.folder = std.path.OsPath.from_owned_bytes(from_percent(said[7u64..said.len]))
+    }
+    s
+}
+
+/// A folder as the file has it: an address, so that no name can break a line.
+fn address_of(path: std.path.OsPath) -> str {
+    if path.is_empty() { return "" }
+    let out = bytes_of("file://")
+    push_percent(mut out, path.view_of())
+    shown_name(out.view_of())
+}
+
+/// What a line like `key = value` says of `key`, if it is about it.
+priv fn said_of(line: [u8], key: str) -> Option<[u8]> {
+    let at = std.bytes.find_byte(line, 0u64, line.len, '=')
+    if at == line.len || !std.bytes.eq(std.bytes.trim_ascii(line[0u64..at]), key) { return .None }
+    .Some(std.bytes.trim_ascii(line[at + 1u64..line.len]))
+}
+
+/// The value of `key` in the section `[of]` of a text, or in all of it when `of` is empty. The last
+/// one is the one that counts.
+fn value_in(text: [u8], of: str, key: str) -> Option<[u8]> {
+    let found: Option<[u8]> = .None
+    let here = of.len == 0u64
+    let from: u64 = 0u64
+    while from < text.len {
+        let end = std.bytes.find_byte(text, from, text.len, '\n')
+        let line = std.bytes.trim_ascii(text[from..end])
+        from = end + 1u64
+        if of.len > 0u64 && line.len > 0u64 && line[0u64] == '[' { here = std.bytes.eq(line, "[$of]") }
+        if here && said_of(line, key) is .Some(value) { found = .Some(value) }
+    }
+    found
+}
+
+/// A text with another value for `key`. The rest stays as it was, also what nobody understands.
+pub fn with_value(text: [u8], key: str, value: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(text.len + 64u64)
+    let put = false
+    let from: u64 = 0u64
+    while from < text.len {
+        let end = std.num.min(std.bytes.find_byte(text, from, text.len, '\n') + 1u64, text.len)
+        let line = text[from..end]
+        from = end
+        if !(said_of(line, key) is .Some(_)) { out.push_bytes(line) } else if !put {
+            out.push_str("$key = $value\n")
+            put = true
+        }
+    }
+    if !put {
+        if out.len() > 0u64 && out.byte(out.len() - 1u64) != '\n' { out.push_byte('\n') }
+        out.push_str("$key = $value\n")
+    }
+    out
+}
+
+/// The text of a file, or nothing when it cannot be read.
+fn text_of(path: std.path.OsPath) -> std.bytes.Bytes needs { std.os.Libc } {
+    let text = std.bytes.Bytes.new()
+    let code = try { std.os.read_file_bytes(path.view_of(), mut text)?; 0 } catch { e => e.code }
+    if code != 0 { text.clear() }
+    text
+}
+
+/// Changes some values in the file of the settings. It is written apart and put in its place at
+/// once, so nobody finds half of it.
+fn keep_values(config: std.path.OsPath, news: Vec<(str, str)>) needs { Sys, std.os.Libc } fails { std.os.Errno } {
+    let file = settings_file(config)
+    let home = parent_of(file)
+    // The one above, too, for who has never kept anything.
+    if look(home.view_of(), true) is .None {
+        for d in [config.clone(), home.clone()] {
+            let code = try { let _ = Sys.mkdir(c_path(d.view_of()).view_of(), 0o700u32)?; 0 } catch { e => e.code }
+            if code != 0 && code != std.os.EEXIST { fail std.os.Errno { code } }
+        }
+    }
+    // A link stays one: what changes is the file it leads to.
+    for _k in 0u64..16u64 {
+        let to = std.bytes.Bytes.zeroed(4_096u64)
+        let n = try { Sys.readlinkat(FROM_CWD, c_path(file.view_of()).view_of(), mut to.slice_mut(0u64, 4_096u64))? } catch { e => if e.code == std.os.EINVAL || e.code == std.os.ENOENT { 0 } else { fail e } }
+        if n == 0 { break }
+        file = parent_of(file).join(to.view_range(0u64, n.to_u64()))
+    }
+    let text = std.bytes.Bytes.new()
+    let code = try { std.os.read_file_bytes(file.view_of(), mut text)?; 0 } catch { e => e.code }
+    // One that is there and cannot be read is not to be lost.
+    if code != 0 && code != std.os.ENOENT { fail std.os.Errno { code } }
+    let old = text.clone()
+    for (key, value) in news { text = with_value(text.view_of(), key, value) }
+    if !std.bytes.eq(old.view_of(), text.view_of()) { std.os.replace_file_bytes(file.view_of(), text.view_of(), .Synced)? }
+}
+
+/// Keeps a choice, for whoever reads to write it.
+fn Line.keep(l: Line, key: str, value: str) {
+    l.kept.with({ mut k =>
+        k.retain({ p => p.0 != key })
+        k.push((key.clone(), value.clone()))
+    })
+    l.ask(.Keep)
+}
+
+/// Writes what was chosen since last time, and gives the system's code for what went wrong, or 0.
+/// Only one does it at a time, so an old choice never lands on a newer one.
+fn Line.write_kept(l: Line) -> i32 needs { Sys, std.os.Libc } {
+    l.pen.with({ mut _on =>
+        let news = l.kept.with({ mut k => std.mem.replace(mut k, []) })
+        if news.len() == 0u64 || l.config.is_empty() { 0 } else { try { keep_values(l.config, news)?; 0 } catch { e => e.code } }
+    })
+}
+
+// The colours of the desktop
+
+/// Where KDE keeps its own.
+fn colours_file(config: std.path.OsPath) -> std.path.OsPath { config.join(b"kdeglobals") }
+
+/// Whether the desktop has light windows. KDE says it with a colour, or with the name of a set of
+/// them. Others may say it to GTK. If nobody does, they are dark, as this one is.
+fn desktop_is_light(config: std.path.OsPath) -> bool needs { std.os.Libc } {
+    let kde = text_of(colours_file(config))
+    if value_in(kde.view_of(), "Colors:Window", "BackgroundNormal") is .Some(rgb) && shine_of(rgb) is .Some(n) { return n >= 128u64 }
+    for text in [kde, text_of(config.join(b"kdedefaults/kdeglobals"))] {
+        if value_in(text.view_of(), "General", "ColorScheme") is .Some(name) { return !says_dark(name) }
+    }
+    for way in ["gtk-4.0/settings.ini", "gtk-3.0/settings.ini"] {
+        if value_in(text_of(config.join(way)).view_of(), "Settings", "gtk-application-prefer-dark-theme") is .Some(on) { return std.bytes.eq(on, "0") || std.bytes.eq(on, "false") }
+    }
+    false
+}
+
+/// How light "32,35,38" is, up to 255.
+priv fn shine_of(rgb: [u8]) -> Option<u64> {
+    let part = [0u64; 3]
+    let at: u64 = 0u64
+    for b in rgb {
+        if b == ',' { at += 1u64 } else if b < '0' || b > '9' || at > 2u64 || part[at] > 255u64 { return .None } else { part[at] = part[at] * 10u64 + (b - '0').to_u64() }
+        // The fourth, if there is one, is how much shows through.
+        if at == 3u64 { break }
+    }
+    if at < 2u64 { .None } else { .Some((part[0] * 299u64 + part[1] * 587u64 + part[2] * 114u64) / 1_000u64) }
+}
+
+priv fn says_dark(name: [u8]) -> bool {
+    let low = Vec.from_fn<u8>(name.len, { i => lower(name[i]) })
+    let raw = low[0u64..low.len()]
+    std.bytes.find(raw, 0u64, raw.len, "dark") < raw.len
+}
+
+/// A colour changed, or the file went away because another took its place.
+priv const COLOURS_FOR: u32 = 0x0000_0C0Eu32
+
+/// Says whether the desktop is light, and leaves a watch to know when that changes. KDE writes the
+/// file anew each time, so the watch is only good for one change.
+fn Line.tell_colours(l: Line) needs { Sys, Wake, std.os.Libc } {
+    // The watch comes before the reading, so no change falls between them.
+    let watch = if l.notify < 0 { -1 } else {
+        try { Sys.inotify_add_watch(l.notify, c_path(colours_file(l.config).view_of()).view_of(), COLOURS_FOR)? } catch { std.os.Errno { code: _ } => -1 }
+    }
+    l.say(.Colours { light: desktop_is_light(l.config), watch })
+}
+
+// What the window does with them
+
+/// Starts with what was chosen before, and with `own` for who has chosen no language.
+pub fn App.adopt(mut a: App, s: Settings, own: Tongue) {
+    a.settings = s.clone()
+    a.speak(s.tongue ?? own)
+}
+
+/// Whether the window is light now.
+pub fn App.light(a: App) -> bool { match a.settings.theme { .Dark => false, .Light => true, .System => a.day } }
+
+pub fn App.look(a: App) -> Look { if a.light() { LIGHT } else { DARK } }
+
+/// Which of the things it can be a setting is now.
+pub fn App.chosen(a: App, k: Knob) -> u64 {
+    match k {
+        .Theme => { for i in 0u64..THEMES.len() { if THEMES[i] == a.settings.theme { return i } } }
+        .Language => { for i in 0u64..TONGUES.len() { if TONGUES[i].tongue == a.tongue { return i } } }
+        .Start => { if a.settings.resume { return 1u64 } }
+        .Click => { if a.settings.single { return 1u64 } }
+        .Hidden => { if a.settings.hidden { return 1u64 } }
+    }
+    0u64
+}
+
+/// Chooses, and it shows at once.
+pub fn App.choose(mut a: App, k: Knob, to: u64) {
+    a.settings.set(k, to)
+    a.wants.push(.Keep { key: k.key(), value: k.words()[to].clone() })
+    match k {
+        .Theme => {
+            if a.settings.theme is .System { a.wants.push(.Ask { what: .Colours }) } else { a.heed(-1) }
+        }
+        .Language => a.speak(TONGUES[to].tongue)
+        .Hidden => {
+            if a.hunt.on { a.seek(false) }
+            a.lay_out()
+            a.reveal(a.cursor)
+        }
+        .Start | .Click => ()
+    }
+}
+
+/// Orders the list by a column, or the other way round if it already was.
+pub fn App.sort_by(mut a: App, by: Column) {
+    let was = a.settings.sort
+    // Sizes and dates start with the largest and the latest, which is what people look for.
+    a.settings.sort = if was.by == by { Sort { by, down: !was.down } } else { Sort { by, down: !(by is .Name) } }
+    a.wants.push(.Keep { key: "sort", value: a.settings.sort.word() })
+    a.lay_out()
+}
+
+/// Another watch on the colours of the desktop takes the place of the one there was.
+fn App.heed(mut a: App, watch: i32) {
+    if a.day_watch >= 0 && a.day_watch != watch { a.wants.push(.Forget { watch: a.day_watch }) }
+    a.day_watch = watch
+}
+
+// The card
+
+pub fn App.open_settings(mut a: App) {
+    a.mode = .Settings { at: 0u64 }
+    a.over = NONE
+    a.focus = .Over
+}
+
+/// A key in the card: up and down go from one setting to another, left and right change it.
+fn App.settings_key(mut a: App, key: ui.KeyIn, at: u64) {
+    let n = KNOBS.len()
+    let k = KNOBS[at]
+    let many = k.words().len()
+    match key {
+        .Escape | .Enter => a.cancel()
+        .Up => { a.mode = .Settings { at: (at + n - 1u64) % n } }
+        .Down | .Tab => { a.mode = .Settings { at: (at + 1u64) % n } }
+        .Left => a.choose(k, (a.chosen(k) + many - 1u64) % many)
+        .Right | .Space => a.choose(k, (a.chosen(k) + 1u64) % many)
+        // The one that opened it.
+        .Char { ch } => { if ch == 44u32 { a.cancel() } }
+        _ => ()
+    }
+}
+
+priv const SHEET_TOP: f32 = 66.0
+priv const SHEET_ROW: f32 = 42.0
+priv const CHIPS_X: f32 = 146.0
+
+pub fn sheet_h() -> f32 { SHEET_TOP + KNOBS.len().to_f32() * SHEET_ROW + 14.0 }
+
+/// What there is at some place of the card.
+@derive(Copy, Eq, Show)
+pub enum SheetSpot { Outside, Blank, Close, Chip { row: u64, to: u64 } }
+
+/// What is at `x`, `y` from the corner of the card, whose rows have these chips.
+pub fn sheet_spot(rows: Vec<Vec<str>>, x: f32, y: f32) -> SheetSpot {
+    if x < 0.0 || y < 0.0 || x >= CARD_W || y >= sheet_h() { return .Outside }
+    if x >= CARD_W - 50.0 && y < 50.0 { return .Close }
+    for i in 0u64..rows.len() {
+        let top = SHEET_TOP + i.to_f32() * SHEET_ROW
+        if y < top || y >= top + CHIP { continue }
+        let to = chip_under(rows[i], x - CHIPS_X)
+        if to != NONE { return .Chip { row: i, to } }
+    }
+    .Blank
+}
+
+/// The chips of every row.
+pub fn sheet_rows(t: Texts) -> Vec<Vec<str>> { Vec.from_fn<Vec<str>>(KNOBS.len(), { i => KNOBS[i].labels(t) }) }
+
+priv fn sheet(a: App, look: Look, at: u64, mut v: ui.View<Msg>) {
+    let h = sheet_h()
+    let x = ((a.size.w - CARD_W) / 2.0).round()
+    let y = ((a.size.h - h) / 2.0).round()
+    let rows = sheet_rows(a.t)
+    v.stack("settings", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+        card(a, look, x, y, h, mut v)
+        say(mut v, a.t.settings, x + 24.0, y + 18.0, CARD_W - 80.0, 28.0, look.text, font_bold(18.0))
+        say_mid(mut v, "×", x + CARD_W - 46.0, y + 18.0, 28.0, 28.0, look.soft, font(20.0))
+        for i in 0u64..KNOBS.len() {
+            let top = y + SHEET_TOP + i.to_f32() * SHEET_ROW
+            if i == at { block(mut v, x + 12.0, top + 8.0, 3.0, 14.0, look.blood) }
+            say(mut v, KNOBS[i].label(a.t), x + 24.0, top, CHIPS_X - 24.0, CHIP - 1.0, if i == at { look.text } else { look.soft }, font(TEXT))
+            let on = a.chosen(KNOBS[i])
+            for k in 0u64..rows[i].len() { chip(look, rows[i][k], x + CHIPS_X + chip_x(rows[i], k), top, k == on, mut v) }
+        }
+    }
+    v.on_input { move e => match e.kind {
+        .Down { .. } => match sheet_spot(rows, e.x - x, e.y - y) {
+            .Outside | .Close => .Send(.Cancel)
+            .Chip { row, to } => .Send(.Set { row, to })
+            .Blank => .Take
+        }
+        .Move | .Wheel { .. } => .Take
+        .Key { key, .. } => .Send(.Key { key, mods: e.mods })
+        _ => .Pass
+    } }
+}

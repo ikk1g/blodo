@@ -55,15 +55,14 @@ priv const OUTSIDE: i32 = -8
 @derive(Copy)
 struct Yield { files: u64 = 0u64, bytes: u64 = 0u64 }
 
-/// What to tell when a program that is needed is not there.
+/// The program that is needed and is not there.
 priv fn program_missing(code: i32) -> Option<str> {
-    let name = if code == NO_XZ { "xz" } else if code == NO_BZIP2 { "bzip2" } else if code == NO_LZ4 { "lz4" } else if code == NO_GZIP { "gzip" }
-        else if code == NO_BSDTAR { "bsdtar" } else if code == NO_7Z { "7z" } else { return .None }
-    .Some("falta el programa $name")
+    .Some(if code == NO_XZ { "xz" } else if code == NO_BZIP2 { "bzip2" } else if code == NO_LZ4 { "lz4" } else if code == NO_GZIP { "gzip" }
+        else if code == NO_BSDTAR { "bsdtar" } else if code == NO_7Z { "7z" } else { return .None })
 }
 
 /// Takes the archive `from` apart in the folder where it is.
-priv fn unpack(from: std.path.OsPath, p: Progress) -> Outcome
+priv fn unpack(from: std.path.OsPath, t: Texts, p: Progress) -> Outcome
     needs { Sys, std.os.Libc, std.sys.FsSys, std.sys.Clock, std.sys.Process, std.tasks.Tasks }
 {
     let base = parent_of(from)
@@ -73,10 +72,10 @@ priv fn unpack(from: std.path.OsPath, p: Progress) -> Outcome
     let got = Yield {}
     let nest = std.path.OsPath.new()
     let code: i32 = 0
-    try { unpack_in(from, base, mut nest, p, mut h, mut got)? } catch {
+    try { unpack_in(from, base, mut nest, t, p, mut h, mut got)? } catch {
         Stopped {} => {
             drop_nest(nest)
-            return Outcome { text: "parado: no se ha extraído nada" }
+            return Outcome { text: t.unpack_stopped.clone() }
         }
         Trouble { text } => {
             drop_nest(nest)
@@ -90,7 +89,7 @@ priv fn unpack(from: std.path.OsPath, p: Progress) -> Outcome
     let part = code == DAMAGED && got.files > 0u64
     if code != 0 && !part {
         drop_nest(nest)
-        return bad("no se pudo extraer $said: ${reason(code)}")
+        return bad(fill(t.cannot_unpack, [said, t.reason(code)]))
     }
     let to = std.path.OsPath.new()
     let why = try {
@@ -99,11 +98,11 @@ priv fn unpack(from: std.path.OsPath, p: Progress) -> Outcome
     } catch { e => e.code }
     if why != 0 {
         drop_nest(nest)
-        return bad(if why == std.os.ENOENT { "$said está vacío" } else { "no se pudo extraer $said: ${reason(why)}" })
+        return bad(if why == std.os.ENOENT { fill(t.empty_archive, [said]) } else { fill(t.cannot_unpack, [said, t.reason(why)]) })
     }
-    let what = if got.files == 0u64 { "solo carpetas, sin archivos" } else { "${count_of(got.files, "archivo", "archivos")}, ${size_text(got.bytes)}" }
+    let what = if got.files == 0u64 { t.only_folders.clone() } else { "${t.count_of(got.files, t.file)}, ${t.size_text(got.bytes)}" }
     Outcome {
-        text: "${shown_name(leaf(to))}: $what${h.missed_text()}${if part { ". Está dañado: falta lo demás, y lo último puede estar mal" } else { "" }}"
+        text: "${shown_name(leaf(to))}: $what${h.missed_text(t)}${if part { t.unpacked_part.clone() } else { "" }}"
         bad: h.missed > 0u64 || part
         undo: .Copy { paths: [to.clone()] }
         dir: base.clone()
@@ -112,7 +111,7 @@ priv fn unpack(from: std.path.OsPath, p: Progress) -> Outcome
 }
 
 /// Makes the hidden folder `nest` in `base` and puts there what is in the archive.
-priv fn unpack_in(from: std.path.OsPath, base: std.path.OsPath, mut nest: std.path.OsPath, p: Progress, mut h: Haul, mut got: Yield)
+priv fn unpack_in(from: std.path.OsPath, base: std.path.OsPath, mut nest: std.path.OsPath, t: Texts, p: Progress, mut h: Haul, mut got: Yield)
     needs { Sys, std.os.Libc, std.sys.FsSys, std.sys.Clock, std.sys.Process, std.tasks.Tasks } fails { std.os.Errno, Stopped, Trouble }
 {
     let home = std.os.DirFd.open_dir_bytes(base.view_of())?
@@ -142,7 +141,7 @@ priv fn unpack_in(from: std.path.OsPath, base: std.path.OsPath, mut nest: std.pa
     defer std.os.DirFd.close_quiet(move top)
     p.total.store(size, .Relaxed)
     if kind is .Zip {
-        let code = try { unzip(ark, size, turning, top, p, mut h, mut got)?; 0 } catch {
+        let code = try { unzip(ark, size, turning, top, t, p, mut h, mut got)?; 0 } catch {
             Stopped {} => fail Stopped {}
             Trouble { text } => fail Trouble { text }
             std.os.Errno { code: why } => why

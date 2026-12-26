@@ -25,7 +25,7 @@ priv struct Chest {
 priv const HUGE: u64 = 8_388_608u64
 
 /// Puts everything there is in the zip `ark` in the folder `top`.
-priv fn unzip(ark: std.os.Fd, size: u64, turning: bool, top: std.os.DirFd, p: Progress, mut h: Haul, mut got: Yield)
+priv fn unzip(ark: std.os.Fd, size: u64, turning: bool, top: std.os.DirFd, t: Texts, p: Progress, mut h: Haul, mut got: Yield)
     needs { Sys, std.os.Libc, std.sys.Clock, std.tasks.Tasks } fails { std.os.Errno, Stopped, Trouble }
 {
     let z = read_chest(ark, size, Zone.load(std.sys.Clock.wall().ns / 1_000_000_000), mut h)?
@@ -33,7 +33,7 @@ priv fn unzip(ark: std.os.Fd, size: u64, turning: bool, top: std.os.DirFd, p: Pr
     let fs = StatVfs {}
     let known = try { let _ = Sys.statvfs(c_path("/proc/self/fd/${top.raw_fd()}").view_of(), mut fs)?; true } catch { _ => false }
     let free = fs.free()
-    if known && need > free { fail Trouble { text: "no cabe: ocupa ${size_text(need)} y quedan ${size_text(free)} libres" } }
+    if known && need > free { fail Trouble { text: fill(t.no_room, [t.size_text(need), t.size_text(free)]) } }
     p.total.store(need, .Relaxed)
     let units = z.plan()
     let next: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)

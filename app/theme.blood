@@ -1,5 +1,5 @@
-/// The look: near black, one red, OpenMono Kinky, and ink stamps with torn edges, after Blood's
-/// own site.
+/// The look: near black or white, one red, OpenMono Kinky, and ink stamps with torn edges, after
+/// Blood's own site.
 namespace explorer
 
 pub const FACE_TEXT: u8 = 16u8
@@ -7,23 +7,71 @@ pub const FACE_BOLD: u8 = 17u8
 /// `tools/icons.py` draws this one. Its letters fill their square exactly.
 pub const FACE_ICONS: u8 = 18u8
 
+/// The colours of a theme.
 pub struct Look {
-    paper: ui.Color = ui.Color.from_rgb(0x0a0a0au32, 1.0)
-    panel: ui.Color = ui.Color.from_rgb(0x131211u32, 1.0)
-    raised: ui.Color = ui.Color.from_rgb(0x1d1b19u32, 1.0)
-    line: ui.Color = ui.Color.from_rgb(0x262422u32, 1.0)
-    edge: ui.Color = ui.Color.from_rgb(0x343230u32, 1.0)
-    text: ui.Color = ui.Color.from_rgb(0xf2f2f2u32, 1.0)
-    soft: ui.Color = ui.Color.from_rgb(0xa2a09cu32, 1.0)
-    dim: ui.Color = ui.Color.from_rgb(0x74716du32, 1.0)
+    paper: ui.Color
+    panel: ui.Color
+    raised: ui.Color
+    line: ui.Color
+    edge: ui.Color
+    text: ui.Color
+    soft: ui.Color
+    dim: ui.Color
     /// A shape whose dots are not lit.
-    unlit: ui.Color = ui.Color.from_rgb(0x6e6a66u32, 1.0)
-    blood: ui.Color = ui.Color.from_rgb(0xdc1f3au32, 1.0)
-    bright: ui.Color = ui.Color.from_rgb(0xff4258u32, 1.0)
-    shine: ui.Color = ui.Color.from_rgb(0xffd8dcu32, 1.0)
+    unlit: ui.Color
+    blood: ui.Color
+    /// The text on a stamp.
+    ink: ui.Color
+    /// Red for letters and thin lines.
+    bright: ui.Color
+    shine: ui.Color
+    /// The light along a tube.
+    glint: ui.Color
     /// What a stamped row leaves around the stamp.
-    wash: ui.Color = ui.Color.from_rgb(0x1d0a0du32, 1.0)
-    hover: ui.Color = ui.Color.from_rgb(0x141211u32, 1.0)
+    wash: ui.Color
+    hover: ui.Color
+    /// Over the window, behind a card.
+    veil: ui.Color
+}
+
+pub const DARK: Look = Look {
+    paper: ui.Color.from_rgb(0x0a0a0au32, 1.0)
+    panel: ui.Color.from_rgb(0x131211u32, 1.0)
+    raised: ui.Color.from_rgb(0x1d1b19u32, 1.0)
+    line: ui.Color.from_rgb(0x262422u32, 1.0)
+    edge: ui.Color.from_rgb(0x343230u32, 1.0)
+    text: ui.Color.from_rgb(0xf2f2f2u32, 1.0)
+    soft: ui.Color.from_rgb(0xa2a09cu32, 1.0)
+    dim: ui.Color.from_rgb(0x74716du32, 1.0)
+    unlit: ui.Color.from_rgb(0x6e6a66u32, 1.0)
+    blood: ui.Color.from_rgb(0xdc1f3au32, 1.0)
+    ink: ui.Color.from_rgb(0x0a0a0au32, 1.0)
+    bright: ui.Color.from_rgb(0xff4258u32, 1.0)
+    shine: ui.Color.from_rgb(0xffd8dcu32, 1.0)
+    glint: ui.Color.from_rgb(0xff4258u32, 1.0)
+    wash: ui.Color.from_rgb(0x1d0a0du32, 1.0)
+    hover: ui.Color.from_rgb(0x141211u32, 1.0)
+    veil: ui.Color.from_rgb(0x000000u32, 0.66)
+}
+
+pub const LIGHT: Look = Look {
+    paper: ui.Color.from_rgb(0xffffffu32, 1.0)
+    panel: ui.Color.from_rgb(0xf6f4f2u32, 1.0)
+    raised: ui.Color.from_rgb(0xefeceau32, 1.0)
+    line: ui.Color.from_rgb(0xe3dfdcu32, 1.0)
+    edge: ui.Color.from_rgb(0xc9c4bfu32, 1.0)
+    text: ui.Color.from_rgb(0x171412u32, 1.0)
+    soft: ui.Color.from_rgb(0x55504bu32, 1.0)
+    dim: ui.Color.from_rgb(0x77716bu32, 1.0)
+    unlit: ui.Color.from_rgb(0x8b857fu32, 1.0)
+    blood: ui.Color.from_rgb(0xc8102eu32, 1.0)
+    ink: ui.Color.from_rgb(0xffffffu32, 1.0)
+    bright: ui.Color.from_rgb(0xc8102eu32, 1.0)
+    shine: ui.Color.from_rgb(0xffd8dcu32, 1.0)
+    glint: ui.Color.from_rgb(0xf0758au32, 1.0)
+    wash: ui.Color.from_rgb(0xfdeaecu32, 1.0)
+    hover: ui.Color.from_rgb(0xf7f5f3u32, 1.0)
+    veil: ui.Color.from_rgb(0x171412u32, 0.4)
 }
 
 /// OpenMono Kinky advances exactly 0.6 em, so a width is a count of letters.

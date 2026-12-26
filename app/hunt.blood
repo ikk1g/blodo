@@ -47,7 +47,7 @@ fn App.seek(mut a: App, fresh: bool) {
     a.quest += 1u64
     a.hunt.answered = false
     a.first.clear()
-    a.wants.push(.Seek { seek: Seek { quest: a.quest, root: a.page.path.clone(), query: a.query.value.clone(), hidden: a.hidden, fresh, began: a.now } })
+    a.wants.push(.Seek { seek: Seek { quest: a.quest, root: a.page.path.clone(), query: a.query.value.clone(), hidden: a.settings.hidden, fresh } })
 }
 
 /// Other words to look for.
@@ -148,7 +148,7 @@ fn App.looked(mut a: App, quest: u64, at: Vec<u32>, meta: Vec<Meta>, last: bool)
     if last {
         a.page.whole = true
         // Now they can be put in order.
-        if !(a.sort.by is .Name) { gone = true }
+        if !(a.settings.sort.by is .Name) { gone = true }
     }
     if gone { a.lay_out() }
     gone || a.missing_here() != before
@@ -163,13 +163,13 @@ pub fn App.go_to_result(mut a: App) {
 
 /// What the foot says of a search.
 pub fn App.hunt_text(a: App) -> str {
-    let seen = count_text(a.hunt.seen)
+    let seen = a.t.count_text(a.hunt.seen)
     if !a.has_words() {
-        return if a.hunt.done { "escribe qué buscar entre los $seen nombres de esta carpeta y sus subcarpetas" } else { "leyendo las subcarpetas, $seen nombres…" }
+        return fill(if a.hunt.done { a.t.hunt_ask } else { a.t.hunt_reading }, [seen])
     }
-    if !a.finds() { return "buscando en las subcarpetas…" }
-    let found = count_of(a.hunt.total, "encontrado", "encontrados")
-    if !a.hunt.done { return "$found por ahora, buscando entre $seen…" }
+    if !a.finds() { return a.t.hunt_starting.clone() }
+    let found = a.t.count_of(a.hunt.total, a.t.found)
+    if !a.hunt.done { return fill(a.t.found_so_far, [found, seen]) }
     let list = a.page.list.len()
-    if a.hunt.total > list { "$found entre $seen, se ven los ${count_text(list)} mejores" } else { "$found entre $seen" }
+    if a.hunt.total > list { fill(a.t.found_best, [found, seen, a.t.count_text(list)]) } else { fill(a.t.found_all, [found, seen]) }
 }

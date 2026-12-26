@@ -9,6 +9,7 @@ priv struct Rig { st: Stage, out: str, count: u64 = 0u64 }
 priv const CTRL: u32 = 1u32
 priv const SHIFT: u32 = 2u32
 priv const DOWN: i32 = 0xF701
+priv const RIGHT: i32 = 0xF703
 priv const RIGHT_BUTTON: u32 = 0x0001_0000u32
 
 /// Lets the window work until nothing is left to do.
@@ -176,6 +177,43 @@ fn take_shots() -> u8
         snap(l, mut g, mut sh, mut w, mut a, "busqueda-fotos")
         write(sh, "zz")
         snap(l, mut g, mut sh, mut w, mut a, "busqueda-nada")
+        send(sh, ui.engine.EV_KEY, 0u32, 27, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        // The settings, and the light theme in Spanish.
+        send(sh, ui.engine.EV_KEY, CTRL, 44, 0)
+        snap(l, mut g, mut sh, mut w, mut a, "ajustes")
+        send(sh, ui.engine.EV_KEY, 0u32, RIGHT, 0)
+        snap(l, mut g, mut sh, mut w, mut a, "ajustes-blanco")
+        send(sh, ui.engine.EV_KEY, 0u32, DOWN, 0)
+        send(sh, ui.engine.EV_KEY, 0u32, RIGHT, 0)
+        snap(l, mut g, mut sh, mut w, mut a, "ajustes-blanco-es")
+        send(sh, ui.engine.EV_KEY, 0u32, 27, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        snap(l, mut g, mut sh, mut w, mut a, "blanco-inicio")
+        click(sh, 60.0, BAR + 10.0 + 3.0 * 32.0 + 16.0, 0u32)
+        settle(l, mut g, mut sh, mut w, mut a)
+        click(sh, SIDE + 100.0, row_y(1u64), 0u32)
+        click(sh, SIDE + 100.0, row_y(3u64), SHIFT)
+        point(sh, SIDE + 100.0, row_y(5u64))
+        snap(l, mut g, mut sh, mut w, mut a, "blanco-varias")
+        click(sh, SIDE + 130.0, row_y(2u64), RIGHT_BUTTON)
+        settle(l, mut g, mut sh, mut w, mut a)
+        point(sh, SIDE + 200.0, row_y(4u64))
+        snap(l, mut g, mut sh, mut w, mut a, "blanco-menu")
+        send(sh, ui.engine.EV_KEY, 0u32, 27, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        send(sh, ui.engine.EV_KEY, CTRL | SHIFT, 101, 0)
+        snap(l, mut g, mut sh, mut w, mut a, "blanco-comprimir")
+        send(sh, ui.engine.EV_KEY, 0u32, 27, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        send(sh, ui.engine.EV_KEY, 0u32, 0xF705, 0)
+        write(sh, "ot")
+        send(sh, ui.engine.EV_KEY, 0u32, 27, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        write(sh, "ot")
+        snap(l, mut g, mut sh, mut w, mut a, "blanco-filtro")
+        write(sh, "zz")
+        snap(l, mut g, mut sh, mut w, mut a, "blanco-nada")
     }
     0u8
 }

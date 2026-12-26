@@ -32,11 +32,11 @@ test "a taken name gets a number before its extension" {
 }
 
 test "names that cannot be used say why" {
-    assert name_problem("a") is .None
-    assert name_problem("") is .Some(_)
-    assert name_problem("a/b") is .Some(_)
-    assert name_problem("..") is .Some(_)
-    assert name_problem(std.text.repeat("x", 256u64)) is .Some(_)
+    assert SPANISH.name_problem("a") is .None
+    assert SPANISH.name_problem("") is .Some(_)
+    assert SPANISH.name_problem("a/b") is .Some(_)
+    assert SPANISH.name_problem("..") is .Some(_)
+    assert SPANISH.name_problem(std.text.repeat("x", 256u64)) is .Some(_)
 }
 
 test "trash notes write any name and read it back" {
@@ -57,16 +57,16 @@ test "renaming never replaces, and can be undone" {
         std.sys.Fs.write("$root/a", b"uno")?
         std.sys.Fs.write("$root/b", b"dos")?
         let dir = std.path.OsPath.from_str(root)
-        let taken = perform(.Rename { dir: dir.clone(), from: bytes_of("a"), to: bytes_of("b") }, own, p)
+        let taken = perform(.Rename { dir: dir.clone(), from: bytes_of("a"), to: bytes_of("b") }, own, SPANISH, p)
         assert taken.bad
         assert std.sys.Fs.read_text("$root/b")? == "dos"
-        let done = perform(.Rename { dir: dir.clone(), from: bytes_of("a"), to: bytes_of("c ñ") }, own, p)
+        let done = perform(.Rename { dir: dir.clone(), from: bytes_of("a"), to: bytes_of("c ñ") }, own, SPANISH, p)
         assert !done.bad
         assert list_text(root) == "b | c ñ"
-        let back = perform(.Undo { what: done.undo.clone() }, own, p)
+        let back = perform(.Undo { what: done.undo.clone() }, own, SPANISH, p)
         assert !back.bad
         assert list_text(root) == "a | b"
-        assert perform(.Rename { dir: move dir, from: bytes_of("nada"), to: bytes_of("x") }, own, p).bad
+        assert perform(.Rename { dir: move dir, from: bytes_of("nada"), to: bytes_of("x") }, own, SPANISH, p).bad
     }
 }
 
@@ -77,13 +77,13 @@ test "a new folder finds a free name, and undo removes it only while it is empty
         let root = tmp.path().clone()
         let own = at(root, "papelera")
         let p = Progress {}
-        let a = perform(.NewFolder { dir: std.path.OsPath.from_str(root) }, own, p)
-        let b = perform(.NewFolder { dir: std.path.OsPath.from_str(root) }, own, p)
+        let a = perform(.NewFolder { dir: std.path.OsPath.from_str(root) }, own, SPANISH, p)
+        let b = perform(.NewFolder { dir: std.path.OsPath.from_str(root) }, own, SPANISH, p)
         assert list_text(root) == "carpeta nueva | carpeta nueva (2)"
-        assert !perform(.Undo { what: b.undo.clone() }, own, p).bad
+        assert !perform(.Undo { what: b.undo.clone() }, own, SPANISH, p).bad
         assert list_text(root) == "carpeta nueva"
         std.sys.Fs.write("$root/carpeta nueva/x", b"x")?
-        assert perform(.Undo { what: a.undo.clone() }, own, p).bad
+        assert perform(.Undo { what: a.undo.clone() }, own, SPANISH, p).bad
         assert std.sys.Fs.read_text("$root/carpeta nueva/x")? == "x"
     }
 }
@@ -110,7 +110,7 @@ test "copying keeps contents, permissions, dates and links" {
         let old = std.os.Timespec { sec: 1_000_000_000, nsec: 5 }
         std.os.futimens(there.borrow().raw_fd(), std.os.FileTimes { access: old, modified: old })?
 
-        let done = perform(.Put { from: [at(root, "a")], into: at(root, "b"), copy: true }, own, p)
+        let done = perform(.Put { from: [at(root, "a")], into: at(root, "b"), copy: true }, own, SPANISH, p)
         assert done.text == "a: copiado"
         assert list_text("$root/b/a") == "dentro | enlace | guion | vacio"
         let got = std.bytes.Bytes.new()
@@ -126,11 +126,11 @@ test "copying keeps contents, permissions, dates and links" {
         assert std.sys.Fs.read_link("$root/b/a/enlace")? == "dentro/grande"
 
         // Again in the same place: nothing is replaced.
-        let again = perform(.Put { from: [at(root, "a")], into: at(root, "b"), copy: true }, own, p)
+        let again = perform(.Put { from: [at(root, "a")], into: at(root, "b"), copy: true }, own, SPANISH, p)
         assert !again.bad
         assert list_text("$root/b") == "a | a (2)"
         // Undoing a copy sends it to the trash.
-        assert perform(.Undo { what: again.undo.clone() }, own, p).text == "deshecho: a (2) está en la papelera"
+        assert perform(.Undo { what: again.undo.clone() }, own, SPANISH, p).text == "deshecho: a (2) está en la papelera"
         assert list_text("$root/b") == "a"
         assert list_text("$root/papelera/files") == "a (2)"
     }
@@ -147,15 +147,15 @@ test "a folder does not go inside itself" {
         std.sys.Fs.create_dir("$root/a/b")?
         std.sys.Fs.symlink("a/b", "$root/atajo")?
         for copy in [true, false] {
-            assert perform(.Put { from: [at(root, "a")], into: at(root, "a/b"), copy }, own, p).bad
-            assert perform(.Put { from: [at(root, "a")], into: at(root, "a"), copy }, own, p).bad
+            assert perform(.Put { from: [at(root, "a")], into: at(root, "a/b"), copy }, own, SPANISH, p).bad
+            assert perform(.Put { from: [at(root, "a")], into: at(root, "a"), copy }, own, SPANISH, p).bad
             // Not even through a link.
-            assert perform(.Put { from: [at(root, "a")], into: at(root, "atajo"), copy }, own, p).bad
+            assert perform(.Put { from: [at(root, "a")], into: at(root, "atajo"), copy }, own, SPANISH, p).bad
         }
         assert list_text("$root/a/b") == ""
         // A name that merely starts the same is another folder.
         std.sys.Fs.create_dir("$root/ab")?
-        assert !perform(.Put { from: [at(root, "a")], into: at(root, "ab"), copy: false }, own, p).bad
+        assert !perform(.Put { from: [at(root, "a")], into: at(root, "ab"), copy: false }, own, SPANISH, p).bad
         assert list_text("$root/ab") == "a"
     }
 }
@@ -171,15 +171,15 @@ test "moving keeps both when the name is taken, and can be undone" {
         std.sys.Fs.write("$root/foto.jpg", b"nueva")?
         std.sys.Fs.write("$root/otra.jpg", b"otra")?
         std.sys.Fs.write("$root/d/foto.jpg", b"vieja")?
-        let done = perform(.Put { from: [at(root, "foto.jpg"), at(root, "otra.jpg")], into: at(root, "d"), copy: false }, own, p)
+        let done = perform(.Put { from: [at(root, "foto.jpg"), at(root, "otra.jpg")], into: at(root, "d"), copy: false }, own, SPANISH, p)
         assert done.text == "2 elementos movidos"
         assert list_text("$root/d") == "foto (2).jpg | foto.jpg | otra.jpg"
         assert std.sys.Fs.read_text("$root/d/foto.jpg")? == "vieja"
-        assert !perform(.Undo { what: done.undo.clone() }, own, p).bad
+        assert !perform(.Undo { what: done.undo.clone() }, own, SPANISH, p).bad
         assert std.sys.Fs.read_text("$root/foto.jpg")? == "nueva"
         assert list_text("$root/d") == "foto.jpg"
         // Moving to where it already is does nothing.
-        let same = perform(.Put { from: [at(root, "foto.jpg")], into: std.path.OsPath.from_str(root), copy: false }, own, p)
+        let same = perform(.Put { from: [at(root, "foto.jpg")], into: std.path.OsPath.from_str(root), copy: false }, own, SPANISH, p)
         assert same.text == "ya estaba aquí"
         assert list_text(root) == "d | foto.jpg | otra.jpg"
     }
@@ -201,11 +201,11 @@ test "moving to another disk copies, then removes the original" {
         std.sys.Fs.create_dir("$root/a")?
         std.sys.Fs.write("$root/a/x", b"hola")?
         std.sys.Fs.symlink("x", "$root/a/y")?
-        let done = perform(.Put { from: [at(root, "a")], into: std.path.OsPath.from_str(far), copy: false }, own, p)
+        let done = perform(.Put { from: [at(root, "a")], into: std.path.OsPath.from_str(far), copy: false }, own, SPANISH, p)
         assert done.text == "a: movido"
         assert list_text(root) == ""
         assert list_text("$far/a") == "x | y"
-        assert !perform(.Undo { what: done.undo.clone() }, own, p).bad
+        assert !perform(.Undo { what: done.undo.clone() }, own, SPANISH, p).bad
         assert std.sys.Fs.read_text("$root/a/x")? == "hola"
         assert list_text(far) == ""
     }
@@ -241,7 +241,7 @@ test "what came or changed while it was copied is not removed" {
         std.os.futimens(touched.borrow().raw_fd(), std.os.FileTimes { access: later, modified: later })?
         std.sys.Fs.write("$root/a/nuevo", b"recien llegado")?
         std.sys.Fs.create_dir("$root/a/sub/nueva")?
-        let left = take_away([Far { from: at(root, "a"), to: at(far, "a"), key, skipped: 0u64 }], h, p)
+        let left = take_away([Far { from: at(root, "a"), to: at(far, "a"), key, skipped: 0u64 }], h, SPANISH, p)
         assert left.gone.len() == 0u64
         assert left.why is .Some(why) && why == "a está copiado, pero el original sigue en su sitio: algo cambió mientras se copiaba"
         // Only what was copied and is still the same has gone.
@@ -266,7 +266,7 @@ test "several things go to another disk and come back with one undo" {
         std.sys.Fs.write("$root/tres", b"tres")?
         std.sys.Fs.write("$far/dos", b"otro")?
         let p = Progress {}
-        let done = perform(.Put { from: [at(root, "uno"), at(root, "dos"), at(root, "tres")], into: std.path.OsPath.from_str(far), copy: false }, own, p)
+        let done = perform(.Put { from: [at(root, "uno"), at(root, "dos"), at(root, "tres")], into: std.path.OsPath.from_str(far), copy: false }, own, SPANISH, p)
         assert done.text == "3 elementos movidos"
         assert list_text(root) == ""
         assert list_text(far) == "dos | dos (2) | tres | uno"
@@ -274,12 +274,12 @@ test "several things go to another disk and come back with one undo" {
         assert p.done.load(.Relaxed) == p.total.load(.Relaxed)
         // The place of one of them is taken now, so that one waits.
         std.sys.Fs.write("$root/dos", b"nuevo")?
-        let some = perform(.Undo { what: done.undo.clone() }, own, p)
+        let some = perform(.Undo { what: done.undo.clone() }, own, SPANISH, p)
         assert some.text == "no se pudo deshacer con dos (2): ya hay algo con ese nombre"
         assert list_text(root) == "dos | tres"
         std.sys.Fs.write("$root/dos", b"nuevo")?
         let _ = Sys.unlink(c_path("$root/dos").view_of())?
-        assert !perform(.Undo { what: some.undo.clone() }, own, p).bad
+        assert !perform(.Undo { what: some.undo.clone() }, own, SPANISH, p).bad
         assert list_text(root) == "dos | tres | uno"
         assert std.sys.Fs.read_text("$root/dos")? == "dos"
         assert list_text(far) == "dos"
@@ -305,18 +305,18 @@ test "what cannot be read is said, and the rest is copied" {
         let own = at(root, "papelera")
         with_shut(root)?
         let p = Progress {}
-        let done = perform(.Put { from: [at(root, "a")], into: at(root, "d"), copy: true }, own, p)
+        let done = perform(.Put { from: [at(root, "a")], into: at(root, "d"), copy: true }, own, SPANISH, p)
         assert done.bad
         assert done.text == "a: copiado, menos 1 archivo (cerrado: no tienes permiso)"
         assert list_text("$root/d/a") == "sub | otro"
         assert list_text("$root/d/a/sub") == "abierto"
-        assert !perform(.Undo { what: done.undo.clone() }, own, p).bad
+        assert !perform(.Undo { what: done.undo.clone() }, own, SPANISH, p).bad
         assert list_text("$root/d") == ""
         assert list_text("$root/papelera/files") == "a"
         // A move to another disk does not take away what it could not copy, nor anything else.
         let .Some(far) = far_from(root, "cerrado") else { return }
         defer { let _ = try std.sys.Fs.remove_tree(far) }
-        let moved = perform(.Put { from: [at(root, "a")], into: std.path.OsPath.from_str(far), copy: false }, own, p)
+        let moved = perform(.Put { from: [at(root, "a")], into: std.path.OsPath.from_str(far), copy: false }, own, SPANISH, p)
         assert moved.bad
         assert moved.text == "a está copiado, menos 1 archivo (cerrado: no tienes permiso), así que el original sigue entero"
         assert moved.undo is .Nothing
@@ -335,7 +335,7 @@ test "undo across disks keeps the whole original when a child cannot be read" {
         defer { let _ = try std.sys.Fs.remove_tree(far) }
         with_shut(far)?
         let back = Undo.Move { pairs: [Moved { from: at(root, "a"), to: at(far, "a") }] }
-        let done = perform(.Undo { what: move back }, at(root, "Trash"), Progress {})
+        let done = perform(.Undo { what: move back }, at(root, "Trash"), SPANISH, Progress {})
         assert list_text("$far/a/sub") == "abierto | cerrado"
         assert std.sys.Fs.read_text("$far/a/otro")? == "secreto"
         assert done.bad && std.text.contains(done.text, "cerrado: no tienes permiso")
@@ -357,11 +357,11 @@ test "undo across disks checks removal permission before making a copy" {
         defer std.os.DirFd.close_quiet(move dir)
         std.os.fchmod(dir.raw_fd(), 0o555u32)?
         let back = Undo.Move { pairs: [Moved { from: at(root, "x"), to: at(far, "x") }] }
-        let done = perform(.Undo { what: move back }, at(root, "Trash"), Progress {})
+        let done = perform(.Undo { what: move back }, at(root, "Trash"), SPANISH, Progress {})
         std.os.fchmod(dir.raw_fd(), 0o755u32)?
         assert list_text(root) == ""
         assert done.bad && done.undo.len() == 1u64
-        assert !perform(.Undo { what: done.undo.clone() }, at(root, "Trash"), Progress {}).bad
+        assert !perform(.Undo { what: done.undo.clone() }, at(root, "Trash"), SPANISH, Progress {}).bad
         assert std.sys.Fs.read_text("$root/x")? == "texto"
     }
 }
@@ -382,7 +382,7 @@ test "undo across disks reports a partial folder when stopped" {
                 while p.done.load(.Relaxed) == 0u64 && !p.stop.load(.Relaxed) { () }
                 p.halt()
             }
-            let done = perform(.Undo { what: move back }, at(root, "Trash"), p)
+            let done = perform(.Undo { what: move back }, at(root, "Trash"), SPANISH, p)
             p.halt()
             other.join_ok()
             assert done.undo.len() == 1u64
@@ -464,7 +464,7 @@ test "a copy made by several threads is the same as the original" {
         std.sys.Fs.create_dir("$root/d")?
         some_tree("$root/a")?
         let p = Progress {}
-        let done = perform(.Put { from: [at(root, "a")], into: at(root, "d"), copy: true }, own, p)
+        let done = perform(.Put { from: [at(root, "a")], into: at(root, "d"), copy: true }, own, SPANISH, p)
         assert done.text == "a: copiado"
         assert p.done.load(.Relaxed) == p.total.load(.Relaxed)
         let why = differ("$root/a", "$root/d/a") ?? ""
@@ -473,10 +473,10 @@ test "a copy made by several threads is the same as the original" {
         open_up("$root/a")
         if far_from(root, "arbol") is .Some(far) {
             defer { let _ = try std.sys.Fs.remove_tree(far) }
-            let moved = perform(.Put { from: [at(root, "a")], into: std.path.OsPath.from_str(far), copy: false }, own, p)
+            let moved = perform(.Put { from: [at(root, "a")], into: std.path.OsPath.from_str(far), copy: false }, own, SPANISH, p)
             assert moved.text == "a: movido"
             assert list_text(root) == "d"
-            assert !perform(.Undo { what: moved.undo.clone() }, own, p).bad
+            assert !perform(.Undo { what: moved.undo.clone() }, own, SPANISH, p).bad
             assert list_text(far) == ""
             open_up("$root/d/a")
             let still = differ("$root/a", "$root/d/a") ?? ""
@@ -502,13 +502,13 @@ test "a copy stopped halfway says so, and undo clears it" {
                 while p.done.load(.Relaxed) == 0u64 { () }
                 p.stop.store(true, .Relaxed)
             }
-            let done = perform(.Put { from: [at(root, "a")], into: at(root, "d"), copy: true }, own, p)
+            let done = perform(.Put { from: [at(root, "a")], into: at(root, "d"), copy: true }, own, SPANISH, p)
             other.join_ok()
             assert !done.bad
             assert done.text == "parado: 0 elementos copiados, a está a medias"
             assert list_text("$root/d") == "a"
             p.reset()
-            assert !perform(.Undo { what: done.undo.clone() }, own, p).bad
+            assert !perform(.Undo { what: done.undo.clone() }, own, SPANISH, p).bad
             assert list_text("$root/d") == ""
             assert list_text(root) == "a | d | papelera"
         }
@@ -538,7 +538,7 @@ test "a copy keeps the holes and the labels of a file" {
         if far is .Some(dir) { places.push(dir.clone()) }
         for dir in places {
             p.reset()
-            let done = perform(.Put { from: [at(root, "disco")], into: std.path.OsPath.from_str(dir), copy: true }, own, p)
+            let done = perform(.Put { from: [at(root, "disco")], into: std.path.OsPath.from_str(dir), copy: true }, own, SPANISH, p)
             assert done.text == "disco: copiado"
             assert p.done.load(.Relaxed) == 70_000_000u64
             assert p.total.load(.Relaxed) == 70_000_000u64
@@ -571,7 +571,7 @@ test "a stopped copy leaves no half-written file" {
         std.sys.Fs.create_dir("$root/d")?
         std.sys.Fs.write("$root/a", b"hola")?
         p.stop.store(true, .Relaxed)
-        let done = perform(.Put { from: [at(root, "a")], into: at(root, "d"), copy: true }, own, p)
+        let done = perform(.Put { from: [at(root, "a")], into: at(root, "d"), copy: true }, own, SPANISH, p)
         assert !done.bad
         assert done.text == "parado: 0 elementos copiados"
         assert list_text("$root/d") == ""
@@ -590,14 +590,14 @@ test "what is in something chosen goes along with it, and only once" {
             for f in ["p/a/b/uno", "p/a/dos", "p/a.b/tres", "p/a.b/cuatro"] { std.sys.Fs.write("$root/$f", b"x")? }
             // In a search they may be chosen all together, and in any order.
             let from: Vec<std.path.OsPath> = [at(root, "p/a/b/uno"), at(root, "p/a.b/tres"), at(root, "p/a/b"), at(root, "p/a"), at(root, "p/a/dos")]
-            let done = perform(if what == "trash" { .Trash { paths: from } } else { .Put { from, into: at(root, "d"), copy: what == "copy" } }, own, p)
+            let done = perform(if what == "trash" { .Trash { paths: from } } else { .Put { from, into: at(root, "d"), copy: what == "copy" } }, own, SPANISH, p)
             assert !done.bad
             let to = if what == "trash" { "$root/Trash/files" } else { "$root/d" }
             assert "$what ${list_text(to)}" == "$what a | tres"
             assert list_text("$to/a") == "b | dos"
             assert list_text("$to/a/b") == "uno"
             assert list_text("$root/p") == (if what == "copy" { "a | a.b" } else { "a.b" })
-            assert !perform(.Undo { what: done.undo.clone() }, own, p).bad
+            assert !perform(.Undo { what: done.undo.clone() }, own, SPANISH, p).bad
             assert list_text("$root/p") == "a | a.b"
             assert list_text("$root/p/a.b") == "cuatro | tres"
             assert list_text("$root/p/a") == "b | dos"
@@ -615,27 +615,27 @@ test "deleting goes to the trash with a note, and comes back" {
         std.sys.Fs.create_dir("$root/d ñ")?
         std.sys.Fs.write("$root/d ñ/foto.jpg", b"1")?
         std.sys.Fs.write("$root/foto.jpg", b"2")?
-        assert !perform(.Trash { paths: [at(root, "foto.jpg")] }, own, p).bad
-        let done = perform(.Trash { paths: [at(root, "d ñ/foto.jpg")] }, own, p)
+        assert !perform(.Trash { paths: [at(root, "foto.jpg")] }, own, SPANISH, p).bad
+        let done = perform(.Trash { paths: [at(root, "d ñ/foto.jpg")] }, own, SPANISH, p)
         assert done.text == "foto.jpg está en la papelera"
         assert list_text("$root/datos/Trash/files") == "foto (2).jpg | foto.jpg"
         assert list_text("$root/datos/Trash/info") == "foto (2).jpg.trashinfo | foto.jpg.trashinfo"
         let note = std.sys.Fs.read_text("$root/datos/Trash/info/foto (2).jpg.trashinfo")?
         assert std.text.starts_with(note, "[Trash Info]\nPath=/")
         assert std.text.contains(note, "/d%20%C3%B1/foto.jpg\nDeletionDate=20")
-        assert !perform(.Undo { what: done.undo.clone() }, own, p).bad
+        assert !perform(.Undo { what: done.undo.clone() }, own, SPANISH, p).bad
         assert std.sys.Fs.read_text("$root/d ñ/foto.jpg")? == "1"
         assert list_text("$root/datos/Trash/info") == "foto.jpg.trashinfo"
 
         // From the trash itself, even if its place is taken or its folder is gone.
         std.sys.Fs.write("$root/foto.jpg", b"3")?
-        let back = perform(.Restore { paths: [at(root, "datos/Trash/files/foto.jpg")] }, own, p)
+        let back = perform(.Restore { paths: [at(root, "datos/Trash/files/foto.jpg")] }, own, SPANISH, p)
         assert !back.bad
         assert std.sys.Fs.read_text("$root/foto (2).jpg")? == "2"
         assert std.sys.Fs.read_text("$root/foto.jpg")? == "3"
-        assert !perform(.Trash { paths: [at(root, "d ñ/foto.jpg")] }, own, p).bad
+        assert !perform(.Trash { paths: [at(root, "d ñ/foto.jpg")] }, own, SPANISH, p).bad
         std.sys.Fs.remove_tree("$root/d ñ")?
-        assert !perform(.Restore { paths: [at(root, "datos/Trash/files/foto.jpg")] }, own, p).bad
+        assert !perform(.Restore { paths: [at(root, "datos/Trash/files/foto.jpg")] }, own, SPANISH, p).bad
         assert std.sys.Fs.read_text("$root/d ñ/foto.jpg")? == "1"
         assert list_text("$root/datos/Trash/info") == ""
     }
@@ -654,17 +654,17 @@ test "only what is in the trash can be erased" {
         std.sys.Fs.write("$root/files/y", b"y")?
         std.sys.Fs.write("$root/fuera", b"no")?
         std.sys.Fs.symlink("$root/fuera", "$root/d/enlace")?
-        assert perform(.Erase { paths: [at(root, "d")] }, own, p).bad
-        assert perform(.Erase { paths: [at(root, "files/y")] }, own, p).bad
+        assert perform(.Erase { paths: [at(root, "d")] }, own, SPANISH, p).bad
+        assert perform(.Erase { paths: [at(root, "files/y")] }, own, SPANISH, p).bad
         assert list_text("$root/d") == "enlace | x"
-        assert !perform(.Trash { paths: [at(root, "d")] }, own, p).bad
-        assert !perform(.Erase { paths: [at(root, "Trash/files/d")] }, own, p).bad
+        assert !perform(.Trash { paths: [at(root, "d")] }, own, SPANISH, p).bad
+        assert !perform(.Erase { paths: [at(root, "Trash/files/d")] }, own, SPANISH, p).bad
         assert list_text("$root/Trash/files") == ""
         assert list_text("$root/Trash/info") == ""
         assert std.sys.Fs.read_text("$root/fuera")? == "no"
         assert std.sys.Fs.read_text("$root/files/y")? == "y"
         // The trash cannot be thrown into itself.
-        assert perform(.Trash { paths: [at(root, "Trash")] }, own, p).bad
+        assert perform(.Trash { paths: [at(root, "Trash")] }, own, SPANISH, p).bad
         assert list_text("$root/Trash") == "files | info"
     }
 }
@@ -693,9 +693,9 @@ test "erasing takes a whole tree, closed folders too, and nothing that its links
             defer std.os.DirFd.close_quiet(move dir)
             std.os.fchmod(dir.raw_fd(), if i < 2u64 { 0o400u32 } else { 0u32 })?
         }
-        assert !perform(.Trash { paths: [at(root, "a")] }, own, p).bad
+        assert !perform(.Trash { paths: [at(root, "a")] }, own, SPANISH, p).bad
         assert list_text(root) == "fuera | Trash"
-        let done = perform(.Erase { paths: [at(root, "Trash/files/a")] }, own, p)
+        let done = perform(.Erase { paths: [at(root, "Trash/files/a")] }, own, SPANISH, p)
         assert done.text == "1 elemento borrado para siempre"
         assert !done.bad
         assert list_text("$root/Trash/files") == ""
@@ -713,14 +713,14 @@ test "erasing can be stopped, and what is left stays in the trash" {
         std.sys.Fs.create_dir("$root/a")?
         for i in 0u64..4_000u64 { std.sys.Fs.write("$root/a/$i", b"algo")? }
         let p = Progress {}
-        assert !perform(.Trash { paths: [at(root, "a")] }, own, p).bad
+        assert !perform(.Trash { paths: [at(root, "a")] }, own, SPANISH, p).bad
         p.reset()
         scope {
             let other = fork {
                 while p.done.load(.Relaxed) == 0u64 { () }
                 p.stop.store(true, .Relaxed)
             }
-            let done = perform(.Erase { paths: [at(root, "Trash/files/a")] }, own, p)
+            let done = perform(.Erase { paths: [at(root, "Trash/files/a")] }, own, SPANISH, p)
             other.join_ok()
             assert !done.bad
             assert done.text == "parado: 0 elementos borrados"
@@ -728,7 +728,7 @@ test "erasing can be stopped, and what is left stays in the trash" {
         assert list_text("$root/Trash/files") == "a"
         assert list_text("$root/Trash/info") == "a.trashinfo"
         p.reset()
-        assert perform(.Erase { paths: [at(root, "Trash/files/a")] }, own, p).text == "1 elemento borrado para siempre"
+        assert perform(.Erase { paths: [at(root, "Trash/files/a")] }, own, SPANISH, p).text == "1 elemento borrado para siempre"
         assert list_text("$root/Trash/files") == ""
         assert list_text("$root/Trash/info") == ""
     }
@@ -758,12 +758,12 @@ test "the longest names get a number and go to the trash and back" {
         std.sys.Fs.write("$root/a/$other", b"dos")?
         std.sys.Fs.create_dir("$root/a/$folder")?
         std.sys.Fs.write("$root/a/$folder/x", b"tres")?
-        let gone = perform(.Trash { paths: [at(root, "a/$one"), at(root, "a/$other"), at(root, "a/$folder")] }, own, p)
+        let gone = perform(.Trash { paths: [at(root, "a/$one"), at(root, "a/$other"), at(root, "a/$folder")] }, own, SPANISH, p)
         assert gone.text == "3 elementos a la papelera"
         assert !gone.bad
         assert list_text("$root/a") == ""
         assert list_text("$root/Trash/files") == "${std.text.repeat("c", 245u64)} | ${std.text.repeat("b", 237u64)} (2).txt | ${std.text.repeat("b", 241u64)}.txt"
-        assert !perform(.Undo { what: gone.undo.clone() }, own, p).bad
+        assert !perform(.Undo { what: gone.undo.clone() }, own, SPANISH, p).bad
         assert std.sys.Fs.read_text("$root/a/$one")? == "uno"
         assert std.sys.Fs.read_text("$root/a/$other")? == "dos"
         assert std.sys.Fs.read_text("$root/a/$folder/x")? == "tres"
@@ -792,52 +792,52 @@ test "hundreds of chosen things are done by several threads as if by one" {
         let before = "${list_text("$root/a")} # ${list_text("$root/b")}"
 
         // To the trash from two folders at once, and back.
-        let gone = perform(.Trash { paths: paths.clone() }, own, p)
+        let gone = perform(.Trash { paths: paths.clone() }, own, SPANISH, p)
         assert gone.text == "700 elementos a la papelera"
         assert list_text("$root/a") == "" && list_text("$root/b") == ""
-        assert !perform(.Undo { what: gone.undo.clone() }, own, p).bad
+        assert !perform(.Undo { what: gone.undo.clone() }, own, SPANISH, p).bad
         assert "${list_text("$root/a")} # ${list_text("$root/b")}" == before
         assert std.sys.Fs.read_text("$root/a/f123")? == "texto 123"
         assert std.sys.Fs.read_text("$root/b/f650/x")? == "dentro 650"
 
         // Copied, twice: the second time every name is taken.
         p.reset()
-        let copied = perform(.Put { from: paths.clone(), into: at(root, "c"), copy: true }, own, p)
+        let copied = perform(.Put { from: paths.clone(), into: at(root, "c"), copy: true }, own, SPANISH, p)
         assert copied.text == "700 elementos copiados"
         assert copied.names.len() == 700u64
         assert std.bytes.eq(copied.names[699u64].view_of(), "f699")
         assert p.done.load(.Relaxed) == p.total.load(.Relaxed)
         assert std.sys.Fs.read_text("$root/c/f399")? == "texto 399"
-        assert perform(.Put { from: paths.clone(), into: at(root, "c"), copy: true }, own, p).text == "700 elementos copiados"
+        assert perform(.Put { from: paths.clone(), into: at(root, "c"), copy: true }, own, SPANISH, p).text == "700 elementos copiados"
         assert std.sys.Fs.read_text("$root/c/f399 (2)")? == "texto 399"
         assert std.sys.Fs.read_text("$root/c/f50 (2)/x")? == "dentro 50"
 
         // Moved, and back.
-        let moved = perform(.Put { from: paths.clone(), into: at(root, "c"), copy: false }, own, p)
+        let moved = perform(.Put { from: paths.clone(), into: at(root, "c"), copy: false }, own, SPANISH, p)
         assert moved.text == "700 elementos movidos"
         assert std.sys.Fs.read_text("$root/c/f699 (3)")? == "texto 699"
-        assert !perform(.Undo { what: moved.undo.clone() }, own, p).bad
+        assert !perform(.Undo { what: moved.undo.clone() }, own, SPANISH, p).bad
         assert "${list_text("$root/a")} # ${list_text("$root/b")}" == before
 
         // One that is not there says so, and what had been done can be undone.
         let missing = paths.clone()
         missing.insert(300u64, at(root, "a/nada"))?
-        let some = perform(.Trash { paths: move missing }, own, p)
+        let some = perform(.Trash { paths: move missing }, own, SPANISH, p)
         assert some.bad
         assert std.text.starts_with(some.text, "no se pudo tirar nada: ya no existe (")
-        assert !perform(.Undo { what: some.undo.clone() }, own, p).bad
+        assert !perform(.Undo { what: some.undo.clone() }, own, SPANISH, p).bad
         assert "${list_text("$root/a")} # ${list_text("$root/b")}" == before
 
         // And erased for good.
         p.reset()
-        assert !perform(.Trash { paths: paths.clone() }, own, p).bad
+        assert !perform(.Trash { paths: paths.clone() }, own, SPANISH, p).bad
         let l = try {
             let dir = std.os.DirFd.open_dir("$root/Trash/files")?
             defer std.os.DirFd.close_quiet(move dir)
             read_names(dir, { => true })?
         } catch { _ => Listing {} }
         let all = Vec.from_fn<std.path.OsPath>(l.len(), { i => at(root, "Trash/files").join(l.name(i)) })
-        assert perform(.Erase { paths: move all }, own, p).text == "700 elementos borrados para siempre"
+        assert perform(.Erase { paths: move all }, own, SPANISH, p).text == "700 elementos borrados para siempre"
         assert p.done.load(.Relaxed) == 700u64
         assert list_text("$root/Trash/files") == "" && list_text("$root/Trash/info") == ""
     }

@@ -2,7 +2,7 @@ namespace explorer
 
 /// Takes apart `name`, which is in `root`.
 priv fn take_apart(root: str, name: str, p: Progress) -> Outcome needs { Sys, std.os.Libc, std.sys.FsSys, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
-    perform(.Unpack { from: at(root, name) }, at(root, "Trash"), p)
+    perform(.Unpack { from: at(root, name) }, at(root, "Trash"), SPANISH, p)
 }
 
 test "a program that says nothing for long can be stopped too" {
@@ -66,7 +66,7 @@ test "what comes out of an archive never goes over anything" {
         assert list_text("$root/par (2)") == "dos | uno"
         assert std.sys.Fs.read_text("$root/uno")? == "mio"
         assert std.sys.Fs.read_text("$root/uno (2)")? == "nuevo"
-        assert !perform(.Undo { what: again.undo.clone() }, at(root, "Trash"), p).bad
+        assert !perform(.Undo { what: again.undo.clone() }, at(root, "Trash"), SPANISH, p).bad
         assert list_text(root) == "par | Trash | dos | par.tar.zst | solo.zip | uno | uno (2)"
         assert take_apart(root, "nada.zip", p).text == "no se pudo extraer nada.zip: ya no existe"
         assert take_apart(root, "uno", p).bad

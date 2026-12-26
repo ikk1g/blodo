@@ -86,6 +86,8 @@ shareable extern service Wake {
 extern service Desktop {
     /// The title bar of the next window takes its colours from this `.colors` file.
     fn title_colors(@ptr path: [u8]) = "blood_linux_title_colors"
+    /// The title bar of this window takes them now.
+    fn title_recolor(host: u64) = "blood_linux_title_recolor"
     /// The window's icon, from what `tools/appicon.py` writes.
     fn window_icon(host: u64, data: [u8]) = "blood_linux_window_icon"
     /// Files that go with the next text sent to the clipboard, in the two ways programs read them.

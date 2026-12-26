@@ -8,7 +8,8 @@ pub enum Msg {
     Type { text: str }
     Press { x: f32, y: f32, button: ui.Button, clicks: u32, mods: ui.Mods }
     DragTo { y: f32 }
-    Release
+    /// `done` unless the pointer was taken away.
+    Release { done: bool }
     Hover { row: u64 }
     Wheel { dy: f32, precise: bool }
     Back
@@ -37,6 +38,10 @@ pub enum Msg {
     KeepWriting
     /// Search in the subfolders too, or in this folder alone.
     Dig { on: bool }
+    /// Opens the card of the settings.
+    Settings
+    /// Makes the setting in some row of the card the one number `to`.
+    Set { row: u64, to: u64 }
 }
 
 pub const START: u32 = 0x4003u32
@@ -46,10 +51,8 @@ pub fn list_id() -> ui.Id { ui.Id.root().child("root").child("all").child("mid")
 pub fn query_id() -> ui.Id { ui.Id.root().child("root").child("all").child("bar").child("query") }
 pub fn path_id() -> ui.Id { ui.Id.root().child("root").child("all").child("bar").child("path") }
 pub fn name_id() -> ui.Id { list_id().child("name").child("field") }
-/// The menu or the question, which take the keyboard while they cover the list.
-pub fn over_id(a: App) -> ui.Id { ui.Id.root().child("root").child(if a.mode is .Menu { .. } { "menu" } else { "confirm" }) }
-
-priv const INK: ui.Color = ui.Color.from_rgb(0x0a0a0au32, 1.0)
+/// The menu, the question or the settings, which take the keyboard while they cover the list.
+pub fn over_id(a: App) -> ui.Id { ui.Id.root().child("root").child(match a.mode { .Menu { .. } => "menu", .Settings { .. } => "settings", _ => "confirm" }) }
 
 priv fn fixed(w: f32, h: f32, style: ui.StyleId) -> ui.Box { ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style } }
 
@@ -98,7 +101,7 @@ priv fn fit_label(mut v: ui.View<Msg>, name: str, room: u64, face: ui.Font) -> (
 }
 
 pub fn draw(a: App, mut v: ui.View<Msg>) {
-    let look = Look {}
+    let look = a.look()
     // Asking for it is what makes a new size draw everything again.
     let _ = v.width()
     let paper = v.style(ui.Style { bg: .Some(look.paper), clip_children: true })
@@ -118,6 +121,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
             .Menu { x, y, items, at } => menu(look, x, y, items, at, mut v)
             .Confirm { paths, yes } => confirm(a, look, paths, yes, mut v)
             .Pack { ways, .. } => crate_card(a, look, ways, mut v)
+            .Settings { at } => sheet(a, look, at, mut v)
             _ => ()
         }
     }
@@ -127,6 +131,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
     v.key(.Hotkey { id: 0x114u32 }, ui.Mods {}, .Ahead)
     v.key(.Escape, ui.Mods {}, .Cancel)
     v.key(.Char { ch: 108u32 }, ui.Mods { cmd: true }, .WritePath)
+    v.key(.Char { ch: 44u32 }, ui.Mods { cmd: true }, .Settings)
     v.key(.Char { ch: 102u32 }, ui.Mods { cmd: true }, .Key { key: .Char { ch: 102u32 }, mods: ui.Mods { cmd: true } })
     v.key(.Left, ui.Mods { opt: true }, .Back)
     v.key(.Right, ui.Mods { opt: true }, .Ahead)
@@ -144,13 +149,13 @@ priv fn bar(a: App, look: Look, mut v: ui.View<Msg>) {
         arrow(look, "up", "↑", 17.0, a.can_go_up(), .Up, mut v)
         v.spacer("s1", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
         if a.mode is .Path {
-            v.text_field("path", "escribe a dónde ir", a.field, field_look(look, .Fill, look.blood, a.field.value.len == 0u64, mut v), { move c => .Written { change: move c } })
+            v.text_field("path", a.t.path_hint, a.field, field_look(look, .Fill, look.blood, a.field.value.len == 0u64, mut v), { move c => .Written { change: move c } })
             v.on_key(.Enter, ui.Mods {}, .Accept)
         } else { crumbs_row(a, look, mut v) }
         v.spacer("s2", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
         let wide = if a.size.w < 760.0 { 150.0 } else { 230.0 }
         let edge = if a.query.value.len > 0u64 || a.hunt.on { look.blood } else { look.line }
-        v.text_field("query", if a.hunt.on { "buscar también dentro" } else { "filtrar" }, a.query, field_look(look, .Fixed { pt: wide }, edge, a.query.value.len == 0u64, mut v), { move c => .Query { change: move c } })
+        v.text_field("query", if a.hunt.on { a.t.deep_hint } else { a.t.filter_hint }, a.query, field_look(look, .Fixed { pt: wide }, edge, a.query.value.len == 0u64, mut v), { move c => .Query { change: move c } })
         v.on_input { move e => match e.kind {
             .Key { key, .. } => match key { .Enter | .Down | .Up | .Escape | .PageUp | .PageDown => .Send(.Key { key, mods: e.mods }), _ => .Pass }
             _ => .Pass
@@ -180,13 +185,13 @@ pub struct Crumb { label: str, path: std.path.OsPath }
 
 /// The way to the folder on screen, from the closest place that has a name.
 pub fn App.crumbs(a: App) -> Vec<Crumb> {
-    if a.in_bin() { return [Crumb { label: "papelera", path: std.path.OsPath.new() }] }
+    if a.in_bin() { return [Crumb { label: a.t.bin.clone(), path: std.path.OsPath.new() }] }
     let path = a.page.path.view_of()
-    let root = Crumb { label: "sistema", path: std.path.OsPath.from_str("/") }
+    let root = Crumb { label: a.t.system.clone(), path: std.path.OsPath.from_str("/") }
     for d in a.drives {
-        if d.path.len() > root.path.len() && is_under(path, d.path.view_of()) { root = Crumb { label: d.label.clone(), path: d.path.clone() } }
+        if d.path.len() > root.path.len() && is_under(path, d.path.view_of()) { root = Crumb { label: d.label(a.t), path: d.path.clone() } }
     }
-    if a.home.len() > root.path.len() && is_under(path, a.home.view_of()) { root = Crumb { label: "inicio", path: a.home.clone() } }
+    if a.home.len() > root.path.len() && is_under(path, a.home.view_of()) { root = Crumb { label: a.t.home.clone(), path: a.home.clone() } }
     let i = if root.path.len() == 1u64 { 1u64 } else { root.path.len() + 1u64 }
     let out: Vec<Crumb> = [move root]
     while i < path.len {
@@ -281,12 +286,12 @@ priv fn side(a: App, look: Look, mut v: ui.View<Msg>) {
         for i in 0u64..=a.places.len() {
             let trash = i == a.places.len()
             if trash { v.spacer("s", .Fill, .Fixed { pt: 8.0 }) }
-            let label = if trash { "papelera" } else { a.places[i].label.clone() }
+            let label = if trash { a.t.bin.clone() } else { a.places[i].label(a.t) }
             let on = if trash { a.in_bin() } else { i == inside && std.bytes.eq(here, a.places[i].path.view_of()) }
             v.stack_at("place", i, fixed(SIDE - 1.0, 32.0, hot)) { mut v =>
                 let w = letters(label).to_f32() * ADVANCE
                 if on { paint_stamp(mut v, ui.Rect.new(14.0, 4.0, w + 18.0, 24.0), look.blood, seed_of(label)) }
-                say(mut v, label, 23.0, 0.0, w + 8.0, 31.0, if on { INK } else if i == inside { look.bright } else { look.soft }, if on { font_bold(TEXT) } else { font(TEXT) })
+                say(mut v, label, 23.0, 0.0, w + 8.0, 31.0, if on { look.ink } else if i == inside { look.bright } else { look.soft }, if on { font_bold(TEXT) } else { font(TEXT) })
             }
             v.on_click(.Place { ix: i })
         }
@@ -295,12 +300,12 @@ priv fn side(a: App, look: Look, mut v: ui.View<Msg>) {
             let d = a.drives[i]
             let on = !a.in_bin() && std.bytes.eq(here, d.path.view_of())
             v.stack_at("drive", i, fixed(SIDE - 1.0, 60.0, hot)) { mut v =>
-                let text = fit(d.label, 18u64)
+                let text = fit(d.label(a.t), 18u64)
                 let w = letters(text).to_f32() * ADVANCE
                 if on { paint_stamp(mut v, ui.Rect.new(14.0, 3.0, w + 18.0, 24.0), look.blood, seed_of(text)) }
-                say(mut v, text, 23.0, 0.0, w + 8.0, 29.0, if on { INK } else { look.soft }, if on { font_bold(TEXT) } else { font(TEXT) })
+                say(mut v, text, 23.0, 0.0, w + 8.0, 29.0, if on { look.ink } else { look.soft }, if on { font_bold(TEXT) } else { font(TEXT) })
                 vial(look, 23.0, 29.0, SIDE - 47.0, d.fill(), mut v)
-                say(mut v, d.state_text(a.now), 23.0, 39.0, SIDE - 47.0, 18.0, look.dim, font(SMALL - 1.0))
+                say(mut v, d.state_text(a.now, a.t), 23.0, 39.0, SIDE - 47.0, 18.0, look.dim, font(SMALL - 1.0))
             }
             v.on_click(.Drive { ix: i })
         }
@@ -308,8 +313,8 @@ priv fn side(a: App, look: Look, mut v: ui.View<Msg>) {
 }
 
 /// What the side bar says under a disk.
-pub fn Drive.state_text(d: Drive, now: u64) -> str {
-    if d.silent(now) { "no contesta" } else if d.used + d.free > 0u64 { "${size_text(d.free)} libres" } else { "" }
+pub fn Drive.state_text(d: Drive, now: u64, t: Texts) -> str {
+    if d.silent(now) { t.silent.clone() } else if d.used + d.free > 0u64 { fill(t.free, [t.size_text(d.free)]) } else { "" }
 }
 
 /// A glass tube as full as the disk. An empty one says nothing is known.
@@ -320,7 +325,7 @@ priv fn vial(look: Look, x: f32, y: f32, w: f32, fill: f32, mut v: ui.View<Msg>)
     let full = std.num.max(w * fill, h)
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, full, h), fill: look.blood, radius: h / 2.0 })
     // Light along the top of the glass.
-    if full > 14.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + 5.0, y + 2.0, full - 10.0, 1.0), fill: look.bright, radius: 0.5 }) }
+    if full > 14.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + 5.0, y + 2.0, full - 10.0, 1.0), fill: look.glint, radius: 0.5 }) }
 }
 
 // The column names
@@ -343,16 +348,16 @@ priv fn heads(a: App, look: Look, mut v: ui.View<Msg>) {
     let hot = v.style(ui.Style { hover_color: .Some(look.text) })
     v.row("heads", ui.Box { h: .Fixed { pt: HEAD } }) { mut v =>
         block(mut v, 0.0, HEAD - 1.0, a.size.w, 1.0, look.line)
-        head(a, look, "name", "nombre", .Name, c.name, c.name_w + 10.0, false, hot, mut v)
-        if c.size_w > 0.0 { head(a, look, "size", "tamaño", .Size, 0.0, c.size_w + 10.0, true, hot, mut v) }
-        if c.time_w > 0.0 { head(a, look, "time", if a.in_bin() { "tirado" } else { "modificado" }, .Time, 0.0, c.time_w + 22.0, true, hot, mut v) }
+        head(a, look, "name", a.t.name, .Name, c.name, c.name_w + 10.0, false, hot, mut v)
+        if c.size_w > 0.0 { head(a, look, "size", a.t.size, .Size, 0.0, c.size_w + 10.0, true, hot, mut v) }
+        if c.time_w > 0.0 { head(a, look, "time", if a.in_bin() { a.t.thrown } else { a.t.time }, .Time, 0.0, c.time_w + 22.0, true, hot, mut v) }
     }
 }
 
 /// A column's name. The one that orders the list is red and says which way.
 priv fn head(a: App, look: Look, key: str, label: str, by: Column, lead: f32, w: f32, right: bool, style: ui.StyleId, mut v: ui.View<Msg>) {
-    let on = a.sort.by == by
-    let text = if !on { label.clone() } else if a.sort.down { "$label ▾" } else { "$label ▴" }
+    let on = a.settings.sort.by == by
+    let text = if !on { label.clone() } else if a.settings.sort.down { "$label ▾" } else { "$label ▴" }
     v.stack(key, fixed(lead + w, HEAD, style)) { mut v =>
         if right { say_right(mut v, text, lead + w, 0.0, HEAD - 1.0, if on { look.bright } else { look.dim }) }
         else { say(mut v, text, lead, 0.0, w, HEAD - 1.0, if on { look.bright } else { look.dim }, font(SMALL)) }
@@ -372,14 +377,15 @@ priv fn list(a: App, look: Look, mut v: ui.View<Msg>) {
             let y = (a.row_of(entry).to_f64() * ROW.to_f64() - a.scroll).round().to_f32()
             v.col("name", ui.Box { pad: ui.Insets { left: c.name - 11.0, top: y + 1.0, right: 0.0, bottom: 0.0 } }) { mut v =>
                 let spec = field_look(look, .Fixed { pt: std.num.min(std.num.max(letters(a.field.value).to_f32() * ADVANCE + 60.0, 260.0), c.name_w) }, look.blood, a.field.value.len == 0u64, mut v)
-                v.text_field("field", "nombre", a.field, ui.FieldSpec { h: .Fixed { pt: 28.0 }, ..spec }, { move ch => .Written { change: move ch } })
+                v.text_field("field", a.t.name, a.field, ui.FieldSpec { h: .Fixed { pt: 28.0 }, ..spec }, { move ch => .Written { change: move ch } })
                 v.on_key(.Enter, ui.Mods {}, .Accept)
             }
         }
     }
     v.on_input { move e => match e.kind {
         .Down { button, clicks } => .Send(.Press { x: e.x, y: e.y, button, clicks, mods: e.mods })
-        .Up { .. } | .Cancel => .Send(.Release)
+        .Up { .. } => .Send(.Release { done: true })
+        .Cancel => .Send(.Release { done: false })
         .Move => if !(a.drag is .None) { .Send(.DragTo { y: e.y }) } else {
             let row = if a.trip is .None { a.row_at(e.y) } else { NONE }
             if row == a.over { .Take } else { .Send(.Hover { row }) }
@@ -437,19 +443,19 @@ priv fn rows(a: App, look: Look, w: f32, h: f32, mut v: ui.View<Msg>) {
             } else if r == a.cursor {
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(c.name - 8.0, y + 4.0, wide + 16.0, ROW - 8.0), fill: ui.Color.clear(), border_w: 1.0, border_color: look.edge, radius: 2.0 })
             }
-            say(mut v, text, c.name, y, wide + 8.0, ROW - 1.0, if on { INK } else if faint { look.dim } else { look.text }, face)
+            say(mut v, text, c.name, y, wide + 8.0, ROW - 1.0, if on { look.ink } else if faint { look.dim } else { look.text }, face)
             // What the filter found.
             for k in 0u64..words.ends.len() {
                 if match_in(text, words, k) is .Some(hit) {
-                    block(mut v, c.name + hit.from.to_f32() * ADVANCE, y + ROW - 7.0, hit.len.to_f32() * ADVANCE, 2.0, if on { INK } else { look.bright })
+                    block(mut v, c.name + hit.from.to_f32() * ADVANCE, y + ROW - 7.0, hit.len.to_f32() * ADVANCE, 2.0, if on { look.ink } else { look.bright })
                 }
             }
         }
         if !m.known { continue }
         let tone = if on { look.soft } else { look.dim }
-        if c.size_w > 0.0 && (m.flags & (IS_DIR | IS_BROKEN | IS_FAR)) == 0u8 { say_right(mut v, size_text(m.size), c.size + c.size_w, y, ROW - 1.0, tone) }
+        if c.size_w > 0.0 && (m.flags & (IS_DIR | IS_BROKEN | IS_FAR)) == 0u8 { say_right(mut v, a.t.size_text(m.size), c.size + c.size_w, y, ROW - 1.0, tone) }
         // A server that does not answer has no date.
-        if c.time_w > 0.0 && m.mtime != 0 { say_right(mut v, date_text(m.mtime, a.wall, a.zone), c.time + c.time_w, y, ROW - 1.0, tone) }
+        if c.time_w > 0.0 && m.mtime != 0 { say_right(mut v, a.t.date_text(m.mtime, a.wall, a.zone), c.time + c.time_w, y, ROW - 1.0, tone) }
     }
     if a.thumb() is .Some(t) {
         let held = a.drag is .Thumb { .. }
@@ -496,13 +502,15 @@ priv fn nothing(a: App, look: Look, w: f32, h: f32, mut v: ui.View<Msg>) {
     let hidden = a.page.list.len()
     let query = a.query.value
     if a.hunt.on {
-        let what = if a.hunt.done { "nada se llama así" } else { "buscando…" }
-        let how = if a.hunt.done { "ni aquí ni en las subcarpetas, esc vuelve a la carpeta" } else { "${count_of(a.hunt.seen, "nombre mirado", "nombres mirados")} en las subcarpetas" }
-        void(look, what, how, w, h, mut v)
+        let how = if a.hunt.done { a.t.none_found_how.clone() } else { fill(a.t.searching_how, [a.t.count_of(a.hunt.seen, a.t.seen)]) }
+        void(look, if a.hunt.done { a.t.none_found } else { a.t.searching }, how, w, h, mut v)
         return
     }
-    let what = if query.len > 0u64 { "aquí nada se llama así" } else if a.in_bin() { "la papelera está vacía" } else if hidden > 0u64 { "aquí todo está oculto" } else { "carpeta vacía" }
-    let how = if query.len > 0u64 && a.in_bin() { "esc quita el filtro" } else if query.len > 0u64 { "intro lo busca en las subcarpetas, esc quita el filtro" } else if a.in_bin() { "lo que tires vendrá aquí y podrás recuperarlo" } else if hidden > 0u64 { "ctrl h enseña ${count_of(hidden, "archivo oculto", "archivos ocultos")}" } else { "ctrl mayús n crea una carpeta" }
+    let what = if query.len > 0u64 { a.t.no_match } else if a.in_bin() { a.t.bin_empty } else if hidden > 0u64 { a.t.all_hidden } else { a.t.empty }
+    let how = if query.len > 0u64 { if a.in_bin() { a.t.bin_no_match_how.clone() } else { a.t.no_match_how.clone() } }
+        else if a.in_bin() { a.t.bin_empty_how.clone() }
+        else if hidden > 0u64 { fill(a.t.all_hidden_how, [a.t.count_of(hidden, a.t.hidden)]) }
+        else { a.t.empty_how.clone() }
     void(look, what, how, w, h, mut v)
 }
 
@@ -532,8 +540,7 @@ priv fn foot(a: App, look: Look, mut v: ui.View<Msg>) {
         let color = look.soft
         // What just happened is told first, also while something else goes on.
         let text = if a.trip is .Some(t) && a.now >= a.asked_at + SLOW_AFTER {
-                let what = if t.path.is_empty() { "la papelera" } else { line_of(leaf(t.path)) }
-                if a.now < a.asked_at + LATE_AFTER { "leyendo $what…" } else { "$what tarda en contestar, esc para dejarlo" }
+                fill(if a.now < a.asked_at + LATE_AFTER { a.t.reading } else { a.t.late }, [if t.path.is_empty() { a.t.the_bin.clone() } else { line_of(leaf(t.path)) }])
             }
             else if a.note is .Some(n) {
                 undo = n.undo
@@ -541,18 +548,13 @@ priv fn foot(a: App, look: Look, mut v: ui.View<Msg>) {
                 n.text.clone()
             } else if job is .Some(e) { a.progress_text(e) } else { a.summary() }
         v.stack("say", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v => say(mut v, text, 0.0, 0.0, 4_000.0, FOOT - 1.0, color, font(SMALL)) }
-        if undo { small_button(look, "undo", "deshacer", .Undo, mut v) }
-        if job is .Some(e) { small_button(look, "stop", "parar", .StopJob { id: e.id }, mut v) }
-        if undo || job is .Some(_) { () } else if a.hunt.on { small_button(look, "dig", "solo esta carpeta", .Dig { on: false }, mut v) }
-        else if a.query.value.len > 0u64 && !a.in_bin() { small_button(look, "dig", "buscar en subcarpetas", .Dig { on: true }, mut v) }
-        if a.page.shown > 0u64 {
-            let took = took_text(a.page.shown)
-            let w = letters(took).to_f32() * ADVANCE_SMALL + 14.0
-            v.stack("took", fixed(w, 20.0, ui.StyleId.none())) { mut v =>
-                paint_stamp(mut v, ui.Rect.new(0.0, 0.0, w, 20.0), look.blood, 7u64)
-                say_mid(mut v, took, 0.0, 0.0, w, 19.0, INK, font_bold(SMALL))
-            }
-        }
+        if undo { small_button(look, "undo", a.t.undo, .Undo, mut v) }
+        if job is .Some(e) { small_button(look, "stop", a.t.stop, .StopJob { id: e.id }, mut v) }
+        if undo || job is .Some(_) { () } else if a.hunt.on { small_button(look, "dig", a.t.this_folder, .Dig { on: false }, mut v) }
+        else if a.query.value.len > 0u64 && !a.in_bin() { small_button(look, "dig", a.t.subfolders, .Dig { on: true }, mut v) }
+        let w = letters(a.t.settings).to_f32() * ADVANCE_SMALL
+        v.stack("settings", fixed(w, FOOT, v.style(ui.Style { hover_color: .Some(look.text) }))) { mut v => say(mut v, a.t.settings, 0.0, 0.0, w + 4.0, FOOT - 1.0, look.dim, font(SMALL)) }
+        v.on_click(.Settings)
     }
 }
 
@@ -565,21 +567,21 @@ priv fn small_button(look: Look, key: str, label: str, move msg: Msg, mut v: ui.
 
 /// How far a job has got, and how many wait behind it.
 pub fn App.progress_text(a: App, e: Errand) -> str {
-    let doing = match e.what { .Copying => "copiando", .Moving => "moviendo", .Packing => "comprimiendo", .Unpacking => "extrayendo", .Other => "trabajando" }
-    let text = if e.step == SEALING { "ya está todo, el disco termina de escribirlo" }
-        else if e.step == ERASED && e.done > 0u64 { "borrando, van ${count_text(e.done)}" }
+    let doing = match e.what { .Copying => a.t.copying.clone(), .Moving => a.t.moving.clone(), .Packing => a.t.packing.clone(), .Unpacking => a.t.unpacking.clone(), .Other => a.t.working.clone() }
+    let text = if e.step == SEALING { a.t.sealing.clone() }
+        else if e.step == ERASED && e.done > 0u64 { fill(a.t.erasing, [a.t.count_text(e.done)]) }
         else if e.total == 0u64 { doing }
-        else { "$doing, ${size_text(e.done)} de ${size_text(e.total)}" }
-    if a.errands.len() > 1u64 { "$text, y ${count_of(a.errands.len() - 1u64, "tarea", "tareas")} más" } else if e.total > 0u64 && e.step == BYTES { text } else { "$text…" }
+        else { fill(a.t.progress, [doing, a.t.size_text(e.done), a.t.size_text(e.total)]) }
+    if a.errands.len() > 1u64 { fill(a.t.and_more, [text, a.t.count_of(a.errands.len() - 1u64, a.t.task)]) } else if e.total > 0u64 && e.step == BYTES { text } else { "$text…" }
 }
 
 /// What is here and what is selected.
 pub fn App.summary(a: App) -> str {
     let shown = a.rows.len()
-    let here = if a.hunt.on { a.hunt_text() } else if a.query.value.len > 0u64 { "${count_text(shown)} de ${count_of(a.whole, "elemento", "elementos")}" } else { count_of(shown, "elemento", "elementos") }
+    let here = if a.hunt.on { a.hunt_text() } else if a.query.value.len > 0u64 { fill(a.t.some_of, [a.t.count_text(shown), a.t.count_of(a.whole, a.t.item)]) } else { a.t.count_of(shown, a.t.item) }
     if a.count == 0u64 { return here }
-    let size = if a.weight > 0u64 { ", ${size_text(a.weight)}" } else { "" }
-    "$here   ${count_text(a.count)} ${if a.count == 1u64 { "elegido" } else { "elegidos" }}$size"
+    let size = if a.weight > 0u64 { ", ${a.t.size_text(a.weight)}" } else { "" }
+    "$here   ${a.t.count_of(a.count, a.t.picked)}$size"
 }
 
 // Over everything
@@ -599,7 +601,7 @@ priv fn menu(look: Look, x: f32, y: f32, items: Vec<Item>, at: u64, mut v: ui.Vi
             let on = i == at && it.on
             let w = letters(it.label).to_f32() * ADVANCE
             if on { paint_stamp(mut v, ui.Rect.new(x + 9.0, row + 3.0, w + 18.0, ITEM - 6.0), look.blood, seed_of(it.label)) }
-            say(mut v, it.label, x + 18.0, row, w + 8.0, ITEM - 1.0, if on { INK } else if it.on { look.text } else { look.edge }, if on { font_bold(TEXT) } else { font(TEXT) })
+            say(mut v, it.label, x + 18.0, row, w + 8.0, ITEM - 1.0, if on { look.ink } else if it.on { look.text } else { look.edge }, if on { font_bold(TEXT) } else { font(TEXT) })
             say_right(mut v, it.keys, x + MENU_W - 16.0, row, ITEM - 1.0, if it.on { look.dim } else { look.edge })
             row += ITEM
         }
@@ -634,6 +636,8 @@ pub fn item_at(items: Vec<Item>, x: f32, y: f32) -> u64 {
 }
 
 priv const CARD_W: f32 = 460.0
+/// How tall a chip is.
+priv const CHIP: f32 = 30.0
 priv const CARD_H: f32 = 168.0
 
 priv fn confirm(a: App, look: Look, paths: Vec<std.path.OsPath>, yes: bool, mut v: ui.View<Msg>) {
@@ -641,13 +645,12 @@ priv fn confirm(a: App, look: Look, paths: Vec<std.path.OsPath>, yes: bool, mut 
     let y = ((a.size.h - CARD_H) / 2.0).round()
     let top = v.style(ui.Style { overlay: true })
     v.stack("confirm", ui.Box { h: .Fill, style: top }) { mut v =>
-        block(mut v, 0.0, 0.0, a.size.w, a.size.h, ui.Color.from_rgb(0x000000u32, 0.66))
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, CARD_W, CARD_H), fill: look.panel, radius: 3.0, border_w: 1.0, border_color: look.edge })
-        let what = if paths.len() == 1u64 { "¿borrar ${fit(line_of(leaf(paths[0u64])), 28u64)}?" } else { "¿borrar ${count_text(paths.len())} elementos?" }
-        say(mut v, what, x + 24.0, y + 20.0, CARD_W - 48.0, 28.0, look.text, font_bold(18.0))
-        say(mut v, "se borra para siempre, no podrás recuperarlo", x + 24.0, y + 52.0, CARD_W - 48.0, 22.0, look.soft, font(SMALL))
-        choice(look, "cancelar", x + CARD_W - 24.0 - 232.0, y + CARD_H - 52.0, 104.0, !yes, mut v)
-        choice(look, "borrar", x + CARD_W - 24.0 - 112.0, y + CARD_H - 52.0, 104.0, yes, mut v)
+        card(a, look, x, y, CARD_H, mut v)
+        let what = if paths.len() == 1u64 { fit(line_of(leaf(paths[0u64])), 28u64) } else { a.t.count_of(paths.len(), a.t.item) }
+        say(mut v, fill(a.t.erase_ask, [what]), x + 24.0, y + 20.0, CARD_W - 48.0, 28.0, look.text, font_bold(18.0))
+        say(mut v, a.t.erase_warn, x + 24.0, y + 52.0, CARD_W - 48.0, 22.0, look.soft, font(SMALL))
+        choice(look, a.t.cancel, x + CARD_W - 24.0 - 232.0, y + CARD_H - 52.0, 104.0, !yes, mut v)
+        choice(look, a.t.erase_yes, x + CARD_W - 24.0 - 112.0, y + CARD_H - 52.0, 104.0, yes, mut v)
     }
     v.on_input { move e => match e.kind {
         .Down { .. } => {
@@ -663,11 +666,42 @@ priv fn confirm(a: App, look: Look, paths: Vec<std.path.OsPath>, yes: bool, mut 
     } }
 }
 
+/// A card over the window, which goes dim behind it.
+priv fn card(a: App, look: Look, x: f32, y: f32, h: f32, mut v: ui.View<Msg>) {
+    block(mut v, 0.0, 0.0, a.size.w, a.size.h, look.veil)
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, CARD_W, h), fill: look.panel, radius: 3.0, border_w: 1.0, border_color: look.edge })
+}
+
+/// One of several, of which one is `on`.
+priv fn chip(look: Look, label: str, x: f32, y: f32, on: bool, mut v: ui.View<Msg>) {
+    let w = chip_w(label)
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, CHIP), fill: if on { look.wash } else { look.raised }, border_w: 1.0, border_color: if on { look.blood } else { look.edge }, radius: 2.0 })
+    say_mid(mut v, label, x, y, w, CHIP - 1.0, if on { look.bright } else { look.soft }, if on { font_bold(TEXT) } else { font(TEXT) })
+}
+
+priv fn chip_w(label: str) -> f32 { letters(label).to_f32() * ADVANCE + 24.0 }
+
+/// Where number `ix` of a row of chips starts, from the first one on.
+priv fn chip_x(labels: Vec<str>, ix: u64) -> f32 {
+    let x: f32 = 0.0
+    for i in 0u64..ix { x += chip_w(labels[i]) + 8.0 }
+    x
+}
+
+/// The chip at `x` of a row of them, or `NONE`.
+priv fn chip_under(labels: Vec<str>, x: f32) -> u64 {
+    for i in 0u64..labels.len() {
+        let from = chip_x(labels, i)
+        if x >= from && x < from + chip_w(labels[i]) { return i }
+    }
+    NONE
+}
+
 /// A choice of the card. The one Enter takes is stamped.
 priv fn choice(look: Look, label: str, x: f32, y: f32, w: f32, on: bool, mut v: ui.View<Msg>) {
     if on { paint_stamp(mut v, ui.Rect.new(x, y, w, 32.0), look.blood, seed_of(label)) }
     else { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, 32.0), fill: look.raised, border_w: 1.0, border_color: look.edge, radius: 2.0 }) }
-    say_mid(mut v, label, x, y, w, 31.0, if on { INK } else { look.text }, if on { font_bold(TEXT) } else { font(TEXT) })
+    say_mid(mut v, label, x, y, w, 31.0, if on { look.ink } else { look.text }, if on { font_bold(TEXT) } else { font(TEXT) })
 }
 
 // What each message does
@@ -680,7 +714,7 @@ pub fn App.take(mut a: App, move msg: Msg) {
         .Type { text } => a.type_in(text)
         .Press { x, y, button, clicks, mods } => a.press(x, y, button, clicks, mods)
         .DragTo { y } => a.drag_to(y)
-        .Release => { a.drag = .None }
+        .Release { done } => a.release(done)
         .Hover { row } => a.hover(row)
         .Wheel { dy, precise } => a.wheel(dy, precise)
         .Back => a.go_back()
@@ -711,9 +745,7 @@ pub fn App.take(mut a: App, move msg: Msg) {
         .Accept => a.accept()
         .Cancel => a.cancel()
         .SortBy { by } => {
-            // Sizes and dates start with the largest and the latest, which is what people look for.
-            a.sort = if a.sort.by == by { Sort { by, down: !a.sort.down } } else { Sort { by, down: !(by is .Name) } }
-            a.lay_out()
+            a.sort_by(by)
             a.scroll = 0.0
             a.goal = 0.0
             if a.count > 0u64 { a.reveal(a.cursor) }
@@ -740,6 +772,11 @@ pub fn App.take(mut a: App, move msg: Msg) {
         .Dig { on } => {
             if on { a.dig() } else { a.stop_hunt(true) }
             a.focus = .Query
+        }
+        .Settings => a.open_settings()
+        .Set { row, to } => {
+            a.choose(KNOBS[row], to)
+            a.mode = .Settings { at: row }
         }
     }
 }

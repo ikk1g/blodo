@@ -1,0 +1,377 @@
+namespace explorer
+
+/// A line for each setting, as the file has them.
+priv fn settled(s: Settings) -> str {
+    let tongue = if s.tongue is .Some(t) { "${t}" } else { "-" }
+    "${s.theme} $tongue ${s.resume} '${s.folder.to_str_lossy()}' ${s.single} ${s.hidden} ${s.sort.word()}"
+}
+
+priv fn raw(text: str) -> Vec<u8> {
+    let bytes: [u8] = text
+    bytes.to_vec()
+}
+
+test "a file that says nothing, or nothing that makes sense, changes nothing" {
+    let plain = settled(Settings {})
+    assert plain == "Theme.Dark - false '' false false name"
+    for text in ["", "\n\n", "theme", "theme =", "theme = blue\nlanguage = xx", "= dark", "# theme = light", "other = light", "\u{0}\u{1}==\n[", "Theme = light"] {
+        assert settled(settings_in(text)) == plain
+    }
+    assert settled(settings_in(b"\xFF\xFE= \xFF\ntheme \xFF= light")) == plain
+}
+
+test "a file says what was chosen, however it is spaced" {
+    assert settled(settings_in("theme = light\nlanguage = es\n")) == "Theme.Light Tongue.Spanish false '' false false name"
+    assert settled(settings_in("  start=last \r\n\tclick\t=\tsingle\r\nhidden=yes\r\nfolder = file:///a%20b/%C3%B1%0A\r\nsort=time down")) == "Theme.Dark - true '/a b/ñ\n' true true time down"
+    // The last one counts, and a line that is wrong does not take the others with it.
+    assert settled(settings_in("theme = light\ntheme = dark\nlanguage\nlanguage = es\nsort = up\nfolder = nowhere")) == "Theme.Dark Tongue.Spanish false '' false false name"
+}
+
+test "a folder and an order come back from the file as they were written" {
+    for by in [Column.Name, Column.Size, Column.Time] { for down in [false, true] {
+        let sort = Sort { by, down }
+        assert settings_in(with_value("", "sort", sort.word()).view_of()).sort == sort
+    } }
+    let names: Vec<std.bytes.Bytes> = [bytes_of(b"/"), bytes_of(b"/a b/100%"), bytes_of(b"/\n\r = [x]"), bytes_of(b"/\xFF\xE9 # y")]
+    for name in names {
+        let path = std.path.OsPath.from_bytes(name.view_of())
+        assert settings_in(with_value("theme = dark", "folder", address_of(path)).view_of()).folder == path
+    }
+    // The trash has no address, and then it starts in the home folder.
+    assert settings_in(with_value("folder = file:///a", "folder", address_of(std.path.OsPath.new())).view_of()).folder.is_empty()
+}
+
+test "every choice comes back from the file as it was written" {
+    for k in KNOBS {
+        let words = k.words()
+        assert words.len() >= 2u64 && words.len() == k.labels(ENGLISH).len()
+        for i in 0u64..words.len() {
+            let want = Settings {}
+            want.set(k, i)
+            assert settled(settings_in(with_value("", k.key(), words[i]).view_of())) == settled(want)
+        }
+    }
+}
+
+test "changing a value leaves the rest of the file alone" {
+    let was = "# mine\ntheme = dark\n\nfuture = 1 # who knows\nlanguage = es"
+    assert with_value(was, "theme", "light").view_range(0u64, 21u64).to_vec() == b"# mine\ntheme = light\n".to_vec()
+    let now = with_value(was, "theme", "light")
+    assert shown_name(now.view_of()) == "# mine\ntheme = light\n\nfuture = 1 # who knows\nlanguage = es"
+    // A new one goes last, also when the last line has no end.
+    assert shown_name(with_value(was, "sort", "size").view_of()) == "$was\nsort = size\n"
+    assert shown_name(with_value("", "theme", "light").view_of()) == "theme = light\n"
+    // Said twice, it stays once.
+    assert shown_name(with_value("theme = dark\nx = 1\n theme=light\n", "theme", "system").view_of()) == "theme = system\nx = 1\n"
+    // Bytes that are not text are not lost either.
+    assert std.bytes.eq(with_value(b"# \xFF\xE9\ntheme = dark", "theme", "light").view_of(), b"# \xFF\xE9\ntheme = light\n")
+}
+
+test "a value is looked for in its section" {
+    let text = "a = 0\n[Colors:Window]\nBackgroundNormal=1,2,3\n[Colors:Window][Inactive]\nBackgroundNormal=9,9,9\n[Colors:View]\na=5\n"
+    assert shown_name(value_in(text, "Colors:Window", "BackgroundNormal") ?? b"") == "1,2,3"
+    assert value_in(text, "Colors:Window", "a") is .None
+    assert shown_name(value_in(text, "Colors:View", "a") ?? b"") == "5"
+    assert value_in(text, "Colors", "a") is .None
+    assert shown_name(value_in(text, "", "a") ?? b"") == "5"
+}
+
+test "the desktop is light when its windows are" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys } {
+        let tmp = std.r#test.TempDir.with_prefix("explorer-colores")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let config = std.path.OsPath.from_str(root)
+        // Nobody says, so it is as dark as this program is.
+        assert !desktop_is_light(config)
+        std.sys.Fs.create_dir("$root/gtk-3.0")?
+        std.sys.Fs.write("$root/gtk-3.0/settings.ini", b"[Settings]\ngtk-application-prefer-dark-theme=false\n")?
+        assert desktop_is_light(config)
+        std.sys.Fs.write("$root/gtk-3.0/settings.ini", b"[Settings]\ngtk-application-prefer-dark-theme=1\n")?
+        assert !desktop_is_light(config)
+        // KDE counts for more.
+        std.sys.Fs.create_dir("$root/kdedefaults")?
+        std.sys.Fs.write("$root/kdedefaults/kdeglobals", b"[General]\nColorScheme=BreezeLight\n")?
+        assert desktop_is_light(config)
+        std.sys.Fs.write("$root/kdeglobals", b"[General]\nColorScheme=BreezeDark\n")?
+        assert !desktop_is_light(config)
+        for (colour, light) in [("239,240,241", true), ("32,35,38", false), ("128,128,128", true), ("255,255,255,255", true), ("0,0,0,255", false)] {
+            std.sys.Fs.write("$root/kdeglobals", raw("[General]\nColorScheme=BreezeDark\n[Colors:Window]\nBackgroundNormal=$colour\n"))?
+            assert desktop_is_light(config) == light
+        }
+        // What is not a colour is not believed.
+        for colour in ["", "#ffffff", "1,2", "999999999999999999999999,1,1", "a,b,c"] {
+            std.sys.Fs.write("$root/kdeglobals", raw("[General]\nColorScheme=BreezeDark\n[Colors:Window]\nBackgroundNormal=$colour\n"))?
+            assert !desktop_is_light(config)
+        }
+    }
+}
+
+test "what is chosen gets to the file, and only that" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys } {
+        let tmp = std.r#test.TempDir.with_prefix("explorer-ajustes")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        // Not even the folder for the settings is there.
+        let config = std.path.OsPath.from_str("$root/config")
+        let file = "$root/config/explorer/settings.conf"
+        keep_values(config, [("theme", "light"), ("language", "es")])?
+        assert std.sys.Fs.read_text(file)? == "theme = light\nlanguage = es\n"
+        std.sys.Fs.write(file, b"# mine\ntheme = light\n")?
+        let _ = Sys.fchmodat(FROM_CWD, c_path(file).view_of(), 0o640u32, 0)?
+        keep_values(config, [("theme", "system")])?
+        assert std.sys.Fs.read_text(file)? == "# mine\ntheme = system\n"
+        assert look(file, false) is .Some(st) && (st.mode & 0o777u16) == 0o640u16
+        // Nothing is left beside it.
+        assert std.os.list_dir("$root/config/explorer")?.len() == 1u64
+
+        // A link leads where it did, and what it leads to is what changes.
+        std.sys.Fs.create_dir("$root/dotfiles")?
+        std.sys.Fs.rename(file, "$root/dotfiles/explorer.conf")?
+        let _ = Sys.symlinkat(c_path(b"../../dotfiles/explorer.conf").view_of(), FROM_CWD, c_path(file).view_of())?
+        keep_values(config, [("language", "en")])?
+        assert std.sys.Fs.read_text("$root/dotfiles/explorer.conf")? == "# mine\ntheme = system\nlanguage = en\n"
+        assert look(file, false) is .Some(st) && (st.mode & 0o170000u16) == 0o120000u16
+        // One that leads nowhere yet gets its file.
+        std.sys.Fs.rename("$root/dotfiles/explorer.conf", "$root/dotfiles/old")?
+        keep_values(config, [("theme", "dark")])?
+        assert std.sys.Fs.read_text("$root/dotfiles/explorer.conf")? == "theme = dark\n"
+
+        // A folder nobody can write in, and a file nobody can read, are left as they are.
+        let _ = Sys.unlink(c_path(file).view_of())?
+        std.sys.Fs.write(file, b"theme = light\n")?
+        let _ = Sys.fchmodat(FROM_CWD, c_path(file).view_of(), 0u32, 0)?
+        let code = try { keep_values(config, [("theme", "dark")])?; 0 } catch { std.os.Errno { code } => code }
+        assert code == std.os.EACCES
+        let _ = Sys.fchmodat(FROM_CWD, c_path(file).view_of(), 0o600u32, 0)?
+        assert std.sys.Fs.read_text(file)? == "theme = light\n"
+    }
+}
+
+test "the newest choice wins, whoever writes it" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, Wake, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("explorer-prisa")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let l = Line.new(at(root, "Trash"))
+        defer Line.release(move l)
+        l.config = std.path.OsPath.from_str(root)
+        let file = "$root/explorer/settings.conf"
+        scope {
+            let one = fork { reader(l) }
+            let two = fork { reader(l) }
+            let three = fork { reader(l) }
+            defer {
+                l.hang_up()
+                one.join_ok()
+                two.join_ok()
+                three.join_ok()
+            }
+            for round in 0u64..20u64 {
+                for i in 0u64..12u64 {
+                    l.keep("theme", if i % 2u64 == 0u64 { "dark" } else { "light" })
+                    l.keep("round", "$round.$i")
+                }
+                // As at the end, when nobody else is going to do it.
+                assert l.write_kept() == 0
+                assert std.sys.Fs.read_text(file)? == "theme = light\nround = $round.11\n"
+            }
+        }
+        // Without a place for them they are kept nowhere, and that is not a failure.
+        l.config = std.path.OsPath.new()
+        l.keep("theme", "dark")
+        assert l.write_kept() == 0
+        assert std.sys.Fs.read_text(file)? == "theme = light\nround = 19.11\n"
+    }
+}
+
+test "the window hears when the desktop changes its colours" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, Wake, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("explorer-dia")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let l = Line.new(at(root, "Trash"))
+        defer Line.release(move l)
+        l.config = std.path.OsPath.from_str(root)
+        let a = App.new(l.config, at(root, "Trash"))
+        a.choose(.Theme, 2u64)
+        assert wishes(mut a) == "ajusta theme = system, mira los colores"
+        assert !a.light()
+        for (colour, light) in [("239,240,241", true), ("32,35,38", false), ("239,240,241", true)] {
+            // As KDE does it: another file takes its place.
+            std.sys.Fs.write("$root/kdeglobals.new", raw("[Colors:Window]\nBackgroundNormal=$colour\n"))?
+            std.sys.Fs.rename("$root/kdeglobals.new", "$root/kdeglobals")?
+            if a.day_watch >= 0 {
+                a.changed(l.changed())
+                assert std.text.starts_with(wishes(mut a), "mira los colores")
+            }
+            l.tell_colours()
+            assert a.hear(hear(l))
+            assert a.light() == light && a.day_watch >= 0
+            // Asking for it is not a change.
+            a.wants.clear()
+            a.changed(l.changed())
+            assert wishes(mut a) == ""
+        }
+        // Written in place, too.
+        std.sys.Fs.write("$root/kdeglobals", b"[Colors:Window]\nBackgroundNormal=1,1,1\n")?
+        a.changed(l.changed())
+        assert std.text.starts_with(wishes(mut a), "mira los colores")
+        // Another theme stops looking.
+        let watch = a.day_watch
+        a.choose(.Theme, 0u64)
+        assert wishes(mut a) == "ajusta theme = dark, olvida $watch"
+        // An answer that comes late changes nothing and leaves no watch behind.
+        assert !a.hear(.Colours { light: true, watch: 7 })
+        assert wishes(mut a) == "olvida 7"
+        assert !a.light() && a.day_watch == -1
+    }
+}
+
+test "choosing in the card shows at once" {
+    let a = opened(["uno"])
+    assert a.look().paper == DARK.paper
+    a.key(.Char { ch: 44u32 }, ui.Mods { cmd: true })
+    assert a.mode is .Settings { at } && at == 0u64
+    assert a.focus is .Over
+    // To the right: light, like the desktop, and round to dark again.
+    a.key(.Right, ui.Mods {})
+    assert a.look().paper == LIGHT.paper
+    a.key(.Right, ui.Mods {})
+    a.key(.Right, ui.Mods {})
+    assert a.settings.theme is .Dark
+    a.key(.Left, ui.Mods {})
+    assert a.settings.theme is .System
+    a.wants.clear()
+    a.key(.Down, ui.Mods {})
+    assert a.t.settings == "ajustes"
+    a.key(.Left, ui.Mods {})
+    assert a.t.settings == "settings" && a.tongue == .English
+    assert wishes(mut a) == "ajusta language = en"
+    // Round the rows, both ways.
+    for _k in 1u64..KNOBS.len() { a.key(.Down, ui.Mods {}) }
+    assert a.mode is .Settings { at } && at == 0u64
+    a.key(.Up, ui.Mods {})
+    assert a.mode is .Settings { at } && at == KNOBS.len() - 1u64
+    a.key(.Escape, ui.Mods {})
+    assert a.mode is .Browse && a.focus is .List
+    // What is selected in the list is still there.
+    a.take(.Settings)
+    a.take(.Set { row: 0u64, to: 1u64 })
+    assert a.look().paper == LIGHT.paper && a.mode is .Settings { .. }
+    a.take(.Cancel)
+    assert a.mode is .Browse
+}
+
+test "hidden files and the order are remembered however they are changed" {
+    let a = opened([".oculto", "b", "aa"])
+    a.key(.Char { ch: 104u32 }, ui.Mods { cmd: true })
+    assert screen(a) == "aa b .oculto" || screen(a) == ".oculto aa b"
+    assert wishes(mut a) == "ajusta hidden = yes"
+    a.choose(.Hidden, 0u64)
+    assert screen(a) == "aa b"
+    assert wishes(mut a) == "ajusta hidden = no"
+    a.take(.SortBy { by: .Size })
+    assert screen(a) == "aa b"
+    a.take(.SortBy { by: .Size })
+    assert screen(a) == "b aa"
+    assert wishes(mut a) == "ajusta sort = size down, ajusta sort = size"
+}
+
+/// The middle of a row, from the top of the list.
+priv fn mid(row: u64) -> f32 { row.to_f32() * ROW + ROW / 2.0 }
+
+/// Presses a row and lets it go, for the time number `clicks` in a row.
+priv fn click_on(mut a: App, row: u64, clicks: u32) {
+    a.press(200.0, mid(row), .Left, clicks, ui.Mods {})
+    a.release(true)
+}
+
+test "one click opens when it is let go, and a drag or a second one does not" {
+    let a = opened(["carpeta/", "a.txt", "b.txt"])
+    click_on(mut a, 1u64, 1u32)
+    // Until it is chosen, one click only selects.
+    assert screen(a) == "carpeta [a.txt] b.txt" && wishes(mut a) == ""
+    a.choose(.Click, 1u64)
+    a.wants.clear()
+    a.press(200.0, mid(1u64), .Left, 1u32, ui.Mods {})
+    assert wishes(mut a) == ""
+    a.release(true)
+    assert wishes(mut a) == "abre /casa/a.txt"
+    // The second one of a double click.
+    click_on(mut a, 1u64, 2u32)
+    assert wishes(mut a) == ""
+    // A drag selects, also when it comes back to where it started.
+    a.press(200.0, mid(1u64), .Left, 1u32, ui.Mods {})
+    a.drag_to(mid(2u64))
+    a.drag_to(mid(1u64))
+    a.release(true)
+    assert wishes(mut a) == "" && screen(a) == "carpeta [a.txt] b.txt"
+    // The pointer went to another window.
+    a.press(200.0, mid(2u64), .Left, 1u32, ui.Mods {})
+    a.release(false)
+    a.release(true)
+    assert wishes(mut a) == ""
+    // This press is to be done with the name.
+    a.pick_only(1u64)
+    a.key(.F { n: 2u8 }, ui.Mods {})
+    assert a.mode is .Rename { .. }
+    click_on(mut a, 2u64, 1u32)
+    assert a.mode is .Browse && wishes(mut a) == "" && screen(a) == "carpeta a.txt [b.txt]"
+    // To select one by one there is still ctrl.
+    a.press(200.0, mid(1u64), .Left, 1u32, ui.Mods { cmd: true })
+    a.release(true)
+    assert wishes(mut a) == "" && screen(a) == "carpeta [a.txt] [b.txt]"
+    // The folder is being read since the press.
+    click_on(mut a, 0u64, 1u32)
+    assert wishes(mut a) == "adelanta /casa/carpeta, lee /casa/carpeta"
+}
+
+test "one click takes nothing out of the trash" {
+    let a = opened(["uno"])
+    a.choose(.Click, 1u64)
+    a.go(std.path.OsPath.new())
+    let _ = a.hear(.Folder { turn: a.turn, page: Page { path: std.path.OsPath.new(), roots: [path("/casa/Trash/files")], list: page_of("/x", ["viejo"]).list, whole: true }, watch: -1 })
+    a.wants.clear()
+    a.press(200.0, 5.0, .Left, 1u32, ui.Mods {})
+    a.release(true)
+    assert screen(a) == "[viejo]" && wishes(mut a) == ""
+    a.press(200.0, 5.0, .Left, 2u32, ui.Mods {})
+    assert wishes(mut a) == "recupera /casa/Trash/files/viejo"
+}
+
+test "when the folder of last time is gone it starts at home" {
+    let a = App.new(path("/casa"), path("/casa/Trash"))
+    a.adopt(settings_in("start = last\nfolder = file:///media/usb/fotos"), .Spanish)
+    a.go(a.settings.folder)
+    let _ = a.hear(.Failed { turn: a.turn, path: path("/media/usb/fotos"), code: std.os.ENOENT, watch: -1 })
+    assert wishes(mut a) == "lee /media/usb/fotos, lee /casa"
+    // If home is what is gone, whatever is above it.
+    let b = App.new(path("/casa"), path("/casa/Trash"))
+    b.adopt(settings_in("folder = file:///casa"), .Spanish)
+    b.go(path("/casa"))
+    let _ = b.hear(.Failed { turn: b.turn, path: path("/casa"), code: std.os.ENOENT, watch: -1 })
+    assert wishes(mut b) == "lee /casa, lee /"
+}
+
+test "each chip of the card is where it is drawn, in every language" {
+    let small = ui.Size { w: 480.0, h: 320.0 }
+    assert sheet_h() <= small.h && CARD_W <= small.w
+    for s in TONGUES {
+        let t = s.tongue.texts()
+        let rows = sheet_rows(t)
+        for i in 0u64..rows.len() {
+            assert letters(KNOBS[i].label(t)).to_f32() * ADVANCE + 24.0 < CHIPS_X
+            let mid = SHEET_TOP + i.to_f32() * SHEET_ROW + CHIP / 2.0
+            for k in 0u64..rows[i].len() {
+                let left = CHIPS_X + chip_x(rows[i], k)
+                assert left + chip_w(rows[i][k]) <= CARD_W - 24.0
+                assert sheet_spot(rows, left + 1.0, mid) == .Chip { row: i, to: k }
+                assert sheet_spot(rows, left + chip_w(rows[i][k]) - 1.0, mid) == .Chip { row: i, to: k }
+            }
+            assert sheet_spot(rows, 30.0, mid) == .Blank
+        }
+        assert sheet_spot(rows, CARD_W - 20.0, 20.0) == .Close
+        assert sheet_spot(rows, -1.0, 20.0) == .Outside && sheet_spot(rows, 20.0, sheet_h() + 1.0) == .Outside
+    }
+}

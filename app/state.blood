@@ -48,6 +48,8 @@ pub enum Want {
     Read
     /// Stops a job under way.
     Stop { id: u64 }
+    /// A setting for the file.
+    Keep { key: str, value: str }
 }
 
 /// A place in the history. `query` is what was being searched for in its subfolders.
@@ -110,6 +112,8 @@ pub enum Mode {
     Menu { x: f32, y: f32, items: Vec<Item>, at: u64 }
     /// Asking before what cannot be undone.
     Confirm { paths: Vec<std.path.OsPath>, yes: bool }
+    /// The card of the settings, with the keyboard on one of them.
+    Settings { at: u64 }
 }
 
 @derive(Copy, Eq)
@@ -134,6 +138,13 @@ pub struct App {
     wall: i64 = 0
     zone: Zone = Zone { since: [std.i64.MIN], offset: [0] }
     size: ui.Size = ui.Size { w: 1_180.0, h: 760.0 }
+    settings: Settings = Settings {}
+    /// The desktop has light windows, and the watch that says when that changes.
+    day: bool = false
+    day_watch: i32 = -1
+    tongue: Tongue = .English
+    /// Everything it says, in that language.
+    t: Texts = ENGLISH
     home: std.path.OsPath
     bin: std.path.OsPath
     places: Vec<Place> = []
@@ -158,8 +169,6 @@ pub struct App {
     anchor: u64 = NONE
     over: u64 = NONE
     over_since: u64 = 0u64
-    sort: Sort = Sort {}
-    hidden: bool = false
     query: ui.TextField = ui.TextField {}
     scroll: f64 = 0.0
     goal: f64 = 0.0
@@ -209,11 +218,19 @@ pub struct App {
     form: Form = .Zip
     focus: Focus = .Keep
     drag: Drag = .None
+    /// The row pressed that opens when it is let go, if one click is enough for that.
+    tap: u64 = NONE
     wants: Vec<Want> = []
 }
 
 pub fn App.new(home: std.path.OsPath, bin: std.path.OsPath) -> App {
     App { home: home.clone(), bin: bin.clone(), page: Page { path: home.clone(), roots: [home.clone()], list: Listing {} } }
+}
+
+/// Says everything in another language from now on.
+pub fn App.speak(mut a: App, tongue: Tongue) {
+    a.tongue = tongue
+    a.t = tongue.texts()
 }
 
 // Names
@@ -373,8 +390,8 @@ pub fn App.lay_out(mut a: App) {
     let had = a.entry_at(a.cursor)
     let mark = a.entry_at(a.anchor)
     // What a search found is all to be shown, in the order it came.
-    a.rows = if a.finds() { view_order(a.page.list, a.sort, true, "") } else { view_order(a.page.list, a.sort, a.hidden, a.query.value) }
-    a.whole = if a.finds() || a.query.value.len == 0u64 { a.rows.len() } else { in_view(a.page.list, a.hidden) }
+    a.rows = if a.finds() { view_order(a.page.list, a.settings.sort, true, "") } else { view_order(a.page.list, a.settings.sort, a.settings.hidden, a.query.value) }
+    a.whole = if a.finds() || a.query.value.len == 0u64 { a.rows.len() } else { in_view(a.page.list, a.settings.hidden) }
     a.cursor = a.row_of(had)
     a.anchor = a.row_of(mark)
     a.over = NONE
@@ -792,8 +809,20 @@ pub fn App.hear(mut a: App, move s: Said) -> bool {
             a.finished(id, move outcome)
             true
         }
-        .Trouble { text } => {
-            a.tell(text, true)
+        .Colours { light, watch } => {
+            // It may have stopped mattering meanwhile.
+            let on = a.settings.theme is .System
+            a.day = light
+            a.day_watch = watch
+            if !on { a.heed(-1) }
+            on
+        }
+        .NotKept { code } => {
+            a.tell(fill(a.t.cannot_keep, [a.t.reason(code)]), true)
+            true
+        }
+        .NotStarted { path } => {
+            a.tell(if path is .Some(p) { fill(a.t.cannot_start, [shown_name(leaf(p))]) } else { a.t.cannot_terminal.clone() }, true)
             true
         }
     }
@@ -822,20 +851,22 @@ priv fn App.turned_away(mut a: App, path: std.path.OsPath, code: i32) {
             a.travel(Trip { path: parent_of(path), name: bytes_of(leaf(path)) })
             return
         }
-        a.tell("no se pudo abrir ${shown_name(leaf(path))}: ${reason(code)}", true)
+        a.tell(fill(a.t.cannot_open, [shown_name(leaf(path)), a.t.reason(code)]), true)
         if t.step is .Back { let _ = a.back.try_pop() }
         if t.step is .Ahead { let _ = a.ahead.try_pop() }
-        // There has to be something to show at the start.
-        if !a.opened { a.travel(Trip { path: if up { parent_of(path) } else { std.path.OsPath.from_str("/") } }) }
+        // There has to be something to show at the start. The folder of last time may be in a disk that
+        // is not here, and then nothing near it is of any use.
+        if !a.opened { a.travel(Trip { path: if path == a.settings.folder && path != a.home { a.home.clone() } else if up { parent_of(path) } else { std.path.OsPath.from_str("/") } }) }
         return
     }
-    a.tell("${shown_name(leaf(path))}: ${reason(code)}", true)
+    a.tell("${shown_name(leaf(path))}: ${a.t.reason(code)}", true)
     // The folder on screen went away: the nearest one that is still there takes its place.
     if (code == std.os.ENOENT || code == std.os.ENOTDIR || code == STALE) && up { a.travel(Trip { path: parent_of(path) }) }
 }
 
 /// The disk says these watched folders changed. -1 means it lost count.
 pub fn App.changed(mut a: App, watches: Vec<i32>) {
+    if a.day_watch >= 0 && (watches.contains(a.day_watch) || watches.contains(-1)) { a.wants.push(.Ask { what: .Colours }) }
     if a.waiting { for w in watches { if !a.early.contains(w) { a.early.push(w) } } }
     if a.watch < 0 || !(watches.contains(a.watch) || watches.contains(-1)) { return }
     // A folder slow to read is not read again and again.
@@ -897,6 +928,7 @@ pub fn App.start(mut a: App, move job: Job, errand: Errand) {
     a.jobs += 1u64
     a.errands.push(Errand { id: a.jobs, began: a.now, what: job.doing(), ..errand })
     let task = Task.new(a.jobs, std.bytes.Bytes.new(), move job)
+    task.tongue = a.tongue
     task.claim.net = a.server_of(task.claim.touch)
     a.wants.push(.Do { task: move task })
 }

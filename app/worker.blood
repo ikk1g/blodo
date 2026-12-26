@@ -19,6 +19,10 @@ pub enum Ask {
     DiskBin { turn: u64, top: std.path.OsPath }
     /// What the links `at` of a folder, which lead to a server, point to.
     Links { turn: u64, at: Vec<u32>, paths: Vec<std.path.OsPath> }
+    /// Whether the desktop has light windows.
+    Colours
+    /// Writes the settings that were chosen.
+    Keep
 }
 
 pub enum Said {
@@ -45,8 +49,12 @@ pub enum Said {
     /// Details of results. `last` says that no more are missing.
     Looked { quest: u64, at: Vec<u32>, meta: Vec<Meta>, last: bool }
     Done { id: u64, outcome: Outcome }
-    /// Something the user should know.
-    Trouble { text: str }
+    /// A file no program opened, or no terminal when there is no file.
+    NotStarted { path: Option<std.path.OsPath> }
+    /// `watch` sees the next change, if there is one.
+    Colours { light: bool, watch: i32 }
+    /// Why the settings could not be written.
+    NotKept { code: i32 }
 }
 
 /// A folder as it was read.
@@ -58,8 +66,6 @@ pub struct Page {
     list: Listing
     /// How long reading all of it took, in nanoseconds.
     took: u64 = 0u64
-    /// How long it took to have a list to show.
-    shown: u64 = 0u64
     /// It has every detail.
     whole: bool = false
 }
@@ -108,6 +114,11 @@ pub struct Line {
     mounts: i32
     /// The user's own trash.
     bin: std.path.OsPath
+    /// The folder where programs keep their settings. Without one nothing is kept.
+    config: std.path.OsPath = std.path.OsPath.new()
+    /// Settings chosen and not written yet, the newest of each, and the turn to write them.
+    kept: std.sync.Mutex<Vec<(str, str)>>
+    pen: std.sync.Mutex<bool>
 }
 
 pub const WAKE_EVENT: u64 = 0x4002u64
@@ -136,6 +147,8 @@ pub fn Line.new(move bin: std.path.OsPath) -> Line needs { Sys, std.os.Libc } {
         notify
         mounts
         bin
+        kept: std.sync.Mutex.new<Vec<(str, str)>>([])
+        pen: std.sync.Mutex.new(true)
     }
 }
 
@@ -152,7 +165,9 @@ pub fn Line.hang_up(l: Line) {
 }
 
 pub fn Line.release(move l: Line) {
-    let Line { asks, tasks, jobs, shop, said, finds, far_finds, near, nets, post, bell, .. } = move l
+    let Line { asks, tasks, jobs, shop, said, finds, far_finds, near, nets, post, bell, kept, pen, .. } = move l
+    let _ = std.sync.Mutex.into_inner(move kept)
+    let _ = std.sync.Mutex.into_inner(move pen)
     let _ = std.sync.Mutex.into_inner(move shop)
     std.sync.Channel.release(move tasks)
     let _ = std.sync.Mutex.into_inner(move near)
@@ -227,6 +242,7 @@ pub fn reader(l: Line) needs { Sys, Wake, std.os.Libc, std.tasks.Tasks, std.sys.
         let net: Option<u64> = match ask {
             .Folder { path, .. } | .Ahead { path } | .Open { path } | .Terminal { path } => far_net(path, nets)
             .Bin { own, .. } => far_net(own, nets)
+            .Colours | .Keep => far_net(l.config, nets)
             _ => .None
         }
         if net is .Some(n) {
@@ -253,17 +269,22 @@ fn Line.answer(l: Line, move ask: Ask, far: bool) needs { Sys, Wake, std.os.Libc
             for path in away { l.write_to(path.view_of(), .Weigh { path: path.clone() }) }
         }
         .Open { path } => {
-            if !open_with_desktop(path) { l.say(.Trouble { text: "no se pudo abrir ${shown_name(leaf(path))}" }) }
+            if !open_with_desktop(path) { l.say(.NotStarted { path: .Some(path.clone()) }) }
         }
         .Terminal { path } => {
-            if !open_terminal(path) { l.say(.Trouble { text: "no se pudo abrir una terminal aquí" }) }
+            if !open_terminal(path) { l.say(.NotStarted { path: .None }) }
         }
         .Weigh { path } => l.say(.Weighed { path: path.clone(), space: fullness(path) })
+        .Colours => l.tell_colours()
+        .Keep => {
+            let code = l.write_kept()
+            if code != 0 { l.say(.NotKept { code }) }
+        }
         .DiskBin { turn, top } => {
             for root in disk_bins(top) {
                 let began = std.perf.now_ns()
                 let list = read_one_bin(l, turn, root, true)
-                if l.turn.load(.Relaxed) == turn { l.say(.MoreBin { turn, page: page_of_one(root, move list, began, 0u64) }) }
+                if l.turn.load(.Relaxed) == turn { l.say(.MoreBin { turn, page: page_of_one(root, move list, began) }) }
             }
         }
         .Links { turn, at, paths } => {
@@ -330,9 +351,9 @@ priv fn read_folder(l: Line, turn: u64, path: std.path.OsPath, far: bool) needs 
         defer std.os.DirFd.close_quiet(move dir)
         let list = read_names(dir, { => l.turn.load(.Relaxed) <= turn })?
         list.guard = l.guard(dir, far)
-        if read_details(l, turn, began, mut list, dir, path, std.u64.MAX) is .Some(shown) {
+        if read_details(l, turn, began, mut list, dir, path, std.u64.MAX) {
             let links: Option<Listing> = if list.guard.nets.len() > 0u64 && list.far_links().len() > 0u64 { .Some(list.clone()) } else { .None }
-            l.say(.Folder { turn, page: page_of_one(path, move list, began, shown), watch })
+            l.say(.Folder { turn, page: page_of_one(path, move list, began), watch })
             if links is .Some(names) { l.ask_links(turn, path, names) }
         } else { l.say(.Dropped { watch }) }
         0
@@ -340,33 +361,38 @@ priv fn read_folder(l: Line, turn: u64, path: std.path.OsPath, far: bool) needs 
     if code != 0 { l.say(.Failed { turn, path: path.clone(), code, watch }) }
 }
 
-priv fn page_of_one(path: std.path.OsPath, move list: Listing, began: u64, shown: u64) -> Page {
-    Page { path: path.clone(), roots: [path.clone()], list: move list, took: std.perf.now_ns() - began, shown, whole: true }
+priv fn page_of_one(path: std.path.OsPath, move list: Listing, began: u64) -> Page {
+    Page { path: path.clone(), roots: [path.clone()], list: move list, took: std.perf.now_ns() - began, whole: true }
 }
 
 /// Fills in the sizes and dates and sorts. The system usually has them in memory. When the disk
 /// has to be read, the names go to the window first, then the details of the rows on screen, and
 /// then the rest in the order the disk keeps them. The names are only told if `path` is not empty.
-/// Returns how long it took to have a list to show, or nothing if it was given up: the question
-/// got old, or the clock says `until`.
-priv fn read_details(l: Line, turn: u64, began: u64, mut list: Listing, dir: std.os.DirFd, path: std.path.OsPath, until: u64) -> Option<u64>
+/// False if it was given up: the question got old, or the clock says `until`.
+priv fn read_details(l: Line, turn: u64, began: u64, mut list: Listing, dir: std.os.DirFd, path: std.path.OsPath, until: u64) -> bool
     needs { Sys, Wake, std.os.Libc, std.tasks.Tasks }
 {
     let n = list.len()
     let step = if n < STAT_PARALLEL_MIN { STEP_ALONE } else { STEP }
-    let shown: u64 = 0u64
+    let told = false
     let quick = true
     let at: u64 = 0u64
     while at < n && quick {
-        if l.turn.load(.Relaxed) > turn { return .None }
-        if shown == 0u64 && !path.is_empty() && std.perf.now_ns() - began > NAMES_AFTER { shown = l.tell_names(turn, began, mut list, dir, path) }
+        if l.turn.load(.Relaxed) > turn { return false }
+        if !told && !path.is_empty() && std.perf.now_ns() - began > NAMES_AFTER {
+            l.tell_names(turn, began, mut list, dir, path)
+            told = true
+        }
         let to = std.num.min(at + step, n)
         quick = list.stat_quick(dir, at, to, l.pace)
         at = to
     }
     if !quick {
-        let early = shown > 0u64
-        if !early && !path.is_empty() { shown = l.tell_names(turn, began, mut list, dir, path) }
+        let early = told
+        if !early && !path.is_empty() {
+            l.tell_names(turn, began, mut list, dir, path)
+            told = true
+        }
         let left = list.missing()
         if early {
             // What came between the names and here.
@@ -374,11 +400,11 @@ priv fn read_details(l: Line, turn: u64, began: u64, mut list: Listing, dir: std
             for i in 0u64..at { if list.meta[i].known { got.push(i.to_u32()) } }
             l.tell_details(turn, list, got)
         }
-        if !l.read_slowly(turn, mut list, dir, left, !path.is_empty(), until) { return .None }
+        if !l.read_slowly(turn, mut list, dir, left, !path.is_empty(), until) { return false }
     }
-    if shown == 0u64 || !list.order_holds() { list.sort_par() }
+    if !told || !list.order_holds() { list.sort_par() }
     list.spot = []
-    .Some(if shown > 0u64 { shown } else { std.perf.now_ns() - began })
+    true
 }
 
 /// Reads the details of the entries `left`, in that order. Between one step and the next it sees
@@ -420,19 +446,16 @@ priv fn Line.read_slowly(l: Line, turn: u64, mut list: Listing, dir: std.os.DirF
     true
 }
 
-/// Says the names, sorted. Returns how long that took since `began`.
-priv fn Line.tell_names(l: Line, turn: u64, began: u64, mut list: Listing, dir: std.os.DirFd, path: std.path.OsPath) -> u64
+/// Says the names, sorted.
+priv fn Line.tell_names(l: Line, turn: u64, began: u64, mut list: Listing, dir: std.os.DirFd, path: std.path.OsPath)
     needs { Sys, Wake, std.os.Libc, std.tasks.Tasks }
 {
     list.stat_links(dir, std.perf.now_ns() + LINKS_FOR)
     list.sort_par()
-    let page = page_of_one(path, list.clone(), began, 0u64)
+    let page = page_of_one(path, list.clone(), began)
     page.list.spot = []
-    page.shown = page.took
     page.whole = false
-    let shown = page.took
     l.say(.Names { turn, page: move page })
-    shown
 }
 
 priv fn Line.tell_details(l: Line, turn: u64, list: Listing, at: Vec<u32>) needs { Wake } {
@@ -463,8 +486,8 @@ priv fn read_ahead(l: Line, path: std.path.OsPath) needs { Sys, Wake, std.os.Lib
         defer std.os.DirFd.close_quiet(move dir)
         let list = read_names(dir, { => l.turn.load(.Relaxed) <= turn })?
         list.guard = l.guard(dir, false)
-        if read_details(l, turn, began, mut list, dir, std.path.OsPath.new(), began + AHEAD_FOR) is .Some(shown) {
-            l.say(.Ahead { page: page_of_one(path, move list, began, shown) })
+        if read_details(l, turn, began, mut list, dir, std.path.OsPath.new(), began + AHEAD_FOR) {
+            l.say(.Ahead { page: page_of_one(path, move list, began) })
         }
         true
     } catch { _ => false }
@@ -482,7 +505,6 @@ priv fn read_bin(l: Line, turn: u64, own: std.path.OsPath, far: bool) needs { Sy
     }
     page.list.sort_par()
     page.took = std.perf.now_ns() - began
-    page.shown = page.took
     l.say(.Folder { turn, page: move page, watch: -1 })
     for d in disks { if d.far { l.write_to(d.path.view_of(), .DiskBin { turn, top: d.path.clone() }) } }
 }

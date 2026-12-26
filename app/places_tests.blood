@@ -22,7 +22,7 @@ test "only disks and network folders are shown, once each" {
 test "user folders come from the file, or from their usual names" {
     let list = user_dirs("# nota\nXDG_DOWNLOAD_DIR=\"$$HOME/Bajadas\"\nXDG_MUSIC_DIR=\"/mnt/ssd/Música\"\n", "/home/ana")
     let out = ""
-    for p in list { out.push("${p.label}=${p.path.to_str_lossy()} ") }
+    for p in list { out.push("${p.label(SPANISH)}=${p.path.to_str_lossy()} ") }
     assert out == "escritorio=/home/ana/Desktop descargas=/home/ana/Bajadas documentos=/home/ana/Documents imágenes=/home/ana/Pictures música=/mnt/ssd/Música vídeos=/home/ana/Videos proyectos=/home/ana/Projects "
 }
 
@@ -30,7 +30,7 @@ test "this machine has a system disk that is neither empty nor overfull" {
     provide { std.sys.Host, std.os.Libc, Sys } {
         let all = drives(mount_table().view_of())
         assert all.len() >= 1u64
-        assert all[0u64].label == "sistema"
+        assert all[0u64].label(SPANISH) == "sistema"
         for d in all { assert d.fill() > 0.0 && d.fill() <= 1.0 }
     }
 }

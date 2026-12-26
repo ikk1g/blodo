@@ -16,6 +16,7 @@ Package {
             "blood_linux_files_read"
             "blood_linux_stage_files"
             "blood_linux_title_colors"
+            "blood_linux_title_recolor"
             "blood_linux_window_icon"
             "blood_ui_post_event"
             "fchmodat"

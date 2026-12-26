@@ -14,6 +14,7 @@ uint64_t blood_linux_layer_active(uint64_t handle) {
     return 0;
 }
 void blood_linux_title_colors(const char *path) { (void)path; }
+void blood_linux_title_recolor(uint64_t handle) { (void)handle; }
 void blood_linux_stage_files(const uint8_t *list, uint64_t list_len, const uint8_t *gnome, uint64_t gnome_len) {
     (void)list; (void)list_len; (void)gnome; (void)gnome_len;
 }

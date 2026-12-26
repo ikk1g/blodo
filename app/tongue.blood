@@ -1,0 +1,367 @@
+/// The languages the window speaks. Each is a `Texts` with every text there is, so one that lacks any
+/// does not compile. To add another: a file like `english.blood`, a case in `Tongue` and a line in
+/// `TONGUES`.
+namespace explorer
+
+@derive(Copy, Eq, Show)
+pub enum Tongue { English, Spanish }
+
+pub struct Spoken { tongue: Tongue, code: str, name: str }
+
+/// Every language, with its code and what it calls itself.
+pub const TONGUES: [Spoken; 2] = [
+    Spoken { tongue: .English, code: "en", name: "english" }
+    Spoken { tongue: .Spanish, code: "es", name: "español" }
+]
+
+pub fn Tongue.texts(t: Tongue) -> Texts { match t { .English => ENGLISH, .Spanish => SPANISH } }
+
+/// The language a code is for, as in "es" or "es_ES.UTF-8".
+pub fn tongue_of(code: str) -> Option<Tongue> {
+    let raw: [u8] = code
+    for s in TONGUES {
+        let n = s.code.len
+        if std.text.starts_with(code, s.code) && (raw.len == n || raw[n] == '_' || raw[n] == '.' || raw[n] == '@' || raw[n] == '-') { return .Some(s.tongue) }
+    }
+    .None
+}
+
+/// The language of the desktop, or English when it is one that is not here.
+pub fn system_tongue() -> Tongue needs { std.sys.Env } {
+    // The first of these that says anything is the one that counts.
+    for name in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if std.sys.Env.var(name) is .Some(code) && code.len > 0u64 { return tongue_of(code) ?? .English }
+    }
+    .English
+}
+
+/// What one of something is called, and what several.
+@derive(std.Json)
+pub struct Noun { one: str, many: str }
+
+/// Everything the window says, but for the names of files. `{0}`, `{1}`… stand for what `fill` puts
+/// there.
+@derive(std.Json)
+pub struct Texts {
+    // Numbers and dates
+
+    /// What goes before the decimals.
+    point: str
+    /// What goes between the thousands, in numbers from `group_from` on.
+    group: str
+    group_from: u64
+    /// The twelve of them, in few letters.
+    months: str
+    today: str
+    yesterday: str
+
+    // Keys, as the menu calls them
+
+    key_enter: str
+    key_shift: str
+    key_delete: str
+
+    // The side bar
+
+    home: str
+    desktop: str
+    downloads: str
+    documents: str
+    pictures: str
+    music: str
+    videos: str
+    projects: str
+    bin: str
+    system: str
+    /// 0: how much.
+    free: str
+    silent: str
+
+    // The bar at the top and the names of the columns
+
+    path_hint: str
+    filter_hint: str
+    deep_hint: str
+    name: str
+    size: str
+    time: str
+    thrown: str
+    /// The title of a search. 0: what, 1: the folder.
+    found_in: str
+
+    // An empty list: what it is, and what to do about it
+
+    none_found: str
+    none_found_how: str
+    searching: str
+    /// 0: how many `seen`.
+    searching_how: str
+    seen: Noun
+    no_match: str
+    no_match_how: str
+    bin_no_match_how: str
+    bin_empty: str
+    bin_empty_how: str
+    all_hidden: str
+    /// 0: how many `hidden`.
+    all_hidden_how: str
+    hidden: Noun
+    empty: str
+    empty_how: str
+
+    // The foot
+
+    item: Noun
+    file: Noun
+    picked: Noun
+    /// 0: some of 1.
+    some_of: str
+    /// 0: the folder, or `the_bin`.
+    reading: str
+    late: str
+    the_bin: str
+    undo: str
+    stop: str
+    this_folder: str
+    subfolders: str
+    copying: str
+    moving: str
+    packing: str
+    unpacking: str
+    working: str
+    sealing: str
+    /// 0: how many so far.
+    erasing: str
+    /// 0: what is being done, 1: how much is done, 2: how much there is.
+    progress: str
+    /// 0: the first job, 1: how many `task` behind it.
+    and_more: str
+    task: Noun
+
+    // A search
+
+    /// 0: how many names.
+    hunt_ask: str
+    hunt_reading: str
+    hunt_starting: str
+    found: Noun
+    /// 0: how many `found`, 1: how many names, 2: how many show.
+    found_so_far: str
+    found_best: str
+    found_all: str
+
+    // The menu
+
+    open: str
+    unpack_here: str
+    unpack_there: str
+    reveal: str
+    copy: str
+    cut: str
+    paste: str
+    rename: str
+    pack: str
+    copy_path: str
+    new_folder: str
+    terminal: str
+    throw: str
+    restore: str
+    erase: str
+    erase_all: str
+
+    // The question before erasing
+
+    /// 0: the name, or how many `item`.
+    erase_ask: str
+    erase_warn: str
+    erase_yes: str
+    cancel: str
+
+    // Compressing
+
+    /// 0: the name, or how many `item`.
+    pack_what: str
+    pack_yes: str
+    pack_name: str
+    zip_how: str
+    zst_how: str
+    gz_how: str
+    xz_how: str
+    tar_how: str
+    pack_again: str
+    not_packed: str
+    not_all_packed: str
+
+    // The settings
+
+    settings: str
+    theme: str
+    dark: str
+    light: str
+    /// The same as the desktop.
+    as_system: str
+    language: str
+    /// The folder to start in: `home` or this.
+    start: str
+    last_folder: str
+    /// How many clicks open something.
+    click: str
+    two_clicks: str
+    one_click: str
+    hidden_files: str
+    hide: str
+    show: str
+
+    // What a key just did
+
+    /// 0: the name, or how many `file`.
+    opening: str
+    /// 0: how many `item`.
+    to_move: str
+    to_copy: str
+    path_copied: str
+    nothing_to_paste: str
+    nothing_to_undo: str
+    hidden_on: str
+    hidden_off: str
+
+    // Why something cannot be. These come after a name and a colon, or alone.
+
+    no_access: str
+    gone: str
+    taken: str
+    disk_full: str
+    read_only: str
+    long_name: str
+    not_empty: str
+    in_use: str
+    odd_name: str
+    no_folder: str
+    disk_failed: str
+    link_loop: str
+    mounted_inside: str
+    too_big: str
+    changed: str
+    damaged: str
+    locked: str
+    leads_out: str
+    /// 0: the program.
+    no_program: str
+    bin_disk_full: str
+    write_name: str
+    slash_name: str
+    kept_name: str
+
+    // What went wrong. 0: the name, 1: why.
+
+    cannot_open: str
+    /// 0: the name.
+    cannot_start: str
+    cannot_terminal: str
+    /// 0: why.
+    cannot_rename: str
+    cannot_make: str
+    cannot_undo: str
+    cannot_pack: str
+    cannot_move: str
+    cannot_copy: str
+    cannot_throw: str
+    cannot_restore: str
+    cannot_erase: str
+    cannot_undo_with: str
+    cannot_unpack: str
+    /// 0: why.
+    cannot_keep: str
+    /// 0: the name.
+    name_taken: str
+    too_many_named: str
+    is_gone: str
+    inside_itself: str
+    not_in_bin: str
+    not_erased: str
+    lost_origin: str
+    /// 0: how much it takes, 1: how much is free.
+    no_room: str
+    /// 0: why.
+    originals_stay: str
+    /// 0: the name, 1: `except`.
+    copied_in_part: str
+    /// 0: the name, 1: why.
+    copied_but_stays: str
+    copied_not_removed: str
+    has_special: str
+    changed_meanwhile: str
+    /// 0: why, 1: the name.
+    half_back: str
+    /// 0: `except`.
+    copy_incomplete: str
+    pack_odd_name: str
+    /// 0: `except`.
+    nothing_to_pack: str
+
+    // What was done
+
+    /// 0: how many `file`, 1: the first of them, 2: why it was left out.
+    except: str
+    /// 0: what was done before.
+    stopped_after: str
+    stopped: str
+    /// 0: the name.
+    renamed: str
+    folder_made: str
+    /// How a new folder is called.
+    folder_name: str
+    item_copied: Noun
+    item_moved: Noun
+    was_here: str
+    /// 0: the name, 1: `except`.
+    one_copied: str
+    one_moved: str
+    /// 0: the name.
+    half_copied: str
+    half_moved: str
+    one_thrown: str
+    item_thrown: Noun
+    /// 0: the name, 1: the folder.
+    one_restored: str
+    item_restored: Noun
+    item_erased: Noun
+    item_gone: Noun
+    undone: str
+    /// 0: what became of it.
+    undone_and: str
+    /// 0: the archive, 1: how much there was, 2: how much it takes, 3: `except`.
+    packed: str
+    pack_stopped: str
+    unpack_stopped: str
+    /// 0: the archive.
+    empty_archive: str
+    only_folders: str
+    unpacked_part: str
+
+    // Before there is a window
+
+    no_window: str
+    no_fonts: str
+}
+
+/// `text` with each `{0}`, `{1}`… changed for what goes there.
+pub fn fill(text: str, with: [str]) -> str {
+    let raw: [u8] = text
+    let out = ""
+    let from: u64 = 0u64
+    while from < raw.len {
+        let at = std.bytes.find_byte(raw, from, raw.len, '{')
+        out.push(text[from..at])
+        if at == raw.len { break }
+        let ix = if at + 2u64 < raw.len && raw[at + 2u64] == '}' && raw[at + 1u64] >= '0' && raw[at + 1u64] <= '9' { (raw[at + 1u64] - '0').to_u64() } else { with.len }
+        if ix < with.len {
+            out.push(with[ix])
+            from = at + 3u64
+        } else {
+            out.push("{")
+            from = at + 1u64
+        }
+    }
+    out
+}

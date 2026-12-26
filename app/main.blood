@@ -37,6 +37,9 @@ struct Stage {
     /// Nothing has been shown yet, so there is no waiting for something to happen.
     fresh: bool = true
     title: str = ""
+    /// Whether the window has the light colours, and where the files for that are.
+    light: bool = false
+    art: std.path.OsPath = std.path.OsPath.new()
     /// Prints how long things take, when `EXPLORER_TRACE` is set.
     trace: bool = false
     /// When the folder on its way was asked for, for the trace.
@@ -123,6 +126,12 @@ fn turn(l: Line, mut st: Stage, mut sh: ui.Window, mut w: ui.Scene<Msg>, mut a: 
     if !(a.focus is .Keep) { let _ = sh.post_event(ui.engine.EV_HOTKEY, 0u32, START.to_i32(), 0) }
     if dirty { w.invalidate() }
 
+    if a.light() != st.light {
+        st.light = a.light()
+        Desktop.title_colors(title_file(st.art, st.light).view_of())
+        Desktop.title_recolor(sh.host_handle())
+        let _ = sh.set_theme(theme_of(st.light))
+    }
     let title = a.title()
     if title != st.title {
         let _ = sh.set_title(title)
@@ -136,22 +145,22 @@ fn turn(l: Line, mut st: Stage, mut sh: ui.Window, mut w: ui.Scene<Msg>, mut a: 
         st.sought_at = woke
     }
     if st.trace && a.hunt.on && a.hunt.answered && a.hunt.done && st.quest != a.quest {
-        std.sys.Stdio.eprintln("${took_text(std.perf.now_ns() - st.sought_at)} hasta ver ${a.hunt.total} de ${a.hunt.seen} que buscan '${a.query.value}', ${took_text(a.page.took)} de ellos buscando")
+        std.sys.Stdio.eprintln("${took_text(std.perf.now_ns() - st.sought_at)} to show ${a.hunt.total} of ${a.hunt.seen} for '${a.query.value}', ${took_text(a.page.took)} of them searching")
         st.quest = a.quest
     }
     if st.trace && st.began != 0u64 && a.trip is .None {
         let since = took_text(std.perf.now_ns() - st.began)
         if !st.seen {
-            std.sys.Stdio.eprintln("$since hasta ver ${a.page.list.len()} elementos de ${a.page.path.to_str_lossy()}")
+            std.sys.Stdio.eprintln("$since to show ${a.page.list.len()} items of ${a.page.path.to_str_lossy()}")
             st.seen = true
         }
         // The rows on screen may get their details long before the rest.
         if !st.filled && a.missing_here() == 0u64 {
-            std.sys.Stdio.eprintln("$since hasta tener los detalles de las filas visibles")
+            std.sys.Stdio.eprintln("$since to have the details of the rows on screen")
             st.filled = true
         }
         if !a.partial {
-            std.sys.Stdio.eprintln("$since hasta tenerlos todos")
+            std.sys.Stdio.eprintln("$since to have them all")
             st.began = 0u64
         }
     }
@@ -164,7 +173,7 @@ priv fn Stage.sum_up(mut st: Stage) needs { std.sys.Stdio } {
     st.drawn.sort_by({ a, b => a.cmp(b) })
     let half = took_text(st.drawn[n / 2u64])
     let most = took_text(st.drawn[(n - 1u64) * 99u64 / 100u64])
-    std.sys.Stdio.eprintln("$n fotogramas: la mitad en menos de $half, el 99 % en menos de $most, el peor en ${took_text(st.drawn[n - 1u64])}")
+    std.sys.Stdio.eprintln("$n frames: half in less than $half, 99 % in less than $most, the worst in ${took_text(st.drawn[n - 1u64])}")
 }
 
 /// Asks the finder. An older question stops.
@@ -219,6 +228,7 @@ priv fn carry_out(l: Line, sh: ui.Window, mut a: App) -> bool needs { ui.WindowH
                 }
                 .Look { quest, at } => l.send_find(.Look { quest, at })
                 .Rest => l.send_find(.Rest)
+                .Keep { key, value } => l.keep(key, value)
             }
         }
     }
@@ -227,9 +237,9 @@ priv fn carry_out(l: Line, sh: ui.Window, mut a: App) -> bool needs { ui.WindowH
 
 /// The window's title.
 pub fn App.title(a: App) -> str {
-    if a.in_bin() { return "papelera" }
-    let here = if a.page.path == a.home { "inicio" } else { line_of(leaf(a.page.path)) }
-    if a.finds() { "${a.query.value} en $here" } else { here }
+    if a.in_bin() { return a.t.bin.clone() }
+    let here = if a.page.path == a.home { a.t.home.clone() } else { line_of(leaf(a.page.path)) }
+    if a.finds() { fill(a.t.found_in, [a.query.value.clone(), here]) } else { here }
 }
 
 /// The folder with the fonts: beside the program, in the project, or where a package puts it.
@@ -243,6 +253,13 @@ fn assets() -> Option<std.path.OsPath> needs { Sys, std.sys.Process } {
     .None
 }
 
+/// The colours of the title bar that KDE gives the window.
+priv fn title_file(art: std.path.OsPath, light: bool) -> std.bytes.Bytes {
+    c_path(art.join(if light { "explorer-light.colors" } else { "explorer.colors" }).view_of())
+}
+
+priv fn theme_of(light: bool) -> ui.tokens.Theme { if light { .Light } else { .Dark } }
+
 fn load_fonts(mut sh: ui.Window, dir: std.path.OsPath) -> bool needs { ui.WindowHost } {
     let at = dir.to_str_lossy()
     sh.font(FACE_ICONS, "$at/iconos.ttf", 0u8)
@@ -255,6 +272,11 @@ priv fn own_bin(home: std.path.OsPath) -> std.path.OsPath needs { std.sys.Env } 
     if std.sys.Env.var("XDG_DATA_HOME") is .Some(d) && d.len > 0u64 { std.path.OsPath.from_str(d).join(b"Trash") } else { home.join(b".local/share/Trash") }
 }
 
+/// Where every program keeps its settings.
+priv fn own_config(home: std.path.OsPath) -> std.path.OsPath needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(d) && d.len > 0u64 { std.path.OsPath.from_str(d) } else { home.join(b".config") }
+}
+
 pub fn main() -> u8 {
     provide {
         std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, std.sys.FsSys
@@ -265,15 +287,22 @@ pub fn main() -> u8 {
         let home_text = std.sys.Env.var("HOME") ?? "/"
         let home = std.path.OsPath.from_str(home_text)
         let bin = own_bin(home)
-        let start = if std.sys.Env.arg_bytes(0u64) is .Some(given) { path_from(shown_name(given.view_of()), home, working_dir()) } else { home.clone() }
-
+        let config = own_config(home)
         let a = App.new(home, bin)
+        a.adopt(settings_in(text_of(settings_file(config)).view_of()), system_tongue())
+        let start = if std.sys.Env.arg_bytes(0u64) is .Some(given) { path_from(shown_name(given.view_of()), home, working_dir()) }
+            else if a.settings.resume && !a.settings.folder.is_empty() { a.settings.folder.clone() } else { home.clone() }
         let l = Line.new(move bin)
+        l.config = config.clone()
         a.places = places(home_text, l.net_list())
         a.now = began
         a.zone = Zone.load(std.sys.Clock.wall().ns / 1_000_000_000)
         a.go(start)
         a.weigh()
+        if a.settings.theme is .System {
+            a.day = desktop_is_light(config)
+            a.wants.push(.Ask { what: .Colours })
+        }
 
         scope {
             // Reading starts before there is a window to show it in.
@@ -289,14 +318,14 @@ pub fn main() -> u8 {
 
             let art = assets() ?? std.path.OsPath.from_str("assets")
             // KDE paints the title bar like the rest of the window.
-            Desktop.title_colors(c_path(art.join(b"explorer.colors").view_of()).view_of())
-            let sh = ui.Window.open(a.size.w, a.size.h, "explorer", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard { min_w_pt: 480.0, min_h_pt: 320.0 })
+            Desktop.title_colors(title_file(art, a.light()).view_of())
+            let sh = ui.Window.open(a.size.w, a.size.h, "explorer", theme_of(a.light()), ui.SurfaceMode.Standard { min_w_pt: 480.0, min_h_pt: 320.0 })
             if !sh.is_open() {
-                std.sys.Stdio.eprintln("explorer: no se pudo abrir la ventana")
+                std.sys.Stdio.eprintln("explorer: ${a.t.no_window}")
                 std.sys.Process.exit(2u8)
             }
             if !load_fonts(mut sh, art) {
-                std.sys.Stdio.eprintln("explorer: faltan las letras, la carpeta assets tiene que estar junto al programa")
+                std.sys.Stdio.eprintln("explorer: ${a.t.no_fonts}")
                 std.sys.Process.exit(3u8)
             }
             let icon = std.bytes.Bytes.new()
@@ -304,14 +333,19 @@ pub fn main() -> u8 {
             Desktop.window_icon(sh.host_handle(), icon.view_of())
             let w = ui.Scene.new<Msg>(a.size.w, a.size.h)
             let st = Stage.new(l, sh, trace)
+            st.light = a.light()
+            st.art = art.clone()
             while turn(l, mut st, mut sh, mut w, mut a) {
                 if trace && began != 0u64 {
-                    std.sys.Stdio.eprintln("${took_text(std.perf.now_ns() - began)} hasta el primer fotograma")
+                    std.sys.Stdio.eprintln("${took_text(std.perf.now_ns() - began)} to the first frame")
                     began = 0u64
                 }
             }
             if trace { st.sum_up() }
             sh.close()
+            if a.settings.resume { l.keep("folder", address_of(a.page.path)) }
+            // Nobody is left to say it to if this goes wrong.
+            let _ = l.write_kept()
             // What was being copied or moved is finished without the window.
             l.host.store(0u64, .Release)
             while a.errands.len() > 0u64 {

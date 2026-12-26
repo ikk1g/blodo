@@ -1,10 +1,26 @@
 /// The side bar's contents: the user's own folders and the disks.
 namespace explorer
 
-pub struct Place { label: str, path: std.path.OsPath }
+/// The folders a desktop gives its user.
+@derive(Copy, Eq, Show)
+pub enum Known { Home, Desktop, Downloads, Documents, Pictures, Music, Videos, Projects }
+
+pub struct Place { what: Known, path: std.path.OsPath }
+
+pub fn Place.label(p: Place, t: Texts) -> str {
+    match p.what {
+        .Home => t.home.clone()
+        .Desktop => t.desktop.clone()
+        .Downloads => t.downloads.clone()
+        .Documents => t.documents.clone()
+        .Pictures => t.pictures.clone()
+        .Music => t.music.clone()
+        .Videos => t.videos.clone()
+        .Projects => t.projects.clone()
+    }
+}
 
 pub struct Drive {
-    label: str
     path: std.path.OsPath
     used: u64
     /// What the user may still fill.
@@ -14,6 +30,9 @@ pub struct Drive {
     /// When it was asked, until it answers. 0 once it has.
     asked: u64 = 0u64
 }
+
+/// The disk with the system has its own name, and any other that of its folder.
+pub fn Drive.label(d: Drive, t: Texts) -> str { if d.path.len() == 1u64 { t.system.clone() } else { shown_name(leaf(d.path)) } }
 
 /// How full the disk is, from 0 to 1, as `df` counts it: space kept for root is not free.
 pub fn Drive.fill(d: Drive) -> f32 {
@@ -143,7 +162,7 @@ fn fullness(path: std.path.OsPath) -> Option<(u64, u64)> needs { Sys } {
 pub fn drives(table: [u8]) -> Vec<Drive> needs { Sys } {
     let out: Vec<Drive> = []
     for m in useful_mounts(table) {
-        let d = Drive { label: if m.path.len() == 1u64 { "sistema" } else { shown_name(leaf(m.path)) }, path: m.path.clone(), used: 0u64, free: 0u64, far: is_far(m) }
+        let d = Drive { path: m.path.clone(), used: 0u64, free: 0u64, far: is_far(m) }
         if !d.far {
             let .Some((used, free)) = fullness(m.path) else { continue }
             if used + free == 0u64 { continue }
@@ -155,12 +174,11 @@ pub fn drives(table: [u8]) -> Vec<Drive> needs { Sys } {
     out
 }
 
-/// The user's folders that exist, under the names Spanish desktops give them. One that is in a
-/// server is taken for granted.
+/// The user's folders that exist. One that is in a server is taken for granted.
 pub fn places(home: str, nets: Vec<std.bytes.Bytes>) -> Vec<Place> needs { Sys, std.os.Libc } {
     let text = std.bytes.Bytes.new()
     let _ = try { std.os.read_file("$home/.config/user-dirs.dirs", mut text)?; true } catch { _ => false }
-    let out: Vec<Place> = [Place { label: "inicio", path: std.path.OsPath.from_str(home) }]
+    let out: Vec<Place> = [Place { what: .Home, path: std.path.OsPath.from_str(home) }]
     for p in user_dirs(text.view_of(), home) {
         if p.path.view_of().len <= home.len { continue }
         if far_net(p.path, nets) is .Some(_) || look(p.path.view_of(), true) is .Some(_) { out.push(p.clone()) }
@@ -168,19 +186,19 @@ pub fn places(home: str, nets: Vec<std.bytes.Bytes>) -> Vec<Place> needs { Sys, 
     out
 }
 
-priv struct UserDir { key: str, label: str, usual: str }
+priv struct UserDir { key: str, what: Known, usual: str }
 
 /// Reads `user-dirs.dirs`, whose lines are like XDG_DOWNLOAD_DIR="$HOME/Downloads".
 pub fn user_dirs(text: [u8], home: str) -> Vec<Place> {
     let out: Vec<Place> = []
     for d in [
-        UserDir { key: "DESKTOP", label: "escritorio", usual: "Desktop" }
-        UserDir { key: "DOWNLOAD", label: "descargas", usual: "Downloads" }
-        UserDir { key: "DOCUMENTS", label: "documentos", usual: "Documents" }
-        UserDir { key: "PICTURES", label: "imágenes", usual: "Pictures" }
-        UserDir { key: "MUSIC", label: "música", usual: "Music" }
-        UserDir { key: "VIDEOS", label: "vídeos", usual: "Videos" }
-        UserDir { key: "PROJECTS", label: "proyectos", usual: "Projects" }
+        UserDir { key: "DESKTOP", what: .Desktop, usual: "Desktop" }
+        UserDir { key: "DOWNLOAD", what: .Downloads, usual: "Downloads" }
+        UserDir { key: "DOCUMENTS", what: .Documents, usual: "Documents" }
+        UserDir { key: "PICTURES", what: .Pictures, usual: "Pictures" }
+        UserDir { key: "MUSIC", what: .Music, usual: "Music" }
+        UserDir { key: "VIDEOS", what: .Videos, usual: "Videos" }
+        UserDir { key: "PROJECTS", what: .Projects, usual: "Projects" }
     ] {
         let path = "$home/${d.usual}"
         let mark = "XDG_${d.key}_DIR=\""
@@ -190,7 +208,7 @@ pub fn user_dirs(text: [u8], home: str) -> Vec<Place> {
             let value = std.text.from_utf8_lossy(text[from..std.bytes.find_byte(text, from, text.len, '"')])
             path = std.text.replace(value, "$$HOME", home)
         }
-        out.push(Place { label: d.label.clone(), path: std.path.OsPath.from_str(path) })
+        out.push(Place { what: d.what, path: std.path.OsPath.from_str(path) })
     }
     out
 }

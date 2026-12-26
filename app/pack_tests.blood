@@ -2,7 +2,7 @@ namespace explorer
 
 /// Puts `ways`, which are in `root`, in the archive `name`.
 priv fn put_in(root: str, ways: Vec<str>, name: str, p: Progress) -> Outcome needs { Sys, std.os.Libc, std.sys.FsSys, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
-    perform(.Pack { base: std.path.OsPath.from_str(root), ways: ways.map({ w => bytes_of(w) }), name: bytes_of(name) }, at(root, "Trash"), p)
+    perform(.Pack { base: std.path.OsPath.from_str(root), ways: ways.map({ w => bytes_of(w) }), name: bytes_of(name) }, at(root, "Trash"), SPANISH, p)
 }
 
 /// Whether there is a program called `name`.
@@ -158,7 +158,7 @@ test "a new archive takes another name when there is one with its own" {
         assert std.sys.Fs.read_text("$root/a.tar.gz")? == "de antes"
         // What is new is what shows as chosen.
         assert done.names.len() == 1u64 && std.bytes.eq(done.names[0u64].view_of(), "a (2).tar.gz")
-        assert !perform(.Undo { what: done.undo.clone() }, at(root, "Trash"), p).bad
+        assert !perform(.Undo { what: done.undo.clone() }, at(root, "Trash"), SPANISH, p).bad
         assert list_text(root) == "Trash | a.tar.gz | uno"
         // What is no longer there is said, and with nothing left there is no archive.
         assert put_in(root, ["uno", "otro"], "b.zip", p).text == "b.zip: 3 B en 125 B, menos 1 archivo (otro: ya no existe)"

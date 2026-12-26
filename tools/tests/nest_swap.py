@@ -23,7 +23,7 @@ look = lambda d: sorted(os.listdir(f"{D}/{d}"))
 try:
     a = app(f"{S}/bin/explorer", args=(f"{D}/Documents",), home=D, log="swap.log")
     for _ in range(100):
-        if "primer fotograma" in open(OUT + "/swap.log").read(): break
+        if "first frame" in open(OUT + "/swap.log").read(): break
         time.sleep(0.05)
     p = Pretend()
     env = dict(os.environ, WAYLAND_DISPLAY=SOCK, HOME=D, QT_QPA_PLATFORM="wayland", XDG_CONFIG_HOME=D + "/.config", XDG_CACHE_HOME=D + "/.cache", XDG_DATA_HOME=D + "/.local/share")

@@ -2,7 +2,7 @@
 namespace explorer
 
 @derive(Copy, Eq, Show)
-pub enum Act { Open, Reveal, Copy, Cut, Paste, Rename, Pack, Unpack, CopyPath, NewFolder, Terminal, Trash, Restore, Erase, EraseAll }
+pub enum Act { Open, Reveal, Copy, Cut, Paste, Rename, Pack, Unpack, CopyPath, NewFolder, Terminal, Trash, Restore, Erase, EraseAll, Settings }
 
 /// An entry of the menu. `gap` leaves a space before it.
 pub struct Item { act: Act, label: str, keys: str, on: bool, gap: bool = false }
@@ -23,45 +23,46 @@ pub fn App.menu_items(a: App) -> Vec<Item> {
     let some = a.count > 0u64
     if a.in_bin() {
         return [
-            Item { act: .Restore, label: "recuperar", keys: "intro", on: some }
-            Item { act: .Erase, label: "borrar para siempre", keys: "supr", on: some, gap: true }
-            Item { act: .EraseAll, label: "vaciar la papelera", keys: "", on: a.page.list.len() > 0u64 }
+            Item { act: .Restore, label: a.t.restore.clone(), keys: a.t.key_enter.clone(), on: some }
+            Item { act: .Erase, label: a.t.erase.clone(), keys: a.t.key_delete.clone(), on: some, gap: true }
+            Item { act: .EraseAll, label: a.t.erase_all.clone(), keys: "", on: a.page.list.len() > 0u64 }
         ]
     }
     if some && a.finds() {
         let out: Vec<Item> = [
-            Item { act: .Open, label: "abrir", keys: "intro", on: true }
-            Item { act: .Unpack, label: "extraer en su carpeta", keys: "ctrl e", on: true }
-            Item { act: .Reveal, label: "ir a su carpeta", keys: "ctrl intro", on: a.count == 1u64 }
-            Item { act: .Copy, label: "copiar", keys: "ctrl c", on: true, gap: true }
-            Item { act: .Cut, label: "cortar", keys: "ctrl x", on: true }
-            Item { act: .Rename, label: "cambiar el nombre", keys: "f2", on: a.count == 1u64, gap: true }
-            Item { act: .Pack, label: "comprimir…", keys: "ctrl mayús e", on: true }
-            Item { act: .CopyPath, label: "copiar la ruta", keys: "", on: true }
-            Item { act: .Trash, label: "tirar a la papelera", keys: "supr", on: true, gap: true }
+            Item { act: .Open, label: a.t.open.clone(), keys: a.t.key_enter.clone(), on: true }
+            Item { act: .Unpack, label: a.t.unpack_there.clone(), keys: "ctrl e", on: true }
+            Item { act: .Reveal, label: a.t.reveal.clone(), keys: "ctrl ${a.t.key_enter}", on: a.count == 1u64 }
+            Item { act: .Copy, label: a.t.copy.clone(), keys: "ctrl c", on: true, gap: true }
+            Item { act: .Cut, label: a.t.cut.clone(), keys: "ctrl x", on: true }
+            Item { act: .Rename, label: a.t.rename.clone(), keys: "f2", on: a.count == 1u64, gap: true }
+            Item { act: .Pack, label: a.t.pack.clone(), keys: "ctrl ${a.t.key_shift} e", on: true }
+            Item { act: .CopyPath, label: a.t.copy_path.clone(), keys: "", on: true }
+            Item { act: .Trash, label: a.t.throw.clone(), keys: a.t.key_delete.clone(), on: true, gap: true }
         ]
         if !a.all_packed() { out.retain({ it => !(it.act is .Unpack) }) }
         return out
     }
-    let paste = Item { act: .Paste, label: "pegar", keys: "ctrl v", on: true }
+    let paste = Item { act: .Paste, label: a.t.paste.clone(), keys: "ctrl v", on: true }
     if !some {
         return [
-            Item { act: .NewFolder, label: "carpeta nueva", keys: "ctrl mayús n", on: true }
+            Item { act: .NewFolder, label: a.t.new_folder.clone(), keys: "ctrl ${a.t.key_shift} n", on: true }
             move paste
-            Item { act: .Terminal, label: "abrir una terminal aquí", keys: "f4", on: true, gap: true }
-            Item { act: .CopyPath, label: "copiar la ruta", keys: "", on: true }
+            Item { act: .Terminal, label: a.t.terminal.clone(), keys: "f4", on: true, gap: true }
+            Item { act: .CopyPath, label: a.t.copy_path.clone(), keys: "", on: true }
+            Item { act: .Settings, label: a.t.settings.clone(), keys: "ctrl ,", on: true, gap: true }
         ]
     }
     let out: Vec<Item> = [
-        Item { act: .Open, label: "abrir", keys: "intro", on: true }
-        Item { act: .Unpack, label: "extraer aquí", keys: "ctrl e", on: true }
-        Item { act: .Copy, label: "copiar", keys: "ctrl c", on: true, gap: true }
-        Item { act: .Cut, label: "cortar", keys: "ctrl x", on: true }
+        Item { act: .Open, label: a.t.open.clone(), keys: a.t.key_enter.clone(), on: true }
+        Item { act: .Unpack, label: a.t.unpack_here.clone(), keys: "ctrl e", on: true }
+        Item { act: .Copy, label: a.t.copy.clone(), keys: "ctrl c", on: true, gap: true }
+        Item { act: .Cut, label: a.t.cut.clone(), keys: "ctrl x", on: true }
         move paste
-        Item { act: .Rename, label: "cambiar el nombre", keys: "f2", on: a.count == 1u64, gap: true }
-        Item { act: .Pack, label: "comprimir…", keys: "ctrl mayús e", on: true }
-        Item { act: .CopyPath, label: "copiar la ruta", keys: "", on: true }
-        Item { act: .Trash, label: "tirar a la papelera", keys: "supr", on: true, gap: true }
+        Item { act: .Rename, label: a.t.rename.clone(), keys: "f2", on: a.count == 1u64, gap: true }
+        Item { act: .Pack, label: a.t.pack.clone(), keys: "ctrl ${a.t.key_shift} e", on: true }
+        Item { act: .CopyPath, label: a.t.copy_path.clone(), keys: "", on: true }
+        Item { act: .Trash, label: a.t.throw.clone(), keys: a.t.key_delete.clone(), on: true, gap: true }
     ]
     if !a.all_packed() { out.retain({ it => !(it.act is .Unpack) }) }
     out
@@ -111,6 +112,7 @@ pub fn App.act(mut a: App, what: Act) {
         .EraseAll => {
             if bin && a.page.list.len() > 0u64 { a.doubt(Vec.from_fn<std.path.OsPath>(a.page.list.len(), { i => a.page.entry(i) })) }
         }
+        .Settings => a.open_settings()
     }
 }
 
@@ -138,8 +140,8 @@ pub fn App.open_picked(mut a: App) {
         opened += 1u64
         a.wants.push(.Ask { what: .Open { path: a.page.entry(e) } })
     }
-    if opened == 1u64 { a.tell("abriendo ${shown_name(last_part(a.page.list.name(list[0u64])))}", false) }
-    else if opened > 1u64 { a.tell("abriendo $opened archivos", false) }
+    if opened == 1u64 { a.tell(fill(a.t.opening, [shown_name(last_part(a.page.list.name(list[0u64])))]), false) }
+    else if opened > 1u64 { a.tell(fill(a.t.opening, [a.t.count_of(opened, a.t.file)]), false) }
 }
 
 /// Copies or cuts what is selected, for here and for other programs.
@@ -151,8 +153,7 @@ priv fn App.hold(mut a: App, cut: bool) {
     a.clip_text = lines_of(a.clip)
     a.wants.push(.Hold { paths: a.clip.clone(), cut, text: a.clip_text.clone() })
     a.fade()
-    let what = count_of(a.clip.len(), "elemento", "elementos")
-    a.tell(if cut { "$what para mover: ve a otra carpeta y pega" } else { "$what para copiar: ve a otra carpeta y pega" }, false)
+    a.tell(fill(if cut { a.t.to_move } else { a.t.to_copy }, [a.t.count_of(a.clip.len(), a.t.item)]), false)
 }
 
 /// The paths as plain text, one a line. A list too long for the clipboard, which would be refused
@@ -172,7 +173,7 @@ priv fn App.copy_path(mut a: App) {
     let paths = a.pick_paths()
     if paths.len() == 0u64 { paths.push(a.page.path.clone()) }
     a.wants.push(.Write { text: lines_of(paths) })
-    a.tell("ruta copiada", false)
+    a.tell(a.t.path_copied, false)
 }
 
 /// What is on the clipboard has come. It is ours if it says what we put there.
@@ -181,7 +182,7 @@ pub fn App.pasted(mut a: App, text: str) {
     let ours = a.clip.len() > 0u64 && (text == a.clip_text || text.len == 0u64)
     let list = if ours { Held { paths: a.clip.clone(), cut: a.cut } } else { held_in(text) }
     if list.paths.len() == 0u64 {
-        a.tell("no hay archivos que pegar", true)
+        a.tell(a.t.nothing_to_paste, true)
         return
     }
     a.start(.Put { from: list.paths.clone(), into: a.page.path.clone(), copy: !list.cut }, Errand { uncut: if ours && a.cut { a.held } else { 0u64 } })
@@ -253,7 +254,7 @@ pub fn App.accept(mut a: App) {
         a.cancel()
         return
     }
-    if name_problem(text) is .Some(why) {
+    if a.t.name_problem(text) is .Some(why) {
         a.tell(why, true)
         return
     }
@@ -320,7 +321,7 @@ priv fn App.stay(mut a: App) {
 }
 
 pub fn App.undo(mut a: App) {
-    if a.undos.try_pop() is .Some(what) { a.start(.Undo { what: move what }, Errand {}) } else { a.tell("no hay nada que deshacer", false) }
+    if a.undos.try_pop() is .Some(what) { a.start(.Undo { what: move what }, Errand {}) } else { a.tell(a.t.nothing_to_undo, false) }
 }
 
 /// The answer to "erase for good?".
@@ -336,7 +337,7 @@ pub fn App.answer(mut a: App, yes: bool) {
 pub fn uses_key(key: ui.KeyIn, mods: ui.Mods) -> bool {
     if mods.ctrl { return false }
     match key {
-        .Char { ch } => mods.cmd && !mods.opt && (match letter(ch) { 'a' | 'c' | 'x' | 'v' | 'z' | 'n' | 'l' | 'f' | 'h' | 'r' | 'e' => true, _ => false })
+        .Char { ch } => mods.cmd && !mods.opt && (match letter(ch) { 'a' | 'c' | 'x' | 'v' | 'z' | 'n' | 'l' | 'f' | 'h' | 'r' | 'e' | ',' => true, _ => false })
         .F { n } => n == 2u8 || n == 4u8 || n == 5u8 || n == 10u8
         .Hotkey { .. } => false
         .Tab => false
@@ -358,6 +359,10 @@ pub fn App.key(mut a: App, key: ui.KeyIn, mods: ui.Mods) {
             .Left | .Right | .Tab => { a.mode = .Confirm { paths: paths.clone(), yes: !yes } }
             _ => ()
         }
+        return
+    }
+    if a.mode is .Settings { at } {
+        a.settings_key(key, at)
         return
     }
     let last = a.rows.len()
@@ -401,17 +406,15 @@ pub fn App.key(mut a: App, key: ui.KeyIn, mods: ui.Mods) {
                 'e' => a.act(if mods.shift { .Pack } else { .Unpack })
                 'r' => a.reread()
                 'l' => a.start_path()
+                ',' => a.open_settings()
                 'f' => {
                     a.dig()
                     a.query.select_all()
                     a.focus = .Query
                 }
                 'h' => {
-                    a.hidden = !a.hidden
-                    if a.hunt.on { a.seek(false) }
-                    a.lay_out()
-                    a.reveal(a.cursor)
-                    a.tell(if a.hidden { "se ven los archivos ocultos" } else { "los archivos ocultos no se ven" }, false)
+                    a.choose(.Hidden, if a.settings.hidden { 0u64 } else { 1u64 })
+                    a.tell(if a.settings.hidden { a.t.hidden_on } else { a.t.hidden_off }, false)
                 }
                 _ => ()
             }
@@ -473,11 +476,15 @@ pub fn App.type_in(mut a: App, text: str) {
 
 pub fn App.press(mut a: App, x: f32, y: f32, button: ui.Button, clicks: u32, mods: ui.Mods) {
     a.focus = .List
+    a.tap = NONE
     if a.mode is .Menu { .. } {
         a.mode = .Browse
         if button is .Left { return }
     }
-    if a.mode is .Rename { .. } {
+    // In the trash opening is taking back, which should not happen by chance.
+    let single = a.settings.single && !a.in_bin()
+    let naming = a.mode is .Rename { .. }
+    if naming {
         a.accept()
         // A name that cannot be is dropped, and the foot says why.
         a.mode = .Browse
@@ -503,11 +510,14 @@ pub fn App.press(mut a: App, x: f32, y: f32, button: ui.Button, clicks: u32, mod
             else if mods.cmd { a.pick_toggle(row) }
             else if clicks >= 2u32 && a.cursor == row && a.picked[e] {
                 // A third press is not a second double click.
-                if clicks == 2u32 { a.open_picked() }
+                if clicks == 2u32 && !single { a.open_picked() }
             } else {
                 a.pick_only(row)
                 a.peek(e, true)
                 a.drag = .Rows
+                // Who clicks twice out of habit does not go two folders in, and who clicks elsewhere to be
+                // done with a name does not want what is there.
+                if single && clicks < 2u32 && !naming { a.tap = row }
             }
         }
         .Right => {
@@ -518,6 +528,14 @@ pub fn App.press(mut a: App, x: f32, y: f32, button: ui.Button, clicks: u32, mod
     }
 }
 
+/// The button goes up. If one click opens, this is when, and only if nothing was dragged.
+pub fn App.release(mut a: App, done: bool) {
+    let row = a.tap
+    a.tap = NONE
+    a.drag = .None
+    if done && row != NONE && row == a.cursor && a.count == 1u64 { a.open_picked() }
+}
+
 pub fn App.drag_to(mut a: App, y: f32) {
     match a.drag {
         .None => ()
@@ -526,6 +544,7 @@ pub fn App.drag_to(mut a: App, y: f32) {
             let at = std.num.max(a.scroll + y.to_f64(), 0.0) / ROW.to_f64()
             let row = std.num.min(at.to_u64(), a.rows.len() - 1u64)
             if row != a.cursor {
+                a.tap = NONE
                 a.pick_to(row)
                 a.reveal(row)
             }

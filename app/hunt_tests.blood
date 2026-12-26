@@ -224,7 +224,7 @@ test "details of results come later, and then the order by size holds" {
     assert wishes(mut a) == "detalles de 3 hallados"
     a.look_first()
     assert wishes(mut a) == ""
-    a.sort = Sort { by: .Size, down: true }
+    a.settings.sort = Sort { by: .Size, down: true }
     assert a.hear(.Looked { quest: a.quest, at: [0u32, 1u32], meta: [Meta { size: 5u64, known: true }, Meta { size: 7u64, known: true }], last: false })
     assert a.hear(.Looked { quest: a.quest, at: [2u32], meta: [Meta { size: 9u64, known: true }], last: true })
     assert a.page.whole

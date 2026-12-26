@@ -89,7 +89,7 @@ class Pretend:
 
     KEYS = {c: i for i, c in {
         **{16 + i: c for i, c in enumerate("qwertyuiop")}, **{30 + i: c for i, c in enumerate("asdfghjkl")},
-        **{44 + i: c for i, c in enumerate("zxcvbnm")}, **{2 + i: c for i, c in enumerate("1234567890")},
+        **{44 + i: c for i, c in enumerate("zxcvbnm")}, 51: ",", **{2 + i: c for i, c in enumerate("1234567890")},
         57: " ", 52: ".", 53: "/", 12: "-"}.items()}
 
     def write(self, text):
@@ -155,8 +155,8 @@ def kwin(width=1280, height=860, extra=()):
 
 def app(prog, args=(), home="/dev/shm/demo-explorer", log="app.log", **more):
     env = dict(os.environ, WAYLAND_DISPLAY=SOCK, HOME=home, EXPLORER_TRACE="1", **more)
-    env.pop("DISPLAY", None)
-    env.pop("XDG_DATA_HOME", None)
+    # Neither the user's trash nor their settings.
+    for name in ("DISPLAY", "XDG_DATA_HOME", "XDG_CONFIG_HOME"): env.pop(name, None)
     out = open(os.environ["NEST"] + "/" + log, "w")
     return subprocess.Popen([prog, *args], env=env, stdout=out, stderr=out)
 

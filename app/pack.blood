@@ -362,11 +362,11 @@ priv const PACK_MOST: u64 = 0x4000_0000_0000u64
 
 /// Puts what `ways` lead to in an archive called `name`. All of them are in the folder `base`, where
 /// the archive goes too.
-priv fn pack(base: std.path.OsPath, ways: Vec<std.bytes.Bytes>, name: [u8], p: Progress) -> Outcome
+priv fn pack(base: std.path.OsPath, ways: Vec<std.bytes.Bytes>, name: [u8], t: Texts, p: Progress) -> Outcome
     needs { Sys, std.os.Libc, std.sys.FsSys, std.sys.Clock, std.sys.Process, std.tasks.Tasks }
 {
-    if name_problem(name) is .Some(why) { return bad(why.clone()) }
-    let .Some(form) = form_of(name) else { return bad("no se puede comprimir así: el nombre tiene que acabar en .zip, .tar.zst, .tar.gz o .tar.xz") }
+    if t.name_problem(name) is .Some(why) { return bad(why.clone()) }
+    let .Some(form) = form_of(name) else { return bad(t.pack_odd_name.clone()) }
     let h = Haul {}
     let sizes = (0u64, 0u64)
     let draft = std.bytes.Bytes.new()
@@ -379,7 +379,7 @@ priv fn pack(base: std.path.OsPath, ways: Vec<std.bytes.Bytes>, name: [u8], p: P
         let few: Vec<std.bytes.Bytes> = []
         for i in 0u64..ways.len() { if !along[i] { few.push(ways[i].clone()) } }
         let load = take_stock(top, few, turning, p, mut h)?
-        if load.items.len() == 0u64 { return bad("no hay nada que comprimir${h.missed_text()}") }
+        if load.items.len() == 0u64 { return bad(fill(t.nothing_to_pack, [h.missed_text(t)])) }
         if load.bytes() > PACK_MOST { fail std.os.Errno { code: std.os.EFBIG } }
         let out = start_draft(top, name, mut draft)?
         let done = try {
@@ -397,7 +397,7 @@ priv fn pack(base: std.path.OsPath, ways: Vec<std.bytes.Bytes>, name: [u8], p: P
     } catch {
         Stopped {} => {
             drop_draft(base, draft)
-            return Outcome { text: "parado: no se ha comprimido nada" }
+            return Outcome { text: t.pack_stopped.clone() }
         }
         std.os.Errno { code: why } => code = why
     }
@@ -409,10 +409,10 @@ priv fn pack(base: std.path.OsPath, ways: Vec<std.bytes.Bytes>, name: [u8], p: P
     }
     let .Some(to) = move at else {
         drop_draft(base, draft)
-        return bad("no se pudo comprimir: ${reason(code)}")
+        return bad(fill(t.cannot_pack, [t.reason(code)]))
     }
     Outcome {
-        text: "${shown_name(leaf(to))}: ${size_text(sizes.0)} en ${size_text(sizes.1)}${h.missed_text()}"
+        text: fill(t.packed, [shown_name(leaf(to)), t.size_text(sizes.0), t.size_text(sizes.1), h.missed_text(t)])
         bad: h.missed > 0u64
         undo: .Copy { paths: [to.clone()] }
         dir: base.clone()

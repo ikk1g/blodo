@@ -1,0 +1,122 @@
+namespace explorer
+
+/// The marks `{0}` to `{9}` a text has, as in "013".
+priv fn marks(text: str) -> str {
+    let out = ""
+    for d in 0u64..10u64 { if std.text.contains(text, "{$d}") { out.push("$d") } }
+    out
+}
+
+/// Every text of a language, each after its name.
+priv fn all_of(t: Texts) -> Vec<(str, str)> fails { std.json.Bad } {
+    let out: Vec<(str, str)> = []
+    let .Object { keys, values } = std.json.Value.parse(std.json.encode(t))? else { return out }
+    for i in 0u64..std.buf.len<str>(keys) {
+        let key = std.buf.get<str>(keys, i).clone()
+        let value = std.buf.get<std.json.Value>(values, i)
+        if value.as_str() is .Some(text) { out.push((key.clone(), text)) }
+        for part in ["one", "many"] {
+            if value.get_view(part) is .Some(v) && v.as_str() is .Some(text) { out.push(("$key.$part", text)) }
+        }
+    }
+    out
+}
+
+test "a text gets what goes in it" {
+    assert fill("could not open {0}: {1}", ["a", "b"]) == "could not open a: b"
+    assert fill("{1}, {0}", ["a", "b"]) == "b, a"
+    // A name that looks like a mark is only a name.
+    assert fill("{0}: {1}", ["{1}", "ñ"]) == "{1}: ñ"
+    assert fill("{0} {1} {x} {", ["a"]) == "a {1} {x} {"
+    assert fill("", ["a"]) == ""
+}
+
+test "every language says everything, with the same marks" {
+    let english = all_of(ENGLISH)?
+    assert english.len() > 150u64
+    for s in TONGUES {
+        let own = all_of(s.tongue.texts())?
+        assert own.len() == english.len()
+        for i in 0u64..own.len() {
+            let (key, text) = own[i]
+            assert key == english[i].0
+            if text.len == 0u64 { assert key == "nothing" }
+            assert "${s.code} $key ${marks(text)}" == "${s.code} $key ${marks(english[i].1)}"
+        }
+    }
+}
+
+test "every language has twelve months and buttons that fit" {
+    for s in TONGUES {
+        let t = s.tongue.texts()
+        let n: u64 = 0u64
+        for m in std.text.split(t.months, " ") {
+            assert letters(m) == 3u64
+            n += 1u64
+        }
+        assert n == 12u64
+        // Those that have the same room whatever they say.
+        for text in [t.cancel.clone(), t.erase_yes.clone(), t.pack_yes.clone()] { assert letters(text) <= 10u64 }
+        let a = App.new(std.path.OsPath.from_str("/casa"), std.path.OsPath.from_str("/casa/Trash"))
+        a.speak(s.tongue)
+        for it in a.menu_items() { assert letters(it.label).to_f32() * ADVANCE + letters(it.keys).to_f32() * ADVANCE_SMALL + 50.0 < MENU_W }
+    }
+}
+
+test "the language comes from the code of the system" {
+    assert tongue_of("es_ES.UTF-8") == .Some(.Spanish)
+    assert tongue_of("es") == .Some(.Spanish)
+    assert tongue_of("en_US.UTF-8") == .Some(.English)
+    assert tongue_of("es-MX") == .Some(.Spanish)
+    // Estonian is not Spanish, and "est" is not either.
+    assert tongue_of("et_EE") is .None
+    assert tongue_of("est") is .None
+    assert tongue_of("C") is .None
+    assert tongue_of("") is .None
+}
+
+test "numbers and dates in English" {
+    assert ENGLISH.size_text(1_236_000_000u64) == "1.24 GB"
+    assert ENGLISH.size_text(12_345u64) == "12.3 kB"
+    assert ENGLISH.size_text(1_002u64) == "1.00 kB"
+    assert ENGLISH.count_text(999u64) == "999"
+    assert ENGLISH.count_text(1_234u64) == "1,234"
+    assert ENGLISH.count_text(1_002_003u64) == "1,002,003"
+    assert ENGLISH.count_of(1u64, ENGLISH.item) == "1 item"
+    assert ENGLISH.count_of(1_500u64, ENGLISH.item) == "1,500 items"
+    let z = Zone { since: [std.i64.MIN], offset: [0] }
+    let now: i64 = 1_726_230_720 // 2024-09-13 12:32
+    assert ENGLISH.date_text(now, now, z) == "today 12:32"
+    assert ENGLISH.date_text(now - 86_400, now, z) == "yesterday 12:32"
+    assert ENGLISH.date_text(1_704_067_200, now, z) == "1 jan 0:00"
+    assert ENGLISH.date_text(1_703_000_000, now, z) == "19 dec 2023"
+}
+
+test "another language changes what the window says at once" {
+    let a = App.new(std.path.OsPath.from_str("/casa"), std.path.OsPath.from_str("/casa/Trash"))
+    assert a.title() == "home"
+    assert a.summary() == "0 items"
+    a.speak(.Spanish)
+    assert a.title() == "inicio"
+    assert a.summary() == "0 elementos"
+    assert a.menu_items()[0u64].label == "carpeta nueva"
+    a.speak(.English)
+    assert a.menu_items()[0u64].label == "new folder"
+}
+
+test "a job says how it went in the language it was asked in" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("explorer-tongue")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = std.path.OsPath.from_str(tmp.path())
+        let own = root.join(b"Trash")
+        let p = Progress {}
+        let made = perform(.NewFolder { dir: root.clone() }, own, ENGLISH, p)
+        assert made.text == "folder made"
+        assert shown_name(made.names[0u64].view_of()) == "new folder"
+        let taken = perform(.Rename { dir: root.clone(), from: bytes_of("new folder"), to: bytes_of("a/b") }, own, ENGLISH, p)
+        assert taken.text == "a name cannot have /"
+        let gone = perform(.Rename { dir: root.clone(), from: bytes_of("nothing"), to: bytes_of("x") }, own, ENGLISH, p)
+        assert gone.text == "could not rename it: it is no longer there"
+    }
+}

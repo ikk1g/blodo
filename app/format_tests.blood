@@ -1,38 +1,38 @@
 namespace explorer
 
 test "sizes keep three digits" {
-    assert size_text(0u64) == "0 B"
-    assert size_text(999u64) == "999 B"
-    assert size_text(1_000u64) == "1,00 kB"
-    assert size_text(1_054u64) == "1,05 kB"
-    assert size_text(12_345u64) == "12,3 kB"
-    assert size_text(123_456u64) == "123 kB"
-    assert size_text(1_236_000_000u64) == "1,24 GB"
-    assert size_text(18_446_744_073_709_551_615u64) == "18,4 EB"
+    assert SPANISH.size_text(0u64) == "0 B"
+    assert SPANISH.size_text(999u64) == "999 B"
+    assert SPANISH.size_text(1_000u64) == "1,00 kB"
+    assert SPANISH.size_text(1_054u64) == "1,05 kB"
+    assert SPANISH.size_text(12_345u64) == "12,3 kB"
+    assert SPANISH.size_text(123_456u64) == "123 kB"
+    assert SPANISH.size_text(1_236_000_000u64) == "1,24 GB"
+    assert SPANISH.size_text(18_446_744_073_709_551_615u64) == "18,4 EB"
 }
 
 test "rounding up never shows four digits" {
-    assert size_text(9_996u64) == "10,0 kB"
-    assert size_text(99_960u64) == "100 kB"
-    assert size_text(999_600u64) == "1,00 MB"
-    assert size_text(999_499u64) == "999 kB"
+    assert SPANISH.size_text(9_996u64) == "10,0 kB"
+    assert SPANISH.size_text(99_960u64) == "100 kB"
+    assert SPANISH.size_text(999_600u64) == "1,00 MB"
+    assert SPANISH.size_text(999_499u64) == "999 kB"
 }
 
 test "counts are grouped from five digits on" {
-    assert count_text(7u64) == "7"
-    assert count_text(1_234u64) == "1234"
-    assert count_text(12_345u64) == "12.345"
-    assert count_text(1_002_003u64) == "1.002.003"
-    assert count_of(1u64, "carpeta", "carpetas") == "1 carpeta"
-    assert count_of(0u64, "carpeta", "carpetas") == "0 carpetas"
+    assert SPANISH.count_text(7u64) == "7"
+    assert SPANISH.count_text(1_234u64) == "1234"
+    assert SPANISH.count_text(12_345u64) == "12.345"
+    assert SPANISH.count_text(1_002_003u64) == "1.002.003"
+    assert SPANISH.count_of(1u64, SPANISH.file) == "1 archivo"
+    assert SPANISH.count_of(0u64, SPANISH.file) == "0 archivos"
 }
 
 test "times keep three digits" {
-    assert took_text(312_000u64) == "0,31 ms"
-    assert took_text(4_208_000u64) == "4,20 ms"
-    assert took_text(12_440_000u64) == "12,4 ms"
+    assert took_text(312_000u64) == "0.31 ms"
+    assert took_text(4_208_000u64) == "4.20 ms"
+    assert took_text(12_440_000u64) == "12.4 ms"
     assert took_text(312_000_000u64) == "312 ms"
-    assert took_text(1_204_000_000u64) == "1,20 s"
+    assert took_text(1_204_000_000u64) == "1.20 s"
 }
 
 priv fn madrid() -> Zone {
@@ -43,19 +43,19 @@ priv fn madrid() -> Zone {
 test "dates read short, in local time" {
     let z = madrid()
     let now: i64 = 1_726_230_720 // 2024-09-13 12:32 UTC, 14:32 in Madrid
-    assert date_text(now, now, z) == "hoy 14:32"
-    assert date_text(now - 5 * 3_600 - 27 * 60, now, z) == "hoy 9:05"
-    assert date_text(now - 86_400, now, z) == "ayer 14:32"
-    assert date_text(1_704_067_200, now, z) == "1 ene 1:00"
-    assert date_text(1_704_067_200 - 3_601, now, z) == "31 dic 2023"
-    assert date_text(1_704_067_200 - 3_600, now, z) == "1 ene 0:00"
-    assert date_text(-1, now, z) == "1 ene 1970"
+    assert SPANISH.date_text(now, now, z) == "hoy 14:32"
+    assert SPANISH.date_text(now - 5 * 3_600 - 27 * 60, now, z) == "hoy 9:05"
+    assert SPANISH.date_text(now - 86_400, now, z) == "ayer 14:32"
+    assert SPANISH.date_text(1_704_067_200, now, z) == "1 ene 1:00"
+    assert SPANISH.date_text(1_704_067_200 - 3_601, now, z) == "31 dic 2023"
+    assert SPANISH.date_text(1_704_067_200 - 3_600, now, z) == "1 ene 0:00"
+    assert SPANISH.date_text(-1, now, z) == "1 ene 1970"
 }
 
 test "a broken date still reads" {
     let z = madrid()
-    assert date_text(std.i64.MAX, 0, z) == "31 dic 9999"
-    assert date_text(std.i64.MIN, 0, z) == "1 ene 0"
+    assert SPANISH.date_text(std.i64.MAX, 0, z) == "31 dic 9999"
+    assert SPANISH.date_text(std.i64.MIN, 0, z) == "1 ene 0"
 }
 
 test "the zone table agrees with the system" {

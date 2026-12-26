@@ -1,11 +1,11 @@
-/// How sizes, dates and counts read in Spanish.
+/// How sizes, dates and counts read in each language.
 namespace explorer
 
 priv const UNITS: [str; 7] = ["B", "kB", "MB", "GB", "TB", "PB", "EB"]
 priv const POWERS: [u64; 3] = [1u64, 10u64, 100u64]
 
-/// `bytes` with three digits and a decimal unit: "532 B", "1,24 MB", "18,5 GB".
-pub fn size_text(bytes: u64) -> str {
+/// `bytes` with three digits and a decimal unit: "532 B", "1.24 MB", "18.5 GB".
+pub fn Texts.size_text(t: Texts, bytes: u64) -> str {
     if bytes < 1_000u64 { return "$bytes B" }
     let unit: u64 = 1u64
     let one: u64 = 1_000u64
@@ -18,55 +18,50 @@ pub fn size_text(bytes: u64) -> str {
     let step = one / POWERS[after]
     let digits = bytes / step + (if bytes % step >= step / 2u64 { 1u64 } else { 0u64 })
     if digits == 1_000u64 {
-        // Rounding reached a fourth digit: 9,996 reads 10,0 and 999,6 kB reads 1,00 MB.
+        // Rounding reached a fourth digit: 9.996 reads 10.0 and 999.6 kB reads 1.00 MB.
         digits = 100u64
         if after > 0u64 { after -= 1u64 } else {
             after = 2u64
             unit += 1u64
         }
     }
-    "${decimal(digits, after)} ${UNITS[unit]}"
+    "${decimal(digits, after, t.point)} ${UNITS[unit]}"
 }
 
-/// `digits` with a comma before the last `after` of them.
-priv fn decimal(digits: u64, after: u64) -> str {
+/// `digits` with `point` before the last `after` of them.
+priv fn decimal(digits: u64, after: u64, point: str) -> str {
     match after {
         0u64 => "$digits"
-        1u64 => "${digits / 10u64},${digits % 10u64}"
+        1u64 => "${digits / 10u64}$point${digits % 10u64}"
         _ => {
             let rest = digits % 100u64
-            if rest < 10u64 { "${digits / 100u64},0$rest" } else { "${digits / 100u64},$rest" }
+            if rest < 10u64 { "${digits / 100u64}${point}0$rest" } else { "${digits / 100u64}$point$rest" }
         }
     }
 }
 
-/// How long something took: "0,31 ms", "12,4 ms", "1,20 s".
+/// How long something took, for the trace: "0.31 ms", "12.4 ms", "1.20 s".
 pub fn took_text(ns: u64) -> str {
     let us = ns / 1_000u64
-    if us < 10_000u64 { return "${decimal(us / 10u64, 2u64)} ms" }
-    if us < 100_000u64 { return "${decimal(us / 100u64, 1u64)} ms" }
+    if us < 10_000u64 { return "${decimal(us / 10u64, 2u64, ".")} ms" }
+    if us < 100_000u64 { return "${decimal(us / 100u64, 1u64, ".")} ms" }
     if us < 1_000_000u64 { return "${us / 1_000u64} ms" }
-    "${decimal(us / 10_000u64, 2u64)} s"
+    "${decimal(us / 10_000u64, 2u64, ".")} s"
 }
 
-/// `n` in groups of three once it has five digits, as Spanish does: "1234", "12.345".
-pub fn count_text(n: u64) -> str {
-    if n < 10_000u64 { return "$n" }
-    let rest = n % 1_000u64
-    let zeros = if rest < 10u64 { "00" } else if rest < 100u64 { "0" } else { "" }
-    "${grouped(n / 1_000u64)}.$zeros$rest"
-}
+/// `n` in groups of three once it is long enough: "1,234", and in Spanish "1234" and "12.345".
+pub fn Texts.count_text(t: Texts, n: u64) -> str { if n < t.group_from { "$n" } else { grouped(n, t.group) } }
 
-priv fn grouped(n: u64) -> str {
+priv fn grouped(n: u64, mark: str) -> str {
     if n < 1_000u64 { return "$n" }
     let rest = n % 1_000u64
     let zeros = if rest < 10u64 { "00" } else if rest < 100u64 { "0" } else { "" }
-    "${grouped(n / 1_000u64)}.$zeros$rest"
+    "${grouped(n / 1_000u64, mark)}$mark$zeros$rest"
 }
 
-/// "1 carpeta", "12 carpetas".
-pub fn count_of(n: u64, one: str, many: str) -> str {
-    if n == 1u64 { "1 $one" } else { "${count_text(n)} $many" }
+/// "1 folder", "12 folders".
+pub fn Texts.count_of(t: Texts, n: u64, what: Noun) -> str {
+    if n == 1u64 { "1 ${what.one}" } else { "${t.count_text(n)} ${what.many}" }
 }
 
 /// When the local clock changes, asked once so that drawing a date never calls the system.
@@ -121,7 +116,14 @@ pub fn Zone.at(z: Zone, secs: i64) -> i64 {
     0
 }
 
-priv const MONTHS: [str; 12] = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"]
+/// Month `n`, from 1 on, as `months` says it.
+priv fn Texts.month(t: Texts, n: u64) -> str {
+    let raw: [u8] = t.months
+    let from: u64 = 0u64
+    for _k in 1u64..n { from = std.bytes.find_byte(raw, from, raw.len, ' ') + 1u64 }
+    t.months[from..std.bytes.find_byte(raw, from, raw.len, ' ')].clone()
+}
+
 /// Years 0 and 9999, so that a broken date on disk never stops the list.
 priv const FIRST: i64 = -62_167_219_200
 priv const LAST: i64 = 253_402_214_400
@@ -140,15 +142,15 @@ priv fn local_moment(secs: i64, z: Zone) -> Moment {
 
 priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
 
-/// A date as short as it can be: "hoy 14:32", "ayer 9:05", "13 sep 14:32", "13 sep 2024".
-pub fn date_text(secs: i64, now: i64, z: Zone) -> str {
-    let t = local_moment(secs, z)
+/// A date as short as it can be: "today 14:32", "yesterday 9:05", "13 sep 14:32", "13 sep 2024".
+pub fn Texts.date_text(t: Texts, secs: i64, now: i64, z: Zone) -> str {
+    let m = local_moment(secs, z)
     let n = local_moment(now, z)
-    let clock = "${t.hour}:${two(t.minute)}"
-    if t.day == n.day { return "hoy $clock" }
-    if t.day == n.day - 1 { return "ayer $clock" }
-    let month = MONTHS[t.date.month.to_u64() - 1u64]
-    let day = t.date.day.to_u64()
-    if t.date.year == n.date.year { return "$day $month $clock" }
-    "$day $month ${t.date.year}"
+    let clock = "${m.hour}:${two(m.minute)}"
+    if m.day == n.day { return "${t.today} $clock" }
+    if m.day == n.day - 1 { return "${t.yesterday} $clock" }
+    let month = t.month(m.date.month.to_u64())
+    let day = m.date.day.to_u64()
+    if m.date.year == n.date.year { return "$day $month $clock" }
+    "$day $month ${m.date.year}"
 }

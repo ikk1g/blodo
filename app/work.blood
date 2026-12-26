@@ -6,7 +6,12 @@ namespace explorer
 pub const MOVERS: u64 = 6u64
 
 /// A job on its way to whoever does it.
-pub struct Task { claim: Claim, job: Job }
+pub struct Task {
+    claim: Claim
+    job: Job
+    /// The language to say in how it went.
+    tongue: Tongue = .English
+}
 
 /// What a job has its hands on.
 pub struct Claim {
@@ -150,7 +155,7 @@ priv fn mover(l: Line, p: Progress) needs { Sys, Wake, std.os.Libc, std.sys.FsSy
         let id = task.claim.id
         p.reset()
         p.id.store(id, .Release)
-        let outcome = perform(task.job, l.bin, p)
+        let outcome = perform(task.job, l.bin, task.tongue.texts(), p)
         p.id.store(0u64, .Release)
         // It is told before anybody can go on from what this one did: whoever undoes starts with
         // the last one told.

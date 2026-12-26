@@ -42,7 +42,7 @@ try:
 finally:
     k.terminate(); k.wait(5)
     shutil.rmtree(W, ignore_errors=True)
-print(seen, "carpetas distintas leídas,", open(log).read().count("2 de 20 que buscan '7'"), "búsquedas dentro de una")
+print(seen, "carpetas distintas leídas,", open(log).read().count("2 of 20 for '7'"), "búsquedas dentro de una")
 ok = seen >= N * 0.95 and last[0] <= first[0] + 2 and last[1] <= first[1] + 1 and last[2] <= first[2] + 12
 print("TODO BIEN" if ok else "MAL")
 sys.exit(not ok)

@@ -215,7 +215,7 @@ priv fn find_said(l: Line, quest: u64) -> Said {
 
 priv fn ask_find(l: Line, quest: u64, root: str, query: str, hidden: bool, fresh: bool) {
     l.quest.store(quest, .Release)
-    let _ = l.finds.send(.Seek { seek: Seek { quest, root: std.path.OsPath.from_str(root), query: query.clone(), hidden, fresh, began: std.perf.now_ns() } })
+    let _ = l.finds.send(.Seek { seek: Seek { quest, root: std.path.OsPath.from_str(root), query: query.clone(), hidden, fresh } })
 }
 
 priv fn found_text(s: Said) -> str {

@@ -1481,6 +1481,14 @@ void blood_linux_window_icon(uint64_t handle, const uint8_t *data, uint64_t len)
     if (reg) icon_apply(reg->icon_manager, reg->shm, s->xdg_top, data, (size_t)len);
 }
 
+// The title bar takes now the colours of the last file given to blood_linux_title_colors.
+void blood_linux_title_recolor(uint64_t handle) {
+    BORROW_SHELL(s, handle);
+    if (!s || s->dead || s->kind != UI_SURFACE_WAYLAND) return;
+    WaylandRegistry *reg = wayland_registry(s);
+    if (reg && reg->title_palette) wl_proxy_marshal_flags(reg->title_palette, 0, NULL, 1, 0, g_title_colors);
+}
+
 // The files another program copied, as GNOME writes them: a line with `copy` or `cut`, then their
 // addresses, one a line. 0 when there are none, or when they are our own.
 uint64_t blood_linux_files_read(uint64_t handle, uint8_t *out, uint64_t cap) {

@@ -15,6 +15,6 @@ try:
         time.sleep(0.7)
         a.terminate(); a.wait(3)
         text = [l.rstrip() for l in open(os.environ["NEST"] + f"/start{i}.log") if "WARN" not in l and l.strip()]
-        print("\n".join(text) if i == n - 1 else [l for l in text if "fotograma" in l])
+        print("\n".join(text) if i == n - 1 else [l for l in text if "first frame" in l])
 finally:
     k.terminate(); k.wait(5)
