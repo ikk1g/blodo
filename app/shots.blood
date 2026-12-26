@@ -12,6 +12,7 @@ priv const DOWN: i32 = 0xF701
 priv const RIGHT: i32 = 0xF703
 priv const PAGE_DOWN: i32 = 0xF72D
 priv const RIGHT_BUTTON: u32 = 0x0001_0000u32
+priv const MIDDLE_BUTTON: u32 = 0x0002_0000u32
 
 /// Lets the window work until nothing is left to do.
 priv fn settle(l: Line, mut g: Rig, mut sh: ui.Window, mut w: ui.Scene<Msg>, mut a: App)
@@ -212,6 +213,46 @@ fn take_shots() -> u8
         }
         send(sh, ui.engine.EV_KEY, 0u32, 27, 0)
         settle(l, mut g, mut sh, mut w, mut a)
+        // Several folders at once: from the side bar, from the list and with the keyboard.
+        click(sh, 60.0, BAR + 26.0, 0u32)
+        settle(l, mut g, mut sh, mut w, mut a)
+        click(sh, 60.0, BAR + 10.0 + 3.0 * 32.0 + 16.0, MIDDLE_BUTTON)
+        settle(l, mut g, mut sh, mut w, mut a)
+        click(sh, SIDE + 130.0, STRIP + row_y(4u64), MIDDLE_BUTTON)
+        settle(l, mut g, mut sh, mut w, mut a)
+        send(sh, ui.engine.EV_KEY, CTRL, 9, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        click(sh, SIDE + 130.0, STRIP + row_y(2u64), 0u32)
+        point(sh, SIDE + 500.0, BAR + 15.0)
+        snap(l, mut g, mut sh, mut w, mut a, "pestanas")
+        for _i in 0u64..9u64 { send(sh, ui.engine.EV_KEY, CTRL, 116, 0) }
+        for _i in 0u64..5u64 { send(sh, ui.engine.EV_KEY, CTRL | SHIFT, 9, 0) }
+        snap(l, mut g, mut sh, mut w, mut a, "pestanas-muchas")
+        for _i in 0u64..11u64 { send(sh, ui.engine.EV_KEY, CTRL, 119, 0) }
+        settle(l, mut g, mut sh, mut w, mut a)
+        // Two favourites, and the menu of one.
+        send(sh, ui.engine.EV_KEY, CTRL, 108, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        write(sh, "~/Projects")
+        send(sh, ui.engine.EV_KEY, 0u32, 13, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        click(sh, SIDE + 100.0, row_y(1u64), 0u32)
+        click(sh, SIDE + 100.0, row_y(2u64), SHIFT)
+        send(sh, ui.engine.EV_KEY, CTRL, 100, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        let own = BAR + 10.0 + (a.places.len() - 2u64).to_f32() * 32.0 + 8.0 + 16.0
+        click(sh, 60.0, own, 0u32)
+        snap(l, mut g, mut sh, mut w, mut a, "favoritos")
+        click(sh, 60.0, own + 32.0, RIGHT_BUTTON)
+        settle(l, mut g, mut sh, mut w, mut a)
+        point(sh, 120.0, own + 32.0 + 50.0)
+        snap(l, mut g, mut sh, mut w, mut a, "favoritos-menu")
+        click(sh, 120.0, own + 32.0 + 50.0, 0u32)
+        settle(l, mut g, mut sh, mut w, mut a)
+        send(sh, ui.engine.EV_KEY, CTRL, 100, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        click(sh, 60.0, BAR + 26.0, 0u32)
+        settle(l, mut g, mut sh, mut w, mut a)
         // The settings, and the light theme in Spanish.
         send(sh, ui.engine.EV_KEY, CTRL, 44, 0)
         snap(l, mut g, mut sh, mut w, mut a, "ajustes")
@@ -245,6 +286,10 @@ fn take_shots() -> u8
         settle(l, mut g, mut sh, mut w, mut a)
         write(sh, "ot")
         snap(l, mut g, mut sh, mut w, mut a, "blanco-filtro")
+        send(sh, ui.engine.EV_KEY, CTRL, 116, 0)
+        snap(l, mut g, mut sh, mut w, mut a, "blanco-pestanas")
+        send(sh, ui.engine.EV_KEY, CTRL, 119, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
         write(sh, "zz")
         snap(l, mut g, mut sh, mut w, mut a, "blanco-nada")
         send(sh, ui.engine.EV_KEY, 0u32, 27, 0)

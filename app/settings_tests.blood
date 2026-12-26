@@ -41,6 +41,19 @@ test "a folder and an order come back from the file as they were written" {
     assert settings_in(with_value("folder = file:///a", "folder", address_of(std.path.OsPath.new())).view_of()).folder.is_empty()
 }
 
+test "a word goes into a list and out of it, and the others stay" {
+    let a = "file:///a%20b"
+    let b = "file:///%FF"
+    let one = with_value("places = file:///otra futuro\ntheme = dark\n", "places", with_word("file:///otra futuro", a, true))
+    assert shown_name(one.view_of()) == "places = file:///otra futuro $a\ntheme = dark\n"
+    assert settings_in(one.view_of()).places.len() == 2u64 && settings_in(one.view_of()).places[1u64] == std.path.OsPath.from_str("/a b")
+    // Twice is once, wherever it was, and what is not there cannot go.
+    assert with_word("$a  $b $a", a, true) == "$a $b"
+    assert with_word("$a $b $a", a, false) == b
+    assert with_word(b, a, false) == b && with_word("", a, true) == a && with_word(a, a, false) == ""
+    assert settings_in("places = \ntheme = light").places.len() == 0u64
+}
+
 test "every choice comes back from the file as it was written" {
     for k in KNOBS {
         let words = k.words()
@@ -115,13 +128,18 @@ test "what is chosen gets to the file, and only that" {
         // Not even the folder for the settings is there.
         let config = std.path.OsPath.from_str("$root/config")
         let file = "$root/config/explorer/settings.conf"
-        keep_values(config, [("theme", "light"), ("language", "es")])?
+        keep_values(config, [Change { key: "theme", value: "light" }, Change { key: "language", value: "es" }])?
         assert std.sys.Fs.read_text(file)? == "theme = light\nlanguage = es\n"
         std.sys.Fs.write(file, b"# mine\ntheme = light\n")?
         let _ = Sys.fchmodat(FROM_CWD, c_path(file).view_of(), 0o640u32, 0)?
-        keep_values(config, [("theme", "system")])?
+        keep_values(config, [Change { key: "theme", value: "system" }])?
         assert std.sys.Fs.read_text(file)? == "# mine\ntheme = system\n"
         assert look(file, false) is .Some(st) && (st.mode & 0o777u16) == 0o640u16
+        // Another window put a favourite there that this one has not heard of.
+        std.sys.Fs.write(file, b"theme = system\nplaces = file:///a\n")?
+        keep_values(config, [Change { key: "places", value: "file:///b", word: .Some(true) }, Change { key: "places", value: "file:///a", word: .Some(false) }])?
+        assert std.sys.Fs.read_text(file)? == "theme = system\nplaces = file:///b\n"
+        std.sys.Fs.write(file, b"# mine\ntheme = system\n")?
         // Nothing is left beside it.
         assert std.os.list_dir("$root/config/explorer")?.len() == 1u64
 
@@ -129,19 +147,19 @@ test "what is chosen gets to the file, and only that" {
         std.sys.Fs.create_dir("$root/dotfiles")?
         std.sys.Fs.rename(file, "$root/dotfiles/explorer.conf")?
         let _ = Sys.symlinkat(c_path(b"../../dotfiles/explorer.conf").view_of(), FROM_CWD, c_path(file).view_of())?
-        keep_values(config, [("language", "en")])?
+        keep_values(config, [Change { key: "language", value: "en" }])?
         assert std.sys.Fs.read_text("$root/dotfiles/explorer.conf")? == "# mine\ntheme = system\nlanguage = en\n"
         assert look(file, false) is .Some(st) && (st.mode & 0o170000u16) == 0o120000u16
         // One that leads nowhere yet gets its file.
         std.sys.Fs.rename("$root/dotfiles/explorer.conf", "$root/dotfiles/old")?
-        keep_values(config, [("theme", "dark")])?
+        keep_values(config, [Change { key: "theme", value: "dark" }])?
         assert std.sys.Fs.read_text("$root/dotfiles/explorer.conf")? == "theme = dark\n"
 
         // A folder nobody can write in, and a file nobody can read, are left as they are.
         let _ = Sys.unlink(c_path(file).view_of())?
         std.sys.Fs.write(file, b"theme = light\n")?
         let _ = Sys.fchmodat(FROM_CWD, c_path(file).view_of(), 0u32, 0)?
-        let code = try { keep_values(config, [("theme", "dark")])?; 0 } catch { std.os.Errno { code } => code }
+        let code = try { keep_values(config, [Change { key: "theme", value: "dark" }])?; 0 } catch { std.os.Errno { code } => code }
         assert code == std.os.EACCES
         let _ = Sys.fchmodat(FROM_CWD, c_path(file).view_of(), 0o600u32, 0)?
         assert std.sys.Fs.read_text(file)? == "theme = light\n"
@@ -169,13 +187,18 @@ test "the newest choice wins, whoever writes it" {
             }
             // Whichever is written first goes first in the file, so that is settled before the rush.
             for key in ["theme", "round"] {
-                l.keep(key, "none")
+                l.keep(Change { key: key.clone(), value: "none" })
                 assert l.write_kept() == 0
             }
+            // Of a list every word counts, and the last that was said of each.
+            for (word, on) in [("a", true), ("b", true), ("a", false), ("c", true), ("c", true)] { l.keep(Change { key: "list", value: word.clone(), word: .Some(on) }) }
+            assert l.write_kept() == 0
+            assert std.bytes.eq(value_in(text_of(std.path.OsPath.from_str(file)).view_of(), "", "list") ?? "", "b c")
+            std.sys.Fs.write(file, b"theme = none\nround = none\n")?
             for round in 0u64..20u64 {
                 for i in 0u64..12u64 {
-                    l.keep("theme", if i % 2u64 == 0u64 { "dark" } else { "light" })
-                    l.keep("round", "$round.$i")
+                    l.keep(Change { key: "theme", value: if i % 2u64 == 0u64 { "dark" } else { "light" } })
+                    l.keep(Change { key: "round", value: "$round.$i" })
                 }
                 // As at the end, when nobody else is going to do it.
                 assert l.write_kept() == 0
@@ -184,7 +207,7 @@ test "the newest choice wins, whoever writes it" {
         }
         // Without a place for them they are kept nowhere, and that is not a failure.
         l.config = std.path.OsPath.new()
-        l.keep("theme", "dark")
+        l.keep(Change { key: "theme", value: "dark" })
         assert l.write_kept() == 0
         assert std.sys.Fs.read_text(file)? == "theme = light\nround = 19.11\n"
     }

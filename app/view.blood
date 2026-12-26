@@ -40,10 +40,22 @@ pub enum Msg {
     Dig { on: bool }
     /// Opens the card of the settings.
     Settings
+    Help
     /// Makes the setting in some row of the card the one number `to`.
     Set { row: u64, to: u64 }
     /// The preview goes to the next one, or to the one before.
     Flip { up: bool }
+    ShowTab { ix: u64 }
+    /// The tab after the one on screen, or the one before.
+    TurnTab { back: bool }
+    /// `NONE` stands for the one on screen.
+    CloseTab { ix: u64 }
+    NewTab
+    ReopenTab
+    /// Opens a folder in a tab behind this one.
+    Behind { path: std.path.OsPath }
+    /// The menu of a folder of the side bar.
+    SideMenu { path: std.path.OsPath, x: f32, y: f32 }
 }
 
 pub const START: u32 = 0x4003u32
@@ -54,7 +66,7 @@ pub fn query_id() -> ui.Id { ui.Id.root().child("root").child("all").child("bar"
 pub fn path_id() -> ui.Id { ui.Id.root().child("root").child("all").child("bar").child("path") }
 pub fn name_id() -> ui.Id { list_id().child("name").child("field") }
 /// The menu, the question, the settings or the preview, which take the keyboard while they cover the list.
-pub fn over_id(a: App) -> ui.Id { ui.Id.root().child("root").child(match a.mode { .Menu { .. } => "menu", .Settings { .. } => "settings", .Preview => "preview", _ => "confirm" }) }
+pub fn over_id(a: App) -> ui.Id { ui.Id.root().child("root").child(match a.mode { .Menu { .. } => "menu", .Settings { .. } => "settings", .Help => "help", .Preview => "preview", _ => "confirm" }) }
 
 priv fn fixed(w: f32, h: f32, style: ui.StyleId) -> ui.Box { ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style } }
 
@@ -113,6 +125,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
             v.row("mid", ui.Box { h: .Fill }) { mut v =>
                 if a.side() > 0.0 { side(a, look, mut v) }
                 v.col("main", ui.Box { h: .Fill }) { mut v =>
+                    if a.strip() > 0.0 { tab_strip(a, look, mut v) }
                     heads(a, look, mut v)
                     v.stack("clip", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v => list(a, look, mut v) }
                 }
@@ -120,10 +133,11 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
             foot(a, look, mut v)
         }
         match a.mode {
-            .Menu { x, y, items, at } => menu(look, x, y, items, at, mut v)
+            .Menu { x, y, items, at, .. } => menu(look, x, y, items, at, mut v)
             .Confirm { paths, yes } => confirm(a, look, paths, yes, mut v)
             .Pack { ways, .. } => crate_card(a, look, ways, mut v)
             .Settings { at } => sheet(a, look, at, mut v)
+            .Help => help(a, look, mut v)
             .Preview => glass(a, look, mut v)
             _ => ()
         }
@@ -135,10 +149,28 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
     v.key(.Escape, ui.Mods {}, .Cancel)
     v.key(.Char { ch: 108u32 }, ui.Mods { cmd: true }, .WritePath)
     v.key(.Char { ch: 44u32 }, ui.Mods { cmd: true }, .Settings)
+    v.key(.F { n: 1u8 }, ui.Mods {}, .Help)
     v.key(.Char { ch: 102u32 }, ui.Mods { cmd: true }, .Key { key: .Char { ch: 102u32 }, mods: ui.Mods { cmd: true } })
     v.key(.Left, ui.Mods { opt: true }, .Back)
     v.key(.Right, ui.Mods { opt: true }, .Ahead)
     v.key(.Up, ui.Mods { opt: true }, .Up)
+    v.key(.Char { ch: 116u32 }, ui.Mods { cmd: true }, .NewTab)
+    v.key(.Char { ch: 116u32 }, ui.Mods { cmd: true, shift: true }, .ReopenTab)
+    v.key(.Char { ch: 119u32 }, ui.Mods { cmd: true }, .CloseTab { ix: NONE })
+    v.key(.Tab, ui.Mods { cmd: true }, .TurnTab { back: false })
+    v.key(.Tab, ui.Mods { cmd: true, shift: true }, .TurnTab { back: true })
+    // As in a browser, nine is the last one.
+    for n in 0u64..9u64 { v.key(.Char { ch: 49u32 + n.to_u32() }, ui.Mods { cmd: true }, .ShowTab { ix: if n == 8u64 { a.tabs.len() - 1u64 } else { n } }) }
+}
+
+/// The middle button opens in a tab behind this one what the left one opens here. In the side bar the
+/// right one has a menu.
+priv fn other_buttons(path: std.path.OsPath, menu: bool, mut v: ui.View<Msg>) {
+    v.on_input { move e => match e.kind {
+        .Down { button: .Middle, .. } => .Send(.Behind { path: path.clone() })
+        .Down { button: .Right, .. } => if menu { .Send(.SideMenu { path: path.clone(), x: e.rect.x + e.x, y: e.rect.y + e.y }) } else { .Pass }
+        _ => .Pass
+    } }
 }
 
 // The bar at the top
@@ -268,6 +300,7 @@ priv fn crumbs_row(a: App, look: Look, mut v: ui.View<Msg>) {
                 say(mut v, text, 6.0, 0.0, w, 25.0, if last { look.text } else { look.soft }, font(TEXT))
             }
             v.on_click(.Crumb { ix: i })
+            other_buttons(list[i].path, false, mut v)
         }
     }
     v.on_click(.WritePath)
@@ -276,41 +309,49 @@ priv fn crumbs_row(a: App, look: Look, mut v: ui.View<Msg>) {
 // The side: places, and the disks as vials
 
 priv fn side(a: App, look: Look, mut v: ui.View<Msg>) {
-    v.col("side", ui.Box { w: .Fixed { pt: SIDE }, h: .Fill, pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+    v.stack("side", ui.Box { w: .Fixed { pt: SIDE }, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         block(mut v, SIDE - 1.0, 0.0, 1.0, a.size.h, look.line)
-        let hot = v.style(ui.Style { hover_bg: .Some(look.hover) })
-        let here = a.page.path.view_of()
-        // The deepest place this folder is in.
-        let inside = NONE
-        for i in 0u64..a.places.len() {
-            let p = a.places[i].path.view_of()
-            if !a.in_bin() && is_under(here, p) && (inside == NONE || p.len > a.places[inside].path.len()) { inside = i }
-        }
-        for i in 0u64..=a.places.len() {
-            let trash = i == a.places.len()
-            if trash { v.spacer("s", .Fill, .Fixed { pt: 8.0 }) }
-            let label = if trash { a.t.bin.clone() } else { a.places[i].label(a.t) }
-            let on = if trash { a.in_bin() } else { i == inside && std.bytes.eq(here, a.places[i].path.view_of()) }
-            v.stack_at("place", i, fixed(SIDE - 1.0, 32.0, hot)) { mut v =>
-                let w = letters(label).to_f32() * ADVANCE
-                if on { paint_stamp(mut v, ui.Rect.new(14.0, 4.0, w + 18.0, 24.0), look.blood, seed_of(label)) }
-                say(mut v, label, 23.0, 0.0, w + 8.0, 31.0, if on { look.ink } else if i == inside { look.bright } else { look.soft }, if on { font_bold(TEXT) } else { font(TEXT) })
+        v.scroll("rows", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 8.0 } }) { mut v =>
+            let hot = v.style(ui.Style { hover_bg: .Some(look.hover) })
+            let here = a.page.path.view_of()
+            // The deepest place this folder is in.
+            let inside = NONE
+            for i in 0u64..a.places.len() {
+                let p = a.places[i].path.view_of()
+                if !a.in_bin() && is_under(here, p) && (inside == NONE || p.len > a.places[inside].path.len()) { inside = i }
             }
-            v.on_click(.Place { ix: i })
-        }
-        v.spacer("s3", .Fill, .Fixed { pt: 14.0 })
-        for i in 0u64..a.drives.len() {
-            let d = a.drives[i]
-            let on = !a.in_bin() && std.bytes.eq(here, d.path.view_of())
-            v.stack_at("drive", i, fixed(SIDE - 1.0, 60.0, hot)) { mut v =>
-                let text = fit(d.label(a.t), 18u64)
-                let w = letters(text).to_f32() * ADVANCE
-                if on { paint_stamp(mut v, ui.Rect.new(14.0, 3.0, w + 18.0, 24.0), look.blood, seed_of(text)) }
-                say(mut v, text, 23.0, 0.0, w + 8.0, 29.0, if on { look.ink } else { look.soft }, if on { font_bold(TEXT) } else { font(TEXT) })
-                vial(look, 23.0, 29.0, SIDE - 47.0, d.fill(), mut v)
-                say(mut v, d.state_text(a.now, a.t), 23.0, 39.0, SIDE - 47.0, 18.0, look.dim, font(SMALL - 1.0))
+            let names = a.place_names()
+            let own: u64 = 0u64
+            while own < a.places.len() && !(a.places[own].what is .Favourite) { own += 1u64 }
+            for i in 0u64..=a.places.len() {
+                let trash = i == a.places.len()
+                // The favourites and the trash go apart.
+                if trash || i == own { v.spacer(if trash { "s" } else { "s2" }, .Fill, .Fixed { pt: 8.0 }) }
+                let label = fit(if trash { a.t.bin.clone() } else { names[i].clone() }, 18u64)
+                let on = if trash { a.in_bin() } else { i == inside && std.bytes.eq(here, a.places[i].path.view_of()) }
+                v.stack_at("place", i, fixed(SIDE - 1.0, 32.0, hot)) { mut v =>
+                    let w = letters(label).to_f32() * ADVANCE
+                    if on { paint_stamp(mut v, ui.Rect.new(14.0, 4.0, w + 18.0, 24.0), look.blood, seed_of(label)) }
+                    say(mut v, label, 23.0, 0.0, w + 8.0, 31.0, if on { look.ink } else if i == inside { look.bright } else { look.soft }, if on { font_bold(TEXT) } else { font(TEXT) })
+                }
+                v.on_click(.Place { ix: i })
+                other_buttons(if trash { std.path.OsPath.new() } else { a.places[i].path.clone() }, true, mut v)
             }
-            v.on_click(.Drive { ix: i })
+            v.spacer("s3", .Fill, .Fixed { pt: 14.0 })
+            for i in 0u64..a.drives.len() {
+                let d = a.drives[i]
+                let on = !a.in_bin() && std.bytes.eq(here, d.path.view_of())
+                v.stack_at("drive", i, fixed(SIDE - 1.0, 60.0, hot)) { mut v =>
+                    let text = fit(d.label(a.t), 18u64)
+                    let w = letters(text).to_f32() * ADVANCE
+                    if on { paint_stamp(mut v, ui.Rect.new(14.0, 3.0, w + 18.0, 24.0), look.blood, seed_of(text)) }
+                    say(mut v, text, 23.0, 0.0, w + 8.0, 29.0, if on { look.ink } else { look.soft }, if on { font_bold(TEXT) } else { font(TEXT) })
+                    vial(look, 23.0, 29.0, SIDE - 47.0, d.fill(), mut v)
+                    say(mut v, d.state_text(a.now, a.t), 23.0, 39.0, SIDE - 47.0, 18.0, look.dim, font(SMALL - 1.0))
+                }
+                v.on_click(.Drive { ix: i })
+                other_buttons(d.path, true, mut v)
+            }
         }
     }
 }
@@ -555,10 +596,16 @@ priv fn foot(a: App, look: Look, mut v: ui.View<Msg>) {
         if job is .Some(e) { small_button(look, "stop", a.t.stop, .StopJob { id: e.id }, mut v) }
         if undo || job is .Some(_) { () } else if a.hunt.on { small_button(look, "dig", a.t.this_folder, .Dig { on: false }, mut v) }
         else if a.query.value.len > 0u64 && !a.in_bin() { small_button(look, "dig", a.t.subfolders, .Dig { on: true }, mut v) }
-        let w = letters(a.t.settings).to_f32() * ADVANCE_SMALL
-        v.stack("settings", fixed(w, FOOT, v.style(ui.Style { hover_color: .Some(look.text) }))) { mut v => say(mut v, a.t.settings, 0.0, 0.0, w + 4.0, FOOT - 1.0, look.dim, font(SMALL)) }
-        v.on_click(.Settings)
+        quiet_button(look, "help", a.t.keys_title, .Help, mut v)
+        quiet_button(look, "settings", a.t.settings, .Settings, mut v)
     }
+}
+
+/// A word of the foot that can be pressed.
+priv fn quiet_button(look: Look, key: str, label: str, move msg: Msg, mut v: ui.View<Msg>) {
+    let w = letters(label).to_f32() * ADVANCE_SMALL
+    v.stack(key, fixed(w, FOOT, v.style(ui.Style { hover_color: .Some(look.text) }))) { mut v => say(mut v, label, 0.0, 0.0, w + 4.0, FOOT - 1.0, look.dim, font(SMALL)) }
+    v.on_click(move msg)
 }
 
 priv fn small_button(look: Look, key: str, label: str, move msg: Msg, mut v: ui.View<Msg>) {
@@ -648,7 +695,7 @@ priv fn confirm(a: App, look: Look, paths: Vec<std.path.OsPath>, yes: bool, mut 
     let y = ((a.size.h - CARD_H) / 2.0).round()
     let top = v.style(ui.Style { overlay: true })
     v.stack("confirm", ui.Box { h: .Fill, style: top }) { mut v =>
-        card(a, look, x, y, CARD_H, mut v)
+        card(a, look, ui.Rect.new(x, y, CARD_W, CARD_H), mut v)
         let what = if paths.len() == 1u64 { fit(line_of(leaf(paths[0u64])), 28u64) } else { a.t.count_of(paths.len(), a.t.item) }
         say(mut v, fill(a.t.erase_ask, [what]), x + 24.0, y + 20.0, CARD_W - 48.0, 28.0, look.text, font_bold(18.0))
         say(mut v, a.t.erase_warn, x + 24.0, y + 52.0, CARD_W - 48.0, 22.0, look.soft, font(SMALL))
@@ -670,9 +717,9 @@ priv fn confirm(a: App, look: Look, paths: Vec<std.path.OsPath>, yes: bool, mut 
 }
 
 /// A card over the window, which goes dim behind it.
-priv fn card(a: App, look: Look, x: f32, y: f32, h: f32, mut v: ui.View<Msg>) {
+priv fn card(a: App, look: Look, at: ui.Rect, mut v: ui.View<Msg>) {
     block(mut v, 0.0, 0.0, a.size.w, a.size.h, look.veil)
-    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, CARD_W, h), fill: look.panel, radius: 3.0, border_w: 1.0, border_color: look.edge })
+    let _ = v.paint_rect(ui.PaintRect { at, fill: look.panel, radius: 3.0, border_w: 1.0, border_color: look.edge })
 }
 
 /// One of several, of which one is `on`.
@@ -748,11 +795,11 @@ pub fn App.take(mut a: App, move msg: Msg) {
         .Accept => a.accept()
         .Cancel => a.cancel()
         .SortBy { by } => {
+            let _ = a.done_writing()
             a.sort_by(by)
             a.scroll = 0.0
             a.goal = 0.0
             if a.count > 0u64 { a.reveal(a.cursor) }
-            a.focus = .List
         }
         .MenuAt { ix } => a.menu_at(ix)
         .Choose { ix } => {
@@ -777,11 +824,19 @@ pub fn App.take(mut a: App, move msg: Msg) {
             a.focus = .Query
         }
         .Settings => a.open_settings()
+        .Help => a.open_help()
         .Set { row, to } => {
             a.choose(KNOBS[row], to)
             a.mode = .Settings { at: row }
         }
         .Flip { up } => a.flip(up)
+        .ShowTab { ix } => a.show_tab(ix)
+        .TurnTab { back } => a.turn_tab(back)
+        .CloseTab { ix } => a.close_tab(if ix == NONE { a.tab } else { ix })
+        .NewTab => a.new_tab()
+        .ReopenTab => a.reopen_tab()
+        .Behind { path } => a.open_behind(path)
+        .SideMenu { path, x, y } => a.side_menu(path, x, y)
     }
 }
 

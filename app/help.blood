@@ -1,0 +1,83 @@
+/// The sheet that says what each key does.
+namespace explorer
+
+pub fn Tongue.keys(t: Tongue) -> [str; 41] { match t { .English => ENGLISH_KEYS, .Spanish => SPANISH_KEYS } }
+
+/// The entry that starts the second column, when there is room for two.
+pub const KEYS_SPLIT: u64 = 20u64
+pub const KEYS_COL: f32 = 380.0
+/// How much of it is for what to press.
+pub const KEYS_CHORD: f32 = 126.0
+priv const KEYS_ROW: f32 = 24.0
+/// What a heading has above it, unless it is the first.
+priv const KEYS_GAP: f32 = 12.0
+priv const KEYS_TOP: f32 = 62.0
+
+/// What to press and what it does. A heading only has the second.
+pub fn key_entry(line: str) -> (str, str) {
+    let raw: [u8] = line
+    let at = std.bytes.find(raw, 0u64, raw.len, " = ")
+    if at == raw.len { ("", line.clone()) } else { (line[0u64..at].clone(), line[at + 3u64..raw.len].clone()) }
+}
+
+pub fn App.open_help(mut a: App) {
+    a.mode = .Help
+    a.over = NONE
+    a.focus = .Over
+}
+
+/// How tall the entries from `from` to `to` are.
+priv fn keys_h(keys: [str], from: u64, to: u64) -> f32 {
+    let h: f32 = 0.0
+    for i in from..to { h += KEYS_ROW + (if i > from && key_entry(keys[i]).0.len == 0u64 { KEYS_GAP } else { 0.0 }) }
+    h
+}
+
+priv fn help(a: App, look: Look, mut v: ui.View<Msg>) {
+    let keys = a.tongue.keys()
+    let all = keys.len()
+    let two = a.size.w >= KEYS_COL * 2.0 + 40.0
+    let tall = if two { std.num.max(keys_h(keys, 0u64, KEYS_SPLIT), keys_h(keys, KEYS_SPLIT, all)) } else { keys_h(keys, 0u64, all) }
+    let w = if two { KEYS_COL * 2.0 + 24.0 } else { std.num.min(KEYS_COL + 24.0, a.size.w - 16.0) }
+    let h = std.num.min(KEYS_TOP + tall + 18.0, a.size.h - 16.0)
+    let at = ui.Rect.new(((a.size.w - w) / 2.0).round(), ((a.size.h - h) / 2.0).round(), w, h)
+    v.stack("help", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+        card(a, look, at, mut v)
+        say(mut v, a.t.keys_title, at.x + 24.0, at.y + 18.0, w - 80.0, 28.0, look.text, font_bold(18.0))
+        say_mid(mut v, "×", at.x + w - 46.0, at.y + 18.0, 28.0, 28.0, look.soft, font(20.0))
+        v.col("in", ui.Box { pad: ui.Insets { left: at.x, top: at.y + KEYS_TOP, right: 0.0, bottom: 0.0 } }) { mut v =>
+            // In a small window the wheel moves them.
+            v.scroll("keys", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h - KEYS_TOP - 8.0 } }) { mut v =>
+                v.stack("all", fixed(w, tall, ui.StyleId.none())) { mut v =>
+                    if two { key_column(keys, look, 0u64, KEYS_SPLIT, 24.0, mut v) }
+                    key_column(keys, look, if two { KEYS_SPLIT } else { 0u64 }, all, if two { KEYS_COL + 24.0 } else { 24.0 }, mut v)
+                }
+            }
+        }
+    }
+    v.on_input { move e => match e.kind {
+        .Down { .. } => {
+            let x = e.x - at.x
+            let y = e.y - at.y
+            if x < 0.0 || y < 0.0 || x >= w || y >= h || x >= w - 50.0 && y < 50.0 { .Send(.Cancel) } else { .Take }
+        }
+        .Move => .Take
+        .Key { key, .. } => match key { .Escape | .Enter | .Space | .F { n: 1u8 } => .Send(.Cancel), _ => .Take }
+        _ => .Pass
+    } }
+}
+
+priv fn key_column(keys: [str], look: Look, from: u64, to: u64, x: f32, mut v: ui.View<Msg>) {
+    let y: f32 = 0.0
+    for i in from..to {
+        let (chord, what) = key_entry(keys[i])
+        if chord.len == 0u64 {
+            if i > from { y += KEYS_GAP }
+            say(mut v, what, x, y, KEYS_COL - 24.0, KEYS_ROW - 1.0, look.bright, font(SMALL))
+        } else {
+            say(mut v, chord, x, y, KEYS_CHORD, KEYS_ROW - 1.0, look.text, font(TEXT))
+            say(mut v, what, x + KEYS_CHORD, y, KEYS_COL - KEYS_CHORD, KEYS_ROW - 1.0, look.soft, font(TEXT))
+        }
+        y += KEYS_ROW
+    }
+}

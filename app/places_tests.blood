@@ -34,3 +34,114 @@ test "this machine has a system disk that is neither empty nor overfull" {
         for d in all { assert d.fill() > 0.0 && d.fill() <= 1.0 }
     }
 }
+
+/// What is in the side bar, with the favourites in brackets.
+priv fn side_of(a: App) -> str {
+    let names = a.place_names()
+    let out = ""
+    for i in 0u64..names.len() {
+        if i > 0u64 { out.push(" ") }
+        out.push(if a.places[i].what is .Favourite { "[${names[i]}]" } else { names[i].clone() })
+    }
+    out
+}
+
+/// The home folder with some names in it, and with the folders of a desktop in the side bar.
+priv fn furnished(names: Vec<str>) -> App {
+    let a = opened(names)
+    a.places = [Place { what: .Home, path: path("/casa") }, Place { what: .Documents, path: path("/casa/docs") }]
+    a
+}
+
+test "a folder becomes a favourite and stops being one with the same key" {
+    let a = furnished(["docs/", "viaje/", "x y/", "nota"])
+    a.pick_only(1u64)
+    a.key(.Char { ch: 100u32 }, ui.Mods { cmd: true })
+    assert side_of(a) == "inicio documentos [viaje]"
+    assert wishes(mut a) == "ajusta places + = file:///casa/viaje"
+    assert said(a) == "añadido a favoritos: viaje"
+    a.key(.Char { ch: 100u32 }, ui.Mods { cmd: true })
+    assert side_of(a) == "inicio documentos"
+    assert wishes(mut a) == "ajusta places - = file:///casa/viaje"
+    // Of several, those that were not. Then, as all of them are, none.
+    a.act(.Like)
+    let _ = wishes(mut a)
+    a.pick_toggle(2u64)
+    a.act(.Like)
+    assert side_of(a) == "inicio documentos [viaje] [x y]"
+    assert wishes(mut a) == "ajusta places + = file:///casa/x%20y"
+    a.act(.Like)
+    assert side_of(a) == "inicio documentos" && said(a) == "quitado de favoritos: 2 elementos"
+    // One that the desktop put there is not touched.
+    let _ = wishes(mut a)
+    a.pick_only(0u64)
+    a.act(.Like)
+    assert side_of(a) == "inicio documentos" && wishes(mut a) == "" && said(a) == "ya está en la barra lateral: docs"
+    // Files are not places, and neither is the trash.
+    a.pick_only(3u64)
+    a.act(.Like)
+    a.pick_all()
+    a.act(.Like)
+    assert side_of(a) == "inicio documentos" && wishes(mut a) == ""
+    // With nothing selected it is the folder on screen.
+    enter_in(mut a, "/casa/viaje", ["b"], 2)
+    let _ = wishes(mut a)
+    a.act(.Like)
+    assert side_of(a) == "inicio documentos [viaje]" && wishes(mut a) == "ajusta places + = file:///casa/viaje"
+}
+
+test "the favourites of last time are in the side bar" {
+    let a = furnished(["docs/"])
+    a.settings = settings_in("places = file:///casa/docs file:///obra/src file:///otra/src file:///obra/src file:///casa/viaje")
+    a.add_favourites()
+    // Not twice, and two that are called the same are told apart.
+    assert side_of(a) == "inicio documentos [obra/src] [otra/src] [viaje]"
+    a.take(.Place { ix: 3u64 })
+    assert wishes(mut a) == "lee /otra/src"
+}
+
+test "the menu of the side bar is about the folder it was opened on" {
+    let a = furnished(["docs/", "viaje/", "nota"])
+    a.settings = settings_in("places = file:///obra/src")
+    a.add_favourites()
+    // What is selected in the list has nothing to do with it.
+    a.pick_only(1u64)
+    a.take(.SideMenu { path: path("/obra/src"), x: 60.0, y: 200.0 })
+    let .Menu { items, .. } = a.mode else { assert false }
+    assert items.len() == 2u64 && items[0u64].label == "en otra pestaña" && items[1u64].label == "quitar de favoritos"
+    a.key(.Down, PLAIN_KEYS)
+    a.key(.Enter, PLAIN_KEYS)
+    assert a.tabs.len() == 2u64 && a.tab == 0u64 && wishes(mut a) == "adelanta /obra/src"
+    a.take(.SideMenu { path: path("/obra/src"), x: 60.0, y: 200.0 })
+    a.take(.Choose { ix: 1u64 })
+    assert side_of(a) == "inicio documentos" && wishes(mut a) == "ajusta places - = file:///obra/src"
+    // Those of the desktop, the disks and the trash can only be opened.
+    for p in ["/casa/docs", "/", ""] {
+        a.take(.SideMenu { path: std.path.OsPath.from_str(p), x: 60.0, y: 200.0 })
+        assert a.mode is .Menu { items: some, .. } && some.len() == 1u64
+        a.cancel()
+    }
+    // And the one of the list is still about the list.
+    a.open_menu(300.0, 200.0)
+    a.act(.Like)
+    assert side_of(a) == "inicio documentos [viaje]"
+}
+
+test "the menu offers what can be done with favourites" {
+    let a = furnished(["docs/", "viaje/", "nota"])
+    let offered: fn(App) -> str = { a =>
+        let out = "-"
+        for it in a.menu_items() { if it.act is .Like { out = "${it.label}${if it.on { "" } else { " no" }}" } }
+        out
+    }
+    assert offered(a) == "añadir a favoritos"
+    a.pick_only(1u64)
+    assert offered(a) == "añadir a favoritos"
+    a.act(.Like)
+    assert offered(a) == "quitar de favoritos"
+    a.pick_only(2u64)
+    assert offered(a) == "-"
+    a.go(std.path.OsPath.new())
+    let _ = a.hear(.Folder { turn: a.turn, page: page_of("", ["viejo"]), watch: -1 })
+    assert a.in_bin() && offered(a) == "-"
+}

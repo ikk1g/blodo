@@ -2,7 +2,7 @@
 namespace explorer
 
 @derive(Copy, Eq, Show)
-pub enum Act { Open, Preview, Reveal, Copy, Cut, Paste, Rename, Pack, Unpack, CopyPath, NewFolder, Terminal, Trash, Restore, Erase, EraseAll, Settings }
+pub enum Act { Open, OpenTab, Preview, Reveal, Copy, Cut, Paste, Rename, Pack, Unpack, CopyPath, Like, NewFolder, Terminal, Trash, Restore, Erase, EraseAll, Settings, Help }
 
 /// An entry of the menu. `gap` leaves a space before it.
 pub struct Item { act: Act, label: str, keys: str, on: bool, gap: bool = false }
@@ -32,6 +32,7 @@ pub fn App.menu_items(a: App) -> Vec<Item> {
     if some && a.finds() {
         let out: Vec<Item> = [
             Item { act: .Open, label: a.t.open.clone(), keys: a.t.key_enter.clone(), on: true }
+            Item { act: .OpenTab, label: a.t.open_tab.clone(), keys: "", on: true }
             Item { act: .Preview, label: a.t.preview.clone(), keys: a.t.key_space.clone(), on: true }
             Item { act: .Unpack, label: a.t.unpack_there.clone(), keys: "ctrl e", on: true }
             Item { act: .Reveal, label: a.t.reveal.clone(), keys: "ctrl ${a.t.key_enter}", on: a.count == 1u64 }
@@ -40,9 +41,11 @@ pub fn App.menu_items(a: App) -> Vec<Item> {
             Item { act: .Rename, label: a.t.rename.clone(), keys: "f2", on: a.count == 1u64, gap: true }
             Item { act: .Pack, label: a.t.pack.clone(), keys: "ctrl ${a.t.key_shift} e", on: true }
             Item { act: .CopyPath, label: a.t.copy_path.clone(), keys: "", on: true }
+            a.like_item()
             Item { act: .Trash, label: a.t.throw.clone(), keys: a.t.key_delete.clone(), on: true, gap: true }
         ]
         if !a.all_packed() { out.retain({ it => !(it.act is .Unpack) }) }
+        if !a.all_folders() { out.retain({ it => !(it.act is .OpenTab | .Like) }) }
         return out
     }
     let paste = Item { act: .Paste, label: a.t.paste.clone(), keys: "ctrl v", on: true }
@@ -52,11 +55,14 @@ pub fn App.menu_items(a: App) -> Vec<Item> {
             move paste
             Item { act: .Terminal, label: a.t.terminal.clone(), keys: "f4", on: true, gap: true }
             Item { act: .CopyPath, label: a.t.copy_path.clone(), keys: "", on: true }
+            a.like_item()
             Item { act: .Settings, label: a.t.settings.clone(), keys: "ctrl ,", on: true, gap: true }
+            Item { act: .Help, label: a.t.keys_title.clone(), keys: "f1", on: true }
         ]
     }
     let out: Vec<Item> = [
         Item { act: .Open, label: a.t.open.clone(), keys: a.t.key_enter.clone(), on: true }
+        Item { act: .OpenTab, label: a.t.open_tab.clone(), keys: "ctrl ${a.t.key_enter}", on: true }
         Item { act: .Preview, label: a.t.preview.clone(), keys: a.t.key_space.clone(), on: true }
         Item { act: .Unpack, label: a.t.unpack_here.clone(), keys: "ctrl e", on: true }
         Item { act: .Copy, label: a.t.copy.clone(), keys: "ctrl c", on: true, gap: true }
@@ -65,19 +71,29 @@ pub fn App.menu_items(a: App) -> Vec<Item> {
         Item { act: .Rename, label: a.t.rename.clone(), keys: "f2", on: a.count == 1u64, gap: true }
         Item { act: .Pack, label: a.t.pack.clone(), keys: "ctrl ${a.t.key_shift} e", on: true }
         Item { act: .CopyPath, label: a.t.copy_path.clone(), keys: "", on: true }
+        a.like_item()
         Item { act: .Trash, label: a.t.throw.clone(), keys: a.t.key_delete.clone(), on: true, gap: true }
     ]
     if !a.all_packed() { out.retain({ it => !(it.act is .Unpack) }) }
+    if !a.all_folders() { out.retain({ it => !(it.act is .OpenTab | .Like) }) }
     out
 }
 
+/// The entry that makes folders favourites, or the opposite.
+priv fn App.like_item(a: App) -> Item {
+    let paths = a.liked()
+    Item { act: .Like, label: if a.all_favourites(paths) { a.t.unlike.clone() } else { a.t.like.clone() }, keys: "ctrl d", on: paths.len() > 0u64 }
+}
+
 /// Opens the menu with its corner at `x`, `y` of the window, or as near as it fits.
-pub fn App.open_menu(mut a: App, x: f32, y: f32) {
-    let items = a.menu_items()
+pub fn App.open_menu(mut a: App, x: f32, y: f32) { a.show_menu(a.menu_items(), x, y, .None) }
+
+/// The same with some other entries, about `of`.
+fn App.show_menu(mut a: App, move items: Vec<Item>, x: f32, y: f32, of: Option<std.path.OsPath>) {
     let h = menu_h(items)
     let left = std.num.max(std.num.min(x, a.size.w - MENU_W - 8.0), 8.0)
     let top = std.num.max(std.num.min(y, a.size.h - h - 8.0), 8.0)
-    a.mode = .Menu { x: left, y: top, items: move items, at: NONE }
+    a.mode = .Menu { x: left, y: top, items: move items, at: NONE, of: of.clone() }
     a.over = NONE
     a.focus = .Over
 }
@@ -90,6 +106,7 @@ priv fn App.doubt(mut a: App, move paths: Vec<std.path.OsPath>) {
 }
 
 pub fn App.act(mut a: App, what: Act) {
+    let about: Option<std.path.OsPath> = if a.mode is .Menu { of, .. } { of.clone() } else { .None }
     if a.mode is .Menu { .. } { a.mode = .Browse }
     a.focus = .List
     let bin = a.in_bin()
@@ -97,6 +114,8 @@ pub fn App.act(mut a: App, what: Act) {
     if what is .Paste || what is .NewFolder { a.stop_hunt(false) }
     match what {
         .Open => a.open_picked()
+        .OpenTab => { if about is .Some(path) { a.open_behind(path) } else { a.open_picked_behind() } }
+        .Like => a.like(if about is .Some(path) { [path.clone()] } else { a.liked() })
         .Preview => a.preview()
         .Reveal => a.go_to_result()
         .Copy => a.hold(false)
@@ -117,6 +136,7 @@ pub fn App.act(mut a: App, what: Act) {
             if bin && a.page.list.len() > 0u64 { a.doubt(Vec.from_fn<std.path.OsPath>(a.page.list.len(), { i => a.page.entry(i) })) }
         }
         .Settings => a.open_settings()
+        .Help => a.open_help()
     }
 }
 
@@ -268,6 +288,16 @@ pub fn App.accept(mut a: App) {
     a.start(.Rename { dir, from: move old, to: bytes_of(text) }, Errand {})
 }
 
+/// Pressing elsewhere is being done with the field in it. A name is taken, or dropped when it cannot
+/// be, and then the foot says why. Where to go is dropped. Tells whether it was a name.
+fn App.done_writing(mut a: App) -> bool {
+    let naming = a.mode is .Rename { .. }
+    if naming { a.accept() }
+    if naming || a.mode is .Path { a.mode = .Browse }
+    a.focus = .List
+    naming
+}
+
 /// A path as people write it: from the home folder with `~`, or from the folder on screen.
 pub fn path_from(text: str, home: std.path.OsPath, here: std.path.OsPath) -> std.path.OsPath {
     let raw: [u8] = text
@@ -341,7 +371,7 @@ pub fn App.answer(mut a: App, yes: bool) {
 pub fn uses_key(key: ui.KeyIn, mods: ui.Mods) -> bool {
     if mods.ctrl { return false }
     match key {
-        .Char { ch } => mods.cmd && !mods.opt && (match letter(ch) { 'a' | 'c' | 'x' | 'v' | 'z' | 'n' | 'l' | 'f' | 'h' | 'r' | 'e' | ',' => true, _ => false })
+        .Char { ch } => mods.cmd && !mods.opt && (match letter(ch) { 'a' | 'c' | 'x' | 'v' | 'z' | 'n' | 'l' | 'f' | 'h' | 'r' | 'e' | 'd' | ',' => true, _ => false })
         .F { n } => n == 2u8 || n == 3u8 || n == 4u8 || n == 5u8 || n == 10u8
         .Hotkey { .. } => false
         .Tab => false
@@ -378,13 +408,13 @@ pub fn App.key(mut a: App, key: ui.KeyIn, mods: ui.Mods) {
     match key {
         .Up => { if mods.opt { a.go_up() } else { a.step_to(if a.cursor == NONE { last } else { a.cursor }, 1u64, true, mods) } }
         .Down => { if mods.opt { a.open_picked() } else { a.step_to(a.cursor, 1u64, false, mods) } }
-        .PageUp => a.step_to(if a.cursor == NONE { 0u64 } else { a.cursor }, page, true, mods)
-        .PageDown => a.step_to(a.cursor, page, false, mods)
+        .PageUp => { if mods.cmd { a.turn_tab(true) } else { a.step_to(if a.cursor == NONE { 0u64 } else { a.cursor }, page, true, mods) } }
+        .PageDown => { if mods.cmd { a.turn_tab(false) } else { a.step_to(a.cursor, page, false, mods) } }
         .Home => a.step_to(0u64, last, true, mods)
         .End => a.step_to(0u64, last, false, mods)
         .Left => { if mods.opt { a.go_back() } else { a.go_up() } }
         .Right => { if mods.opt { a.go_ahead() } else if a.count == 1u64 && a.page.list.is_dir(a.picks()[0u64]) { a.open_picked() } }
-        .Enter => { if mods.cmd { a.go_to_result() } else { a.open_picked() } }
+        .Enter => { if !mods.cmd { a.open_picked() } else if a.finds() { a.go_to_result() } else { a.open_picked_behind() } }
         .Escape => a.cancel()
         .Backspace => {
             if a.query.value.len > 0u64 {
@@ -413,6 +443,7 @@ pub fn App.key(mut a: App, key: ui.KeyIn, mods: ui.Mods) {
                 'z' => a.undo()
                 'n' => a.act(.NewFolder)
                 'e' => a.act(if mods.shift { .Pack } else { .Unpack })
+                'd' => a.act(.Like)
                 'r' => a.reread()
                 'l' => a.start_path()
                 ',' => a.open_settings()
@@ -445,7 +476,7 @@ priv fn App.step_to(mut a: App, from: u64, n: u64, up: bool, mods: ui.Mods) {
 
 priv fn App.menu_at_cursor(mut a: App) {
     let y = if a.cursor == NONE { 0.0 } else { ((a.cursor + 1u64).to_f64() * ROW.to_f64() - a.scroll).to_f32() }
-    a.open_menu(a.side() + 46.0, BAR + HEAD + std.num.max(std.num.min(y, a.list_h()), 0.0))
+    a.open_menu(a.side() + 46.0, a.list_y() + std.num.max(std.num.min(y, a.list_h()), 0.0))
     a.menu_key(.Down)
 }
 
@@ -469,7 +500,7 @@ priv fn App.menu_key(mut a: App, key: ui.KeyIn) {
 
 /// Marks an entry of the menu.
 pub fn App.menu_at(mut a: App, ix: u64) {
-    if a.mode is .Menu { x, y, items, .. } { a.mode = .Menu { x, y, items: items.clone(), at: ix } }
+    if a.mode is .Menu { x, y, items, of, .. } { a.mode = .Menu { x, y, items: items.clone(), at: ix, of: of.clone() } }
 }
 
 /// Typing in the list filters it.
@@ -501,13 +532,7 @@ pub fn App.press(mut a: App, x: f32, y: f32, button: ui.Button, clicks: u32, mod
     }
     // In the trash opening is taking back, which should not happen by chance.
     let single = a.settings.single && !a.in_bin()
-    let naming = a.mode is .Rename { .. }
-    if naming {
-        a.accept()
-        // A name that cannot be is dropped, and the foot says why.
-        a.mode = .Browse
-        a.focus = .List
-    }
+    let naming = a.done_writing()
     if !(a.trip is .None) { return }
     if button is .Left && x > a.size.w - a.side() - 14.0 && a.thumb() is .Some(t) {
         a.drag = .Thumb { grip: t.grip(y) }
@@ -538,9 +563,10 @@ pub fn App.press(mut a: App, x: f32, y: f32, button: ui.Button, clicks: u32, mod
         }
         .Right => {
             if row == NONE { a.pick_none() } else if !a.picked[e] { a.pick_only(row) } else { a.cursor = row }
-            a.open_menu(a.side() + x, BAR + HEAD + y)
+            a.open_menu(a.side() + x, a.list_y() + y)
         }
-        .Middle => ()
+        // As in a web page, with no change to what is selected.
+        .Middle => { if e != NONE && !a.in_bin() && a.page.list.is_dir(e) { a.open_behind(a.page.entry(e)) } }
     }
 }
 

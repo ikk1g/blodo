@@ -120,3 +120,29 @@ test "a job says how it went in the language it was asked in" {
         assert gone.text == "could not rename it: it is no longer there"
     }
 }
+
+test "the keys fit and the same headings start each group in every language" {
+    for s in TONGUES {
+        let keys = s.tongue.keys()
+        for i in 0u64..keys.len() {
+            let (chord, what) = key_entry(keys[i])
+            assert what.len > 0u64
+            assert (chord.len == 0u64) == (key_entry(ENGLISH_KEYS[i]).0.len == 0u64)
+            if i == 0u64 || i == KEYS_SPLIT { assert chord.len == 0u64 }
+            assert letters(chord).to_f32() * ADVANCE < KEYS_CHORD
+            assert letters(what).to_f32() * ADVANCE <= KEYS_COL - KEYS_CHORD - 12.0
+        }
+    }
+}
+
+test "closing the keys leaves the filter alone" {
+    let a = App.new(std.path.OsPath.from_str("/home"), std.path.OsPath.from_str("/trash"))
+    a.query.set("abc")
+    a.act(.Help)
+    assert a.mode is .Help
+    assert a.focus is .Over
+    a.take(.Cancel)
+    assert a.mode is .Browse
+    assert a.focus is .List
+    assert a.query.value == "abc"
+}

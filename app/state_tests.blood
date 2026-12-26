@@ -85,7 +85,7 @@ priv fn wishes(mut a: App) -> str {
             .Seek { seek } => "busca '${seek.query}' en ${seek.root.to_str_lossy()}${if seek.fresh { " otra vez" } else { "" }}"
             .Look { at, .. } => "detalles de ${at.len()} hallados"
             .Rest => "deja de buscar"
-            .Keep { key, value } => "ajusta $key = $value"
+            .Keep { change } => "ajusta ${change.key}${if change.word is .Some(on) { if on { " +" } else { " -" } } else { "" }} = ${change.value}"
         })
     }
     out

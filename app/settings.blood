@@ -13,6 +13,10 @@ pub struct Settings {
     /// Starts in `folder`, where it was left, and not in the home folder.
     resume: bool = false
     folder: std.path.OsPath = std.path.OsPath.new()
+    /// The folders of all the tabs there were, with that one among them.
+    tabs: Vec<std.path.OsPath> = []
+    /// The user's favourites, for the side bar.
+    places: Vec<std.path.OsPath> = []
     /// One click opens, instead of two.
     single: bool = false
     /// Shows hidden files.
@@ -98,10 +102,44 @@ pub fn settings_in(text: [u8]) -> Settings {
             if std.bytes.eq(said, sort.word()) { s.sort = sort }
         } }
     }
-    if value_in(text, "", "folder") is .Some(said) && std.bytes.starts_with(said, b"file:///") {
-        s.folder = std.path.OsPath.from_owned_bytes(from_percent(said[7u64..said.len]))
-    }
+    if value_in(text, "", "folder") is .Some(said) && folder_at(said) is .Some(path) { s.folder = path }
+    for w in words_of(value_in(text, "", "tabs") ?? "") { if folder_at(w.view_of()) is .Some(path) { s.tabs.push(path) } }
+    for w in words_of(value_in(text, "", "places") ?? "") { if folder_at(w.view_of()) is .Some(path) { s.places.push(path) } }
     s
+}
+
+/// The words of a value, with spaces between them.
+priv fn words_of(value: [u8]) -> Vec<std.bytes.Bytes> {
+    let out: Vec<std.bytes.Bytes> = []
+    let from: u64 = 0u64
+    while from < value.len {
+        let end = std.bytes.find_byte(value, from, value.len, ' ')
+        if end > from { out.push(bytes_of(value[from..end])) }
+        from = end + 1u64
+    }
+    out
+}
+
+/// A value with a word in it, which goes last if it is new, or without it.
+priv fn with_word(value: [u8], word: str, on: bool) -> str {
+    let out = ""
+    let there = false
+    for w in words_of(value) {
+        if std.bytes.eq(w.view_of(), word) {
+            if there || !on { continue }
+            there = true
+        }
+        if out.len > 0u64 { out.push(" ") }
+        out.push(shown_name(w.view_of()))
+    }
+    if there || !on { return out }
+    if out.len > 0u64 { out.push(" ") }
+    "$out$word"
+}
+
+/// The folder that an address of the file leads to.
+priv fn folder_at(address: [u8]) -> Option<std.path.OsPath> {
+    if std.bytes.starts_with(address, b"file:///") { .Some(std.path.OsPath.from_owned_bytes(from_percent(address[7u64..address.len]))) } else { .None }
 }
 
 /// A folder as the file has it: an address, so that no name can break a line.
@@ -164,9 +202,13 @@ fn text_of(path: std.path.OsPath) -> std.bytes.Bytes needs { std.os.Libc } {
     text
 }
 
+/// A change for the file: what `key` is, or a word that goes into it or out of it. Another window may
+/// have changed the other words since this one read them.
+pub struct Change { key: str, value: str, word: Option<bool> = .None }
+
 /// Changes some values in the file of the settings. It is written apart and put in its place at
 /// once, so nobody finds half of it.
-fn keep_values(config: std.path.OsPath, news: Vec<(str, str)>) needs { Sys, std.os.Libc } fails { std.os.Errno } {
+fn keep_values(config: std.path.OsPath, news: Vec<Change>) needs { Sys, std.os.Libc } fails { std.os.Errno } {
     let file = settings_file(config)
     let home = parent_of(file)
     // The one above, too, for who has never kept anything.
@@ -188,15 +230,18 @@ fn keep_values(config: std.path.OsPath, news: Vec<(str, str)>) needs { Sys, std.
     // One that is there and cannot be read is not to be lost.
     if code != 0 && code != std.os.ENOENT { fail std.os.Errno { code } }
     let old = text.clone()
-    for (key, value) in news { text = with_value(text.view_of(), key, value) }
+    for c in news {
+        let value = if c.word is .Some(on) { with_word(value_in(text.view_of(), "", c.key) ?? "", c.value, on) } else { c.value.clone() }
+        text = with_value(text.view_of(), c.key, value)
+    }
     if !std.bytes.eq(old.view_of(), text.view_of()) { std.os.replace_file_bytes(file.view_of(), text.view_of(), .Synced)? }
 }
 
 /// Keeps a choice, for whoever reads to write it.
-fn Line.keep(l: Line, key: str, value: str) {
+fn Line.keep(l: Line, c: Change) {
     l.kept.with({ mut k =>
-        k.retain({ p => p.0 != key })
-        k.push((key.clone(), value.clone()))
+        k.retain({ p => p.key != c.key || !(c.word is .None) && p.value != c.value })
+        k.push(c.clone())
     })
     l.ask(.Keep)
 }
@@ -288,7 +333,7 @@ pub fn App.chosen(a: App, k: Knob) -> u64 {
 /// Chooses, and it shows at once.
 pub fn App.choose(mut a: App, k: Knob, to: u64) {
     a.settings.set(k, to)
-    a.wants.push(.Keep { key: k.key(), value: k.words()[to].clone() })
+    a.wants.push(.Keep { change: Change { key: k.key(), value: k.words()[to].clone() } })
     match k {
         .Theme => {
             if a.settings.theme is .System { a.wants.push(.Ask { what: .Colours }) } else { a.heed(-1) }
@@ -308,7 +353,7 @@ pub fn App.sort_by(mut a: App, by: Column) {
     let was = a.settings.sort
     // Sizes and dates start with the largest and the latest, which is what people look for.
     a.settings.sort = if was.by == by { Sort { by, down: !was.down } } else { Sort { by, down: !(by is .Name) } }
-    a.wants.push(.Keep { key: "sort", value: a.settings.sort.word() })
+    a.wants.push(.Keep { change: Change { key: "sort", value: a.settings.sort.word() } })
     a.lay_out()
 }
 
@@ -375,7 +420,7 @@ priv fn sheet(a: App, look: Look, at: u64, mut v: ui.View<Msg>) {
     let y = ((a.size.h - h) / 2.0).round()
     let rows = sheet_rows(a.t)
     v.stack("settings", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
-        card(a, look, x, y, h, mut v)
+        card(a, look, ui.Rect.new(x, y, CARD_W, h), mut v)
         say(mut v, a.t.settings, x + 24.0, y + 18.0, CARD_W - 80.0, 28.0, look.text, font_bold(18.0))
         say_mid(mut v, "×", x + CARD_W - 46.0, y + 18.0, 28.0, 28.0, look.soft, font(20.0))
         for i in 0u64..KNOBS.len() {

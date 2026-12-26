@@ -127,7 +127,7 @@ pub struct Line {
     /// The folder where programs keep their settings. Without one nothing is kept.
     config: std.path.OsPath = std.path.OsPath.new()
     /// Settings chosen and not written yet, the newest of each, and the turn to write them.
-    kept: std.sync.Mutex<Vec<(str, str)>>
+    kept: std.sync.Mutex<Vec<Change>>
     pen: std.sync.Mutex<bool>
 }
 
@@ -160,7 +160,7 @@ pub fn Line.new(move bin: std.path.OsPath) -> Line needs { Sys, std.os.Libc } {
         notify
         mounts
         bin
-        kept: std.sync.Mutex.new<Vec<(str, str)>>([])
+        kept: std.sync.Mutex.new<Vec<Change>>([])
         pen: std.sync.Mutex.new(true)
     }
 }

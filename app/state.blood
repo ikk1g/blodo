@@ -49,7 +49,7 @@ pub enum Want {
     /// Stops a job under way.
     Stop { id: u64 }
     /// A setting for the file.
-    Keep { key: str, value: str }
+    Keep { change: Change }
 }
 
 /// A place in the history. `query` is what was being searched for in its subfolders.
@@ -68,6 +68,10 @@ pub struct Trip {
     scroll: f64 = 0.0
     /// What to search for in its subfolders.
     query: str = ""
+    /// What to filter it by.
+    filter: str = ""
+    /// What to select there and nothing else, when `name` is only where the user was.
+    picked: Option<Vec<std.bytes.Bytes>> = .None
 }
 
 pub struct Note { text: str, bad: bool, undo: bool, until: u64 }
@@ -109,13 +113,16 @@ pub enum Mode {
     Rename { entry: u64 }
     /// Naming a new archive with what `ways` lead to, all of it in `base`.
     Pack { base: std.path.OsPath, ways: Vec<std.bytes.Bytes> }
-    Menu { x: f32, y: f32, items: Vec<Item>, at: u64 }
+    /// What can be done with what is selected, or with `of`, a folder of the side bar.
+    Menu { x: f32, y: f32, items: Vec<Item>, at: u64, of: Option<std.path.OsPath> }
     /// Asking before what cannot be undone.
     Confirm { paths: Vec<std.path.OsPath>, yes: bool }
     /// The card of the settings, with the keyboard on one of them.
     Settings { at: u64 }
     /// Looking at what the cursor is on without opening it.
     Preview
+    /// The sheet with the keys.
+    Help
 }
 
 @derive(Copy, Eq)
@@ -203,6 +210,13 @@ pub struct App {
     rename_next: bool = false
     back: Vec<Stop> = []
     ahead: Vec<Stop> = []
+    /// Every folder that is open. Of the one on screen, which is number `tab`, only its place counts.
+    tabs: Vec<Tab>
+    tab: u64 = 0u64
+    /// Those that were closed, the last one at the end.
+    shut: Vec<Tab> = []
+    /// The window is to be closed.
+    quit: bool = false
     /// Folders seen lately. They show at once while they are read again.
     memory: Vec<Page> = []
     peeked: std.path.OsPath = std.path.OsPath.new()
@@ -230,7 +244,7 @@ pub struct App {
 }
 
 pub fn App.new(home: std.path.OsPath, bin: std.path.OsPath) -> App {
-    App { home: home.clone(), bin: bin.clone(), page: Page { path: home.clone(), roots: [home.clone()], list: Listing {} } }
+    App { home: home.clone(), bin: bin.clone(), page: Page { path: home.clone(), roots: [home.clone()], list: Listing {} }, tabs: [Tab.at(home)] }
 }
 
 /// Says everything in another language from now on.
@@ -267,7 +281,10 @@ pub fn Names.has(s: Names, name: [u8]) -> bool {
 
 pub fn App.side(a: App) -> f32 { if a.size.w < SIDE_FROM { 0.0 } else { SIDE } }
 
-pub fn App.list_h(a: App) -> f32 { std.num.max(a.size.h - BAR - HEAD - FOOT, 0.0) }
+/// Where the list starts in the window.
+pub fn App.list_y(a: App) -> f32 { BAR + a.strip() + HEAD }
+
+pub fn App.list_h(a: App) -> f32 { std.num.max(a.size.h - a.list_y() - FOOT, 0.0) }
 
 pub fn App.in_bin(a: App) -> bool { a.page.path.is_empty() }
 
@@ -335,6 +352,13 @@ pub fn App.pick_only(mut a: App, row: u64) {
         a.count = 1u64
         a.weight = a.page.weight(e)
     }
+}
+
+/// Selects what is called so, of what is here.
+fn App.pick_names(mut a: App, move names: Vec<std.bytes.Bytes>) {
+    let set = Names.of(move names)
+    if set.sorted.len() > 0u64 { for i in 0u64..a.picked.len() { a.picked[i] = set.has(a.page.list.name(i)) } }
+    a.tally()
 }
 
 pub fn App.pick_toggle(mut a: App, row: u64) {
@@ -454,7 +478,7 @@ pub fn App.travel(mut a: App, move trip: Trip) {
     a.drag = .None
     a.focus = .List
     let path = trip.path.clone()
-    let name = trip.name.clone()
+    let name = if trip.picked is .None { trip.name.clone() } else { std.bytes.Bytes.new() }
     a.trip = .Some(move trip)
     if a.memory.try_remove(a.seen_at(path)) is .Some(page) {
         a.arrive(move page)
@@ -538,37 +562,13 @@ fn App.arrive(mut a: App, move page: Page) {
 }
 
 priv fn App.enter(mut a: App, t: Trip, move page: Page) {
-    let left = std.mem.replace(mut a.page, move page)
     if a.opened {
-        let e = a.entry_at(a.cursor)
-        let name = if e == NONE { std.bytes.Bytes.new() } else { bytes_of(left.list.name(e)) }
-        let query = ""
-        if a.hunt.under.take() is .Some(own) {
-            // The folder is what is remembered, and going back searches in it again.
-            query = a.query.value.clone()
-            left = move own
-        }
-        let searched = query.len > 0u64
-        let stop = Stop { path: left.path.clone(), scroll: a.scroll, name: move name, query: move query }
-        match t.step {
-            .Go => {
-                if searched || left.path != a.page.path { a.back.push(move stop) }
-                a.ahead.clear()
-            }
-            .Back => {
-                let _ = a.back.try_pop()
-                a.ahead.push(move stop)
-            }
-            .Ahead => {
-                let _ = a.ahead.try_pop()
-                a.back.push(move stop)
-            }
-        }
-        a.remember(move left)
+        a.log(t.step, a.here(), page.path)
+        a.take_off()
     }
-    a.forget_hunt()
+    a.page = move page
     a.opened = true
-    a.query.set("")
+    a.query.set(t.filter)
     a.expect.clear()
     a.rename_next = false
     a.cursor = NONE
@@ -583,6 +583,13 @@ priv fn App.enter(mut a: App, t: Trip, move page: Page) {
         a.seek(true)
         return
     }
+    if t.picked is .Some(names) {
+        // As it was left, whether or not the user was on what is selected.
+        a.pick_names(names.clone())
+        if a.page.list.find(t.name.view_of()) is .Some(e) { a.cursor = a.row_of(e) }
+        a.anchor = a.cursor
+        return
+    }
     if t.name.len() > 0u64 && a.page.list.find(t.name.view_of()) is .Some(e) {
         let row = a.row_of(e)
         if row != NONE {
@@ -590,6 +597,37 @@ priv fn App.enter(mut a: App, t: Trip, move page: Page) {
             if t.step is .Go { a.show_middle(row) } else { a.reveal(row) }
         }
     }
+}
+
+/// Where the user is. A search is a place too, and going back to it searches again.
+fn App.here(a: App) -> Stop {
+    let e = a.entry_at(a.cursor)
+    Stop { path: a.page.path.clone(), scroll: a.scroll, name: if e == NONE { std.bytes.Bytes.new() } else { bytes_of(a.page.list.name(e)) }, query: if a.finds() { a.query.value.clone() } else { "" } }
+}
+
+/// Moves the history: the user goes from `stop` to `path`.
+fn App.log(mut a: App, step: Step, move stop: Stop, path: std.path.OsPath) {
+    match step {
+        .Go => {
+            if stop.query.len > 0u64 || stop.path != path { a.back.push(move stop) }
+            a.ahead.clear()
+        }
+        .Back => {
+            let _ = a.back.try_pop()
+            a.ahead.push(move stop)
+        }
+        .Ahead => {
+            let _ = a.ahead.try_pop()
+            a.back.push(move stop)
+        }
+    }
+}
+
+/// Takes the folder off the screen, and remembers it. Of a search that is the folder itself.
+fn App.take_off(mut a: App) {
+    let left = std.mem.replace(mut a.page, Page { path: a.page.path.clone(), roots: [], list: Listing {} })
+    a.remember(if a.hunt.under.take() is .Some(own) { move own } else { move left })
+    a.forget_hunt()
 }
 
 /// Everything unselected, for entries that have just come.
@@ -644,9 +682,7 @@ fn App.renew(mut a: App, move page: Page) {
 
     a.page = move page
     a.start_over()
-    let set = Names.of(move kept)
-    if set.sorted.len() > 0u64 { for i in 0u64..a.picked.len() { a.picked[i] = set.has(a.page.list.name(i)) } }
-    a.tally()
+    a.pick_names(move kept)
     a.cursor = NONE
     a.anchor = NONE
     a.lay_out()
@@ -1059,10 +1095,14 @@ pub fn App.peek(mut a: App, entry: u64, sure: bool) {
     if entry == NONE || a.in_bin() || a.waiting || !a.page.list.is_dir(entry) { return }
     // Touching these could wake a sleeping disk or a server.
     if !sure && (a.finds() || a.page.took > 40u64 * MS || holds_mounts(a.page.path.view_of())) { return }
-    let path = a.page.entry(entry)
+    a.read_ahead(a.page.entry(entry))
+}
+
+/// Reads a folder that is about to be opened, unless it was seen lately.
+fn App.read_ahead(mut a: App, path: std.path.OsPath) {
     if path == a.peeked || a.seen_at(path) != NONE { return }
     a.peeked = path.clone()
-    a.wants.push(.Ask { what: .Ahead { path } })
+    a.wants.push(.Ask { what: .Ahead { path: path.clone() } })
 }
 
 priv fn holds_mounts(path: [u8]) -> bool {

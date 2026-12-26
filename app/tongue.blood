@@ -169,6 +169,8 @@ pub struct Texts {
     // The menu
 
     open: str
+    /// In a tab behind this one.
+    open_tab: str
     preview: str
     unpack_here: str
     unpack_there: str
@@ -179,6 +181,9 @@ pub struct Texts {
     rename: str
     pack: str
     copy_path: str
+    /// To make a folder a favourite, which is always in the side bar, and the opposite.
+    like: str
+    unlike: str
     new_folder: str
     terminal: str
     throw: str
@@ -218,7 +223,7 @@ pub struct Texts {
     /// The same as the desktop.
     as_system: str
     language: str
-    /// The folder to start in: `home` or this.
+    /// Where to start: `home` or this, which is with every folder that was open.
     start: str
     last_folder: str
     /// How many clicks open something.
@@ -229,6 +234,10 @@ pub struct Texts {
     hide: str
     show: str
 
+    // The sheet of the keys
+
+    keys_title: str
+
     // What a key just did
 
     /// 0: the name, or how many `file`.
@@ -237,6 +246,10 @@ pub struct Texts {
     to_move: str
     to_copy: str
     path_copied: str
+    /// What became a favourite, what stopped being one, and what the side bar had already.
+    liked: str
+    unliked: str
+    liked_already: str
     nothing_to_paste: str
     nothing_to_undo: str
     hidden_on: str

@@ -46,6 +46,8 @@ struct Stage {
     began: u64 = 0u64
     seen: bool = false
     filled: bool = false
+    /// The last folder it told of.
+    told: std.path.OsPath = std.path.OsPath.new()
     /// The last search the trace told of, the one under way and when it was asked for.
     quest: u64 = 0u64
     sought: u64 = 0u64
@@ -165,6 +167,7 @@ fn turn(l: Line, mut st: Stage, mut sh: ui.Window, mut w: ui.Scene<Msg>, mut a: 
         if !st.seen {
             std.sys.Stdio.eprintln("$since to show ${a.page.list.len()} items of ${a.page.path.to_str_lossy()}")
             st.seen = true
+            st.told = a.page.path.clone()
         }
         // The rows on screen may get their details long before the rest.
         if !st.filled && a.missing_here() == 0u64 {
@@ -175,8 +178,11 @@ fn turn(l: Line, mut st: Stage, mut sh: ui.Window, mut w: ui.Scene<Msg>, mut a: 
             std.sys.Stdio.eprintln("$since to have them all")
             st.began = 0u64
         }
+    } else if st.trace && a.trip is .None && st.told != a.page.path {
+        std.sys.Stdio.eprintln("${took_text(std.perf.now_ns() - woke)} to show ${a.page.list.len()} items of ${a.page.path.to_str_lossy()}, remembered")
+        st.told = a.page.path.clone()
     }
-    true
+    !a.quit
 }
 
 /// Keeps in the graphics card the picture that shows, and no other.
@@ -253,17 +259,21 @@ priv fn carry_out(l: Line, sh: ui.Window, mut a: App) -> bool needs { ui.WindowH
                 }
                 .Look { quest, at } => l.send_find(.Look { quest, at })
                 .Rest => l.send_find(.Rest)
-                .Keep { key, value } => l.keep(key, value)
+                .Keep { change } => l.keep(change)
             }
         }
     }
     off
 }
 
+/// What a folder is called, apart from where it is.
+fn App.folder_name(a: App, path: std.path.OsPath) -> str {
+    if path.is_empty() { a.t.bin.clone() } else if path == a.home { a.t.home.clone() } else { line_of(leaf(path)) }
+}
+
 /// The window's title.
 pub fn App.title(a: App) -> str {
-    if a.in_bin() { return a.t.bin.clone() }
-    let here = if a.page.path == a.home { a.t.home.clone() } else { line_of(leaf(a.page.path)) }
+    let here = a.folder_name(a.page.path)
     if a.finds() { fill(a.t.found_in, [a.query.value.clone(), here]) } else { here }
 }
 
@@ -315,14 +325,14 @@ pub fn main() -> u8 {
         let config = own_config(home)
         let a = App.new(home, bin)
         a.adopt(settings_in(text_of(settings_file(config)).view_of()), system_tongue())
-        let start = if std.sys.Env.arg_bytes(0u64) is .Some(given) { path_from(shown_name(given.view_of()), home, working_dir()) }
-            else if a.settings.resume && !a.settings.folder.is_empty() { a.settings.folder.clone() } else { home.clone() }
         let l = Line.new(move bin)
         l.config = config.clone()
         a.places = places(home_text, l.net_list())
+        a.add_favourites()
         a.now = began
         a.zone = Zone.load(std.sys.Clock.wall().ns / 1_000_000_000)
-        a.go(start)
+        if std.sys.Env.arg_bytes(0u64) is .Some(given) { a.go(path_from(shown_name(given.view_of()), home, working_dir())) }
+        else if a.settings.resume { a.resume() } else { a.go(home) }
         a.weigh()
         if a.settings.theme is .System {
             a.day = desktop_is_light(config)
@@ -371,7 +381,10 @@ pub fn main() -> u8 {
             if trace { st.sum_up() }
             sh.close()
             l.look_away()
-            if a.settings.resume { l.keep("folder", address_of(a.page.path)) }
+            if a.settings.resume {
+                l.keep(Change { key: "folder", value: address_of(a.page.path) })
+                l.keep(Change { key: "tabs", value: a.tab_addresses() })
+            }
             // Nobody is left to say it to if this goes wrong.
             let _ = l.write_kept()
             // What was being copied or moved is finished without the window.

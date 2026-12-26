@@ -23,7 +23,7 @@ try:
     p.click(*row(9), code=0x113); snap("b-atras")
     p.click(*row(9), code=0x114); snap("c-adelante")
     # right click
-    p.click(*row(0), code=0x111); p.move(row(0)[0] + 60, row(0)[1] + 7 + 60 + 9 + 30 + 15); snap("d-menu")
+    p.click(*row(0), code=0x111); p.move(row(0)[0] + 60, row(0)[1] + 7 + 90 + 9 + 30 + 15); snap("d-menu")
     # choose "cortar" (fourth entry: 7 + 60 + 9 + 30 + 15)
     x, y = row(0)
     p.click(x + 60, y + 7 + 60 + 9 + 30 + 15); snap("e-cortado")
