@@ -167,6 +167,11 @@ test "the newest choice wins, whoever writes it" {
                 two.join_ok()
                 three.join_ok()
             }
+            // Whichever is written first goes first in the file, so that is settled before the rush.
+            for key in ["theme", "round"] {
+                l.keep(key, "none")
+                assert l.write_kept() == 0
+            }
             for round in 0u64..20u64 {
                 for i in 0u64..12u64 {
                     l.keep("theme", if i % 2u64 == 0u64 { "dark" } else { "light" })
