@@ -88,7 +88,9 @@ pub const ENGLISH: Texts = Texts {
     empty_file: "the file is empty"
     line: Noun { one: "line", many: "lines" }
     only_start: "only the start is shown"
+    page_of: "page {0} of {1}"
     preview_keys: "enter: {0}   space: close   arrows: another one"
+    page_keys: "wheel: pages"
 
     open: "open"
     preview: "preview"

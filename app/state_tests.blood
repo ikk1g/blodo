@@ -62,7 +62,7 @@ priv fn wishes(mut a: App) -> str {
                 .Weigh { .. } | .DiskBin { .. } | .Links { .. } => "servidor"
                 .Colours => "mira los colores"
                 .Keep => "escribe los ajustes"
-                .View { path: p, .. } => "mira ${p.to_str_lossy()}"
+                .View { path: p, page, .. } => "mira ${p.to_str_lossy()}${if page > 0u64 { " por la ${page + 1u64}" } else { "" }}"
             }
             .Do { task } => match task.job {
                 .Rename { dir, from, to } => "renombra ${dir.to_str_lossy()}/${shown_name(from.view_of())} a ${shown_name(to.view_of())}"

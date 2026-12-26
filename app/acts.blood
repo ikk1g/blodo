@@ -588,6 +588,10 @@ pub fn App.drag_to(mut a: App, y: f32) {
 
 pub fn App.wheel(mut a: App, dy: f32, precise: bool) {
     if a.mode is .Preview {
+        if a.sheets() > 1u64 {
+            a.turn_wheel(dy.to_f64(), precise)
+            return
+        }
         a.lens.goal = if precise { (a.lens.reel + dy.to_f64()).round() } else { (a.lens.goal + dy.to_f64() * 4.0).round() }
         if precise { a.lens.reel = a.lens.goal }
         a.clamp_reel()

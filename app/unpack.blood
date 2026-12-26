@@ -58,7 +58,8 @@ struct Yield { files: u64 = 0u64, bytes: u64 = 0u64 }
 /// The program that is needed and is not there.
 priv fn program_missing(code: i32) -> Option<str> {
     .Some(if code == NO_XZ { "xz" } else if code == NO_BZIP2 { "bzip2" } else if code == NO_LZ4 { "lz4" } else if code == NO_GZIP { "gzip" }
-        else if code == NO_BSDTAR { "bsdtar" } else if code == NO_7Z { "7z" } else { return .None })
+        else if code == NO_BSDTAR { "bsdtar" } else if code == NO_7Z { "7z" } else if code == NO_PDFTOPPM { "pdftoppm" } else if code == NO_FFMPEG { "ffmpeg" }
+        else { return .None })
 }
 
 /// Takes the archive `from` apart in the folder where it is.

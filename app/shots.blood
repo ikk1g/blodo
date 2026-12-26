@@ -10,6 +10,7 @@ priv const CTRL: u32 = 1u32
 priv const SHIFT: u32 = 2u32
 priv const DOWN: i32 = 0xF701
 priv const RIGHT: i32 = 0xF703
+priv const PAGE_DOWN: i32 = 0xF72D
 priv const RIGHT_BUTTON: u32 = 0x0001_0000u32
 
 /// Lets the window work until nothing is left to do.
@@ -190,6 +191,23 @@ fn take_shots() -> u8
         send(sh, ui.engine.EV_KEY, 0u32, 32, 0)
         for name in ["carpeta", "foto", "texto", "zip", "web", "dibujo", "vacio", "transparente", "codigo", "nada"] {
             snap(l, mut g, mut sh, mut w, mut a, "vista-$name")
+            send(sh, ui.engine.EV_KEY, 0u32, RIGHT, 0)
+        }
+        send(sh, ui.engine.EV_KEY, 0u32, 27, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        // And those that other programs read.
+        send(sh, ui.engine.EV_KEY, CTRL, 108, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        write(sh, "~/Projects/viaje a Lisboa")
+        send(sh, ui.engine.EV_KEY, 0u32, 13, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        send(sh, ui.engine.EV_KEY, 0u32, 32, 0)
+        for name in ["pdf", "cancion", "tar", "csv", "tiff", "plano", "video"] {
+            snap(l, mut g, mut sh, mut w, mut a, "fuera-$name")
+            if name == "pdf" {
+                send(sh, ui.engine.EV_KEY, 0u32, PAGE_DOWN, 0)
+                snap(l, mut g, mut sh, mut w, mut a, "fuera-pdf-2")
+            }
             send(sh, ui.engine.EV_KEY, 0u32, RIGHT, 0)
         }
         send(sh, ui.engine.EV_KEY, 0u32, 27, 0)

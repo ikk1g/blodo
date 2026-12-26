@@ -1,0 +1,294 @@
+namespace explorer
+
+/// What a list of `bsdtar` says of its entries: the name, the size, and whether it is a link.
+priv fn told_names(lines: str) -> str {
+    let l = Listing {}
+    let text: [u8] = lines
+    let at: u64 = 0u64
+    while at < text.len {
+        let end = line_end(text, at)
+        list_line(text[at..end], mut l)
+        at = end + 1u64
+    }
+    let out = ""
+    for i in 0u64..l.len() {
+        if i > 0u64 { out.push(", ") }
+        out.push("${shown_name(l.name(i))} ${l.meta[i].size}${if (l.meta[i].flags & IS_LINK) != 0u8 { " enlace" } else { "" }}")
+    }
+    out
+}
+
+/// What a folio says: its pages and its size.
+priv fn folio(text: str) -> (u64, f64, f64) {
+    let s = folio_in(text)
+    (s.pages, s.w, s.h)
+}
+
+priv fn clip(text: str) -> (u64, u64, f64, bool) {
+    let c = clip_in(text)
+    (c.w, c.h, c.secs, c.cover)
+}
+
+/// A PDF whose pages are so wide and tall, turned so much, red above and blue below.
+priv fn pdf_with(sheets: Vec<(u64, u64, u64)>) -> std.bytes.Bytes {
+    let out = "%PDF-1.4\n"
+    let starts: Vec<u64> = []
+    let kids = ""
+    for i in 0u64..sheets.len() { kids.push("${3u64 + i * 2u64} 0 R ") }
+    let all: Vec<str> = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [ $kids] /Count ${sheets.len()} >>"]
+    for i in 0u64..sheets.len() {
+        let (w, h, turn) = sheets[i]
+        all.push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $w $h] /Rotate $turn /Contents ${4u64 + i * 2u64} 0 R >>")
+        let draw = "0.9 0 0 rg 0 ${h / 2u64} $w $h re f 0 0 0.9 rg 0 0 $w ${h / 2u64} re f\n"
+        all.push("<< /Length ${draw.len} >>\nstream\n${draw}endstream")
+    }
+    for i in 0u64..all.len() {
+        starts.push(out.len)
+        out.push("${i + 1u64} 0 obj\n${all[i]}\nendobj\n")
+    }
+    let table = out.len
+    out.push("xref\n0 ${all.len() + 1u64}\n0000000000 65535 f \n")
+    for s in starts { out.push("${"${10_000_000_000u64 + s}"[1u64..11u64]} 00000 n \n") }
+    out.push("trailer << /Size ${all.len() + 1u64} /Root 1 0 R >>\nstartxref\n$table\n%%EOF\n")
+    bytes_of(out)
+}
+
+/// The colour of a point of a picture, as one letter.
+priv fn colour_at(p: Picture, x: u64, y: u64) -> str {
+    let i = (y * p.image.w.to_u64() + x) * 4u64
+    let (r, b) = (p.image.pixels[i], p.image.pixels[i + 2u64])
+    if r > 180u8 && b < 90u8 { "r" } else if b > 180u8 && r < 90u8 { "b" } else { "?" }
+}
+
+/// Runs a program that is known to be there.
+priv fn must_run(argv: Vec<str>) -> bool needs { std.sys.Process } {
+    let words: Vec<std.bytes.Bytes> = []
+    for a in argv { words.push(bytes_of(a)) }
+    let said = std.bytes.Bytes.new()
+    try { run_program(words, 0, Progress {}, mut said, { _ => () })? } catch { Stopped {} => false, std.os.Errno { .. } => false }
+}
+
+test "the pages of a document and their size, whatever its title says" {
+    let fine = "Title:           Uno\nPages:           3\nEncrypted:       no\nPage    2 size:  595.276 x 841.89 pts (A4)\nPage    2 rot:   0\nFile size:       11987 bytes\n"
+    assert folio(fine) == (3u64, 595.276, 841.89)
+    // Lying on its side.
+    assert folio("Pages:           14\nPage    9 size:  595 x 842 pts (A4)\nPage    9 rot:   90\n") == (14u64, 842.0, 595.0)
+    assert folio("Pages: 1\nPage    1 size:  595 x 842 pts (A4)\nPage    1 rot:   270") == (1u64, 842.0, 595.0)
+    assert folio("Pages: 1\nPage    1 size:  595 x 842 pts (A4)\nPage    1 rot:   180") == (1u64, 595.0, 842.0)
+    // A title with lines of its own goes before.
+    assert folio("Title:  x\nPages: 99\nPage    1 size:  1 x 1 pts\n$fine") == (3u64, 595.276, 841.89)
+    for odd in ["", "\n\n", "Pages:", "Page ", "Page    1 size:", "Page    1 size:  x", "Page    1 size:  595", "Page    1 rot:", "Syntax Error: Invalid XRef entry 0\n"] {
+        let (pages, w, h) = folio(odd)
+        assert pages == 0u64 && h == 0.0 && (w == 0.0 || w == 595.0)
+    }
+}
+
+test "the shape of a video as it is seen, and how long it lasts" {
+    assert clip("width=1920\nheight=1080\nsample_aspect_ratio=1:1\nDISPOSITION:attached_pic=0\nduration=20.500000\n") == (1_920u64, 1_080u64, 20.5, false)
+    // A phone held upright, and a DVD, whose points are not square.
+    assert clip("width=1920\nheight=1080\nsample_aspect_ratio=N/A\nrotation=-90\nduration=3.0\n") == (1_080u64, 1_920u64, 3.0, false)
+    assert clip("width=720\nheight=576\nsample_aspect_ratio=64:45\nduration=3.0\n") == (1_024u64, 576u64, 3.0, false)
+    assert clip("width=720\nheight=576\nsample_aspect_ratio=0:1\nrotation=180\nduration=N/A\n") == (720u64, 576u64, 0.0, false)
+    // A song with a cover, and one without.
+    assert clip("width=600\nheight=600\nDISPOSITION:attached_pic=1\nduration=181.2\n") == (600u64, 600u64, 181.2, true)
+    assert clip("duration=30.000000\n") == (0u64, 0u64, 30.0, false)
+    for odd in ["", "=", "width", "width=\nheight=x\n", "duration=-3", "sample_aspect_ratio=1", "sample_aspect_ratio=:"] {
+        let (w, h, secs, cover) = clip(odd)
+        assert w == 0u64 && h == 0u64 && secs == 0.0 && !cover
+    }
+}
+
+test "the names in the list of an archive" {
+    assert told_names("-rw-r--r--  0 ana    ana         5 Dec 27 00:41 a/ñandú uno.txt\n-rw-r--r--  0 ana    ana  1234567 Mar  4  2019 a/viejo\n") == "a/ñandú uno.txt 5, a/viejo 1234567"
+    // Folders are in the ways of the rest.
+    assert told_names("drwxr-xr-x  0 ana    ana         0 Dec 27 00:41 a/\n") == ""
+    assert told_names("lrwxrwxrwx  0 ana    ana         0 Dec 27 00:41 a/enlace -> b -> c\nhrw-r--r--  0 ana    ana         0 Dec 27 00:41 a/otro link to a/uno\n") == "a/enlace 0 enlace, a/otro 0"
+    // Whoever made it may have gaps in the name, or be called like a month.
+    assert told_names("-rw-r--r--  0 Ana Mar 7 Domain Users 42 Dec 27 00:41 x\n-rw-r--r--  0 May    May    42 Jan  1 00:41 May 3 2020 fotos\n") == "x 42, May 3 2020 fotos 42"
+    assert told_names("-rw-r--r--  0 1000   Jun    42 Jan  1 00:41 x\n") == "x 42"
+    // A device has two numbers in place of a size.
+    assert told_names("crw-rw-rw-  0 root   root    1,3 Dec 27 00:41 dev/null\n") == "dev/null 3"
+    assert told_names("-rw-r--r--  0 0      0           5 Dec 27 00:41 ./uno\ndrwxr-xr-x  0 0      0           0 Dec 27 00:41 ./\n") == "uno 5"
+    assert told_names("-rw-r--r--  0 0      0           5 Dec 27 00:41   con huecos \n") == "  con huecos  5"
+    // What is not an entry, or is cut, is nothing.
+    for odd in ["", "\n", "-", "-rw-r--r--", "-rw-r--r-- ", "-rw-r--r--  0 0 0 5 Dec 27 00:41", "-rw-r--r--  0 0 0 5 Dec 27 00:41 ", "-rw-r--r--  0 0 0 5 Dec", "bsdtar: Error opening archive: Unrecognized archive format", "hrw-r--r--  0 0 0 0 Dec 27 00:41  link to x"] { assert told_names(odd) == "" }
+}
+
+test "a name comes out as it was before the bars" {
+    assert plain_name("hola").view_of().to_vec() == bytes_of("hola").view_of().to_vec()
+    assert plain_name("a\\303\\261o").view_of().to_vec() == bytes_of("año").view_of().to_vec()
+    assert plain_name("a\\nb\\\\c\\td").view_of().to_vec() == bytes_of("a\nb\\c\td").view_of().to_vec()
+    assert plain_name("\\377").view_of().to_vec() == [255u8]
+    // Cut in the middle.
+    for odd in ["\\", "\\3", "\\30", "x\\"] { assert plain_name(odd).len() <= odd.len }
+}
+
+test "a document and a list are known by how they begin or by their name" {
+    assert is_document("%PDF-1.7", "x")
+    assert is_document("basura\n%PDF-1.7", "x.PDF")
+    assert !is_document("basura\n%PDF-1.7", "nota.txt")
+    assert !is_document("", "x.pdf")
+    assert is_listed("disco.ISO") && is_listed("a.deb")
+    assert !is_listed("a.txt") && !is_listed("iso") && !is_listed("a.")
+}
+
+test "a length reads like a clock" {
+    let want = ["0:00", "0:09", "1:00", "3:07", "59:59", "1:00:00", "1:02:45", "100:00:01"]
+    let of = [0u64, 9u64, 60u64, 187u64, 3_599u64, 3_600u64, 3_765u64, 360_001u64]
+    for i in 0u64..8u64 { assert lasting(of[i]) == want[i] }
+}
+
+priv fn sh(what: str) -> Vec<std.bytes.Bytes> { words(["sh", "-c", "$what"], path("/")) }
+
+test "a program is heard as far as it is worth" {
+    provide { std.sys.Host, std.os.Libc } {
+        let all = Order { argv: sh("printf hola; printf mal >&2"), missing: 7 }.run({ => true })?
+        assert all.fine && std.bytes.eq(all.text.view_of(), "hola")
+        let aloud = Order { argv: sh("printf mal >&2; exit 3"), missing: 7, aloud: true }.run({ => true })?
+        assert !aloud.fine && std.bytes.eq(aloud.text.view_of(), "mal")
+        // The same words whatever the user speaks.
+        let tongue = Order { argv: sh("printf \"$$LC_ALL$$HOME\""), missing: 7 }.run({ => true })?
+        assert std.bytes.eq(tongue.text.view_of(), "C.UTF-8")
+        assert try { let _ = Order { argv: words(["no-hay-tal-programa"], path("/")), missing: 7 }.run({ => true })?; 0 } catch { std.os.Errno { code } => code, Stopped {} => 1 } == 7
+        // One that never ends: it is cut when it has said enough, in time, or when nobody waits.
+        let much = Order { argv: sh("yes"), missing: 7, most: 100_000u64 }.run({ => true })?
+        assert !much.fine && much.text.len() >= 100_000u64 && much.text.len() < 400_000u64
+        let began = std.perf.now_ns()
+        let slow = Order { argv: sh("echo uno; sleep 30"), missing: 7, patience: 150u64 * MS }.run({ => true })?
+        assert !slow.fine && std.bytes.eq(slow.text.view_of(), "uno\n")
+        let left: std.sync.Atomic<u64> = std.sync.Atomic.new(4u64)
+        assert try { let _ = Order { argv: sh("sleep 30"), missing: 7 }.run({ => left.fetch_sub(1u64, .Relaxed) > 1u64 })?; false } catch { std.os.Errno { .. } => false, Stopped {} => true }
+        assert std.perf.now_ns() - began < 5_000u64 * MS
+    }
+}
+
+priv fn leafed(doc: std.path.OsPath, page: u64, room: (u64, u64)) -> Sight needs { Sys, std.os.Libc, std.sys.Process, std.tasks.Tasks } {
+    see(doc, page, room, [], false, { => true }) ?? .Coming
+}
+
+test "a document shows a page of the size of the room, and as it is read" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let pdf = pdf_with([(200u64, 400u64, 0u64), (300u64, 100u64, 0u64), (200u64, 400u64, 90u64)])
+        std.sys.Fs.write("$root/tres.pdf", pdf.view_of().to_vec())?
+        std.sys.Fs.write("$root/roto.pdf", pdf.view_range(0u64, 60u64).to_vec())?
+        if !has_program("pdftoppm") || !has_program("pdfinfo") { return }
+        let doc = at(root, "tres.pdf")
+        for (page, w, h, first, last) in [(0u64, 100u64, 200u64, "r", "b"), (1u64, 201u64, 67u64, "r", "b"), (2u64, 201u64, 101u64, "b", "r")] {
+            let .Picture { pic } = leafed(doc, page, (201u64, 200u64)) else { assert false; return }
+            assert (pic.page, pic.pages, pic.image.w.to_u64(), pic.image.h.to_u64()) == (page, 3u64, w, h)
+            assert pic.size_in((201u64, 200u64)) == (w, h)
+            assert pic.drawn && pic.size_in((402u64, 400u64)) != (w, h)
+            // The last one lies on its side, a quarter turn to the right: what was above is on the right.
+            assert if page == 2u64 { colour_at(pic, 3u64, 50u64) == first && colour_at(pic, w - 4u64, 50u64) == last } else { colour_at(pic, w / 2u64, 3u64) == first && colour_at(pic, w / 2u64, h - 4u64) == last }
+        }
+        assert leafed(doc, 1u64, (201u64, 200u64)).sum() == "page 2 of 3 as 201x67"
+        // However small the room is there is something.
+        for room in [(1u64, 1u64), (1u64, 300u64), (300u64, 1u64)] {
+            let .Picture { pic } = leafed(doc, 1u64, room) else { assert false; return }
+            assert pic.image.w.to_u64() <= room.0 && pic.image.h.to_u64() <= room.1
+        }
+        // It had more pages when somebody asked.
+        assert leafed(doc, 7u64, (201u64, 200u64)).sum() == "page 1 of 3 as 100x200"
+        assert seen_at(root, "roto.pdf").sum() == "nothing ($DAMAGED)"
+    }
+}
+
+test "videos, covers and photos of other kinds are seen through ffmpeg" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        if !has_program("ffmpeg") || !has_program("ffprobe") { return }
+        // Red for a second and blue for the rest, with one picture whole by itself each second.
+        let made = must_run(["ffmpeg", "-v", "error", "-nostdin", "-f", "lavfi", "-i", "color=red:size=320x160:rate=5:duration=1", "-f", "lavfi", "-i", "color=blue:size=320x160:rate=5:duration=29", "-filter_complex", "concat", "-g", "5", "-c:v", "mpeg4", "-q:v", "2", "$root/v.mp4"])
+        if !made { return }
+        match seen_at(root, "v.mp4") {
+            .Picture { pic } => {
+                assert (pic.w, pic.h, pic.secs) == (320u64, 160u64, 30u64) && (pic.image.w, pic.image.h) == (64u32, 32u32)
+                assert colour_at(pic, 32u64, 16u64) == "b"
+            }
+            _ => { assert false }
+        }
+        // One so short that there is nothing further on, held on its side.
+        assert must_run(["ffmpeg", "-v", "error", "-nostdin", "-f", "lavfi", "-i", "color=red:size=320x160:rate=5:duration=0.4", "-c:v", "mpeg4", "-q:v", "2", "$root/corto.mkv"])
+        assert seen_at(root, "corto.mkv").sum() == "a picture of 320x160 as 64x32"
+        // A song with a cover, one without, and something that is not one.
+        let png = image.png_encode(plain(128u32, 32u32, [200u8, 2u8, 3u8, 255u8]))?
+        std.sys.Fs.write("$root/tapa.png", png)?
+        assert must_run(["ffmpeg", "-v", "error", "-nostdin", "-f", "lavfi", "-i", "sine=440:duration=61", "-i", "$root/tapa.png", "-map", "0", "-map", "1", "-c:v", "copy", "-disposition:v", "attached_pic", "-c:a", "flac", "$root/con.flac"])
+        assert must_run(["ffmpeg", "-v", "error", "-nostdin", "-f", "lavfi", "-i", "sine=440:duration=1", "-c:a", "flac", "$root/sin.flac"])
+        assert seen_at(root, "con.flac").sum() == "a picture of 128x32 as 64x16, 61 s long"
+        assert seen_at(root, "sin.flac").sum() == "nothing (0)"
+        std.sys.Fs.write("$root/nada.mp4", b"\0\0\0\0\0\0")?
+        std.sys.Fs.write("$root/lista.mp4", b"esto es un texto\n")?
+        assert seen_at(root, "nada.mp4").sum() == "nothing (0)"
+        assert seen_at(root, "lista.mp4").sum() == "1 lines"
+        // A name that could be a pattern is only a name.
+        assert must_run(["ffmpeg", "-v", "error", "-nostdin", "-i", "$root/tapa.png", "$root/foto.tiff"])
+        std.sys.Fs.rename("$root/foto.tiff", "$root/foto%20dia: 1.tiff")?
+        assert seen_at(root, "foto%20dia: 1.tiff").sum() == "a picture of 128x32 as 64x16"
+        // Too many points to have them all: it comes made to fit, and turned.
+        let .Some(p) = photo_in(at(root, "tapa.png"), 128u64, 32u64, .Some(6u8), (64u64, 64u64), { => true })? else { assert false; return }
+        assert (p.w, p.h, p.image.w, p.image.h) == (32u64, 128u64, 16u32, 64u32)
+        assert colour_at(p, 8u64, 32u64) == "r"
+    }
+}
+
+test "a drawing with letters is drawn by who knows how" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        std.sys.Fs.write("$root/letras.svg", b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 8 4\"><style>.a{fill:#e00000}</style><rect class=\"a\" width=\"8\" height=\"4\"/><text>a</text></svg>")?
+        std.sys.Fs.write("$root/roto.svg", b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 8 4\"><text>a</svg>")?
+        if !has_program("rsvg-convert") { return }
+        match seen_at(root, "letras.svg") {
+            .Picture { pic } => {
+                assert (pic.w, pic.h, pic.image.w, pic.image.h) == (8u64, 4u64, 64u32, 32u32)
+                assert colour_at(pic, 60u64, 28u64) == "r"
+            }
+            _ => { assert false }
+        }
+        // With nobody to draw it, it shows what is written in it.
+        assert seen_at(root, "roto.svg").sum() == "1 lines of code"
+    }
+}
+
+test "archives of other kinds say what is in them, and a text alone shows its start" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        std.sys.Fs.create_dir("$root/a")?
+        std.sys.Fs.create_dir("$root/a/vacia")?
+        std.sys.Fs.write("$root/a/ñandú uno", b"12345")?
+        std.sys.Fs.write("$root/a/raro\nnombre\\", b"1")?
+        std.sys.Fs.symlink("no existe", "$root/a/enlace")?
+        std.sys.Fs.write("$root/nota.py", b"import sys\n")?
+        std.sys.Fs.write("$root/larga.log", Vec.filled<u8>(3_000_000u64, 'a'))?
+        if !has_program("bsdtar") || !has_program("gzip") { return }
+        for end in ["tar", "tar.gz", "tar.zst"] {
+            assert !put_in(root, ["a"], "todo.$end", Progress {}).bad
+            match seen_at(root, "todo.$end") {
+                .Inside { list, packed, more } => {
+                    assert packed && !more
+                    assert names_of(list) == "a/enlace a/ñandú uno a/raro\nnombre\\"
+                    assert list.meta[list.find("a/ñandú uno") ?? 0u64].size == 5u64
+                    assert (list.meta[list.find("a/enlace") ?? 0u64].flags & IS_LINK) != 0u8
+                }
+                _ => { assert false }
+            }
+        }
+        assert must_run(["gzip", "$root/nota.py"]) && must_run(["gzip", "$root/larga.log"])
+        assert seen_at(root, "nota.py.gz").sum() == "1 lines of code"
+        assert seen_at(root, "larga.log.gz").sum() == "1 lines and more"
+        // What is a program of Windows is not a damaged archive.
+        std.sys.Fs.write("$root/instala.exe", b"MZ\0\0\0\0\0")?
+        assert seen_at(root, "instala.exe").sum() == "nothing (0)"
+        std.sys.Fs.write("$root/pagina.zip", b"<html>no existe</html>\n")?
+        assert seen_at(root, "pagina.zip").sum() == "1 lines"
+    }
+}

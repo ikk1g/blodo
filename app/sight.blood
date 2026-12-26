@@ -8,8 +8,9 @@ pub enum Sight {
     Coming
     Picture { pic: Picture }
     Script { text: Script }
-    /// What a folder has in it, or an archive, whose names are whole ways.
-    Inside { list: Listing, packed: bool }
+    /// What a folder has in it, or an archive, whose names are whole ways. `more` when there may be
+    /// others.
+    Inside { list: Listing, packed: bool, more: bool }
     /// There is nothing to show. `code` says why when it could not be read.
     Nothing { code: i32 }
 }
@@ -21,6 +22,11 @@ pub struct Picture {
     h: u64
     /// It is made of lines, so it can be as large as anybody wants.
     drawn: bool = false
+    /// Which page of a document it is, the first being 0, and how many there are. Others have none.
+    page: u64 = 0u64
+    pages: u64 = 0u64
+    /// How long a video or a song lasts, in seconds.
+    secs: u64 = 0u64
 }
 
 /// A text as it shows.
@@ -41,9 +47,12 @@ pub struct Script {
 pub fn Sight.sum(s: Sight) -> str {
     match s {
         .Coming => "nothing yet"
-        .Picture { pic } => "a picture of ${pic.w}x${pic.h} as ${pic.image.w}x${pic.image.h}"
+        .Picture { pic } => {
+            let what = if pic.pages > 0u64 { "page ${pic.page + 1u64} of ${pic.pages}" } else { "a picture of ${pic.w}x${pic.h}" }
+            "$what as ${pic.image.w}x${pic.image.h}${if pic.secs > 0u64 { ", ${pic.secs} s long" } else { "" }}"
+        }
         .Script { text } => "${text.len()} lines${if text.code { " of code" } else { "" }}${if text.more { " and more" } else { "" }}"
-        .Inside { list, packed } => "${list.len()} names in ${if packed { "an archive" } else { "a folder" }}"
+        .Inside { list, packed, more } => "${list.len()} names in ${if packed { "an archive" } else { "a folder" }}${if more { " and more" } else { "" }}"
         .Nothing { code } => "nothing ($code)"
     }
 }
@@ -57,15 +66,19 @@ priv const HEAD_MOST: u64 = 4_096u64
 /// The most points a picture may have. Each takes four bytes until it is made to fit.
 priv const POINTS_MOST: u64 = 67_108_864u64
 
-/// Looks at `path`, for a room of so many points. Nothing comes back once `wanted` says no.
-fn see(path: std.path.OsPath, room: (u64, u64), nets: Vec<std.bytes.Bytes>, far: bool, wanted: || -> bool from { wanted }) -> Option<Sight>
-    needs { Sys, std.os.Libc, std.tasks.Tasks }
+/// Looks at `path`, at its page `page` if it is a document, for a room of so many points. Nothing
+/// comes back once `wanted` says no.
+fn see(path: std.path.OsPath, page: u64, room: (u64, u64), nets: Vec<std.bytes.Bytes>, far: bool, wanted: || -> bool from { wanted }) -> Option<Sight>
+    needs { Sys, std.os.Libc, std.sys.Process, std.tasks.Tasks }
 {
-    try { look_into(path, room, nets, far, wanted)? } catch { e => .Some(.Nothing { code: e.code }) }
+    try { look_into(path, page, room, nets, far, wanted)? } catch {
+        std.os.Errno { code } => .Some(.Nothing { code })
+        Stopped {} => .None
+    }
 }
 
-priv fn look_into(path: std.path.OsPath, room: (u64, u64), nets: Vec<std.bytes.Bytes>, far: bool, wanted: || -> bool from { wanted }) -> Option<Sight>
-    needs { Sys, std.os.Libc, std.tasks.Tasks } fails { std.os.Errno }
+priv fn look_into(path: std.path.OsPath, page: u64, room: (u64, u64), nets: Vec<std.bytes.Bytes>, far: bool, wanted: || -> bool from { wanted }) -> Option<Sight>
+    needs { Sys, std.os.Libc, std.sys.Process, std.tasks.Tasks } fails { std.os.Errno, Stopped }
 {
     if !wanted() { return .None }
     // Opening a device can do things to it, so what is not a file or a folder is left alone.
@@ -83,14 +96,40 @@ priv fn look_into(path: std.path.OsPath, room: (u64, u64), nets: Vec<std.bytes.B
     if is_picture(first) {
         if stx.size > PICTURE_MOST { fail std.os.Errno { code: std.os.EFBIG } }
         let .Some(all) = read_start(file, stx.size, wanted)? else { return .None }
-        return try { match picture_of(all.view_of(), room, wanted)? { .Some(p) => .Some(.Picture { pic: move p }), .None => .None } }
-            catch { e => .Some(.Nothing { code: match e { .PixelLimit { .. } => std.os.EFBIG, .Unsupported => 0, .Malformed => DAMAGED } }) }
+        let raw = all.view_of()
+        let (other, code): (Option<Picture>, i32) = try {
+            let .Some(p) = picture_of(raw, room, wanted)? else { return .None }
+            return .Some(.Picture { pic: move p })
+        } catch {
+            // Too many points to have them all at once, or a way to keep them that is hardly used.
+            image.Error.PixelLimit { w, h } => (photo_in(path, w.to_u64(), h.to_u64(), .Some(exif_turn(raw)), room, wanted)?, std.os.EFBIG)
+            image.Error.Unsupported => (photo_of(path, room, wanted)?, 0)
+            image.Error.Malformed => (.None, DAMAGED)
+        }
+        return .Some(if other is .Some(p) { .Picture { pic: move p } } else { .Nothing { code } })
     }
-    if is_drawing(first, name) && stx.size <= DRAWING_MOST {
+    let drawing = is_drawing(first, name)
+    if drawing && stx.size <= DRAWING_MOST {
         let .Some(all) = read_start(file, stx.size, wanted)? else { return .None }
         if drawing_of(all.view_of(), room) is .Some(p) { return .Some(.Picture { pic: move p }) }
+        if drawing_by_another(path, all.view_of(), room, wanted)? is .Some(p) { return .Some(.Picture { pic: move p }) }
     }
-    if kind_of(first, name) is .Zip { return .Some(inside_zip(file, stx.size)?) }
+    if is_document(first, name) { return .Some(page_at(path, page, room, wanted)?) }
+    let ark = kind_of(first, name)
+    if ark is .Zip {
+        // With the name alone nobody knows: most programs of Windows are not one too.
+        let sure = std.bytes.starts_with(first, b"PK")
+        try { return .Some(inside_zip(file, stx.size)?) } catch { e => if sure { fail e } }
+    } else if !(ark is .Other) || is_listed(name) {
+        if inside_other(path, wanted)? is .Some(found) { return .Some(move found) }
+        if text_packed(path, ark, name, wanted)? is .Some(text) { return .Some(.Script { text: move text }) }
+    }
+    // Whatever its name says, a text is a text.
+    if !drawing && text_in(first, stx.size > HEAD_MOST) is .None {
+        let icon = file_icon(name, 0u8)
+        let shot: Option<Picture> = if icon == ICON_PHOTO { photo_of(path, room, wanted)? } else if icon == ICON_VIDEO || icon == ICON_SONG { still_of(path, room, wanted)? } else { .None }
+        if shot is .Some(p) { return .Some(.Picture { pic: move p }) }
+    }
     // What the system makes up as it is read says that it has no size.
     let most = if stx.size == 0u64 { TEXT_MOST } else { std.num.min(stx.size, TEXT_MOST) }
     let .Some(some) = read_start(file, most, wanted)? else { return .None }
@@ -129,7 +168,7 @@ priv fn inside_folder(path: std.path.OsPath, nets: Vec<std.bytes.Bytes>, far: bo
     let n = list.len()
     if n <= STAT_PARALLEL_MIN { let _ = list.stat_quick(dir, 0u64, n, 20_000u64) }
     list.sort_par()
-    .Some(.Inside { list: move list, packed: false })
+    .Some(.Inside { list: move list, packed: false, more: false })
 }
 
 /// What a zip says there is in it. Nothing in it is taken apart.
@@ -146,7 +185,7 @@ priv fn inside_zip(file: std.os.Fd, size: u64) -> Sight needs { Sys, std.os.Libc
         list.meta[list.len() - 1u64] = Meta { size: it.bytes(), mtime: it.secs, flags: if it.is_link() { IS_LINK } else { 0u8 }, known: true }
     }
     list.sort()
-    .Inside { list: move list, packed: true }
+    .Inside { list: move list, packed: true, more: false }
 }
 
 // Pictures

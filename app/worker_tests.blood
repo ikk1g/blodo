@@ -176,7 +176,7 @@ test "a viewer tells what things look like, and leaves out what nobody waits for
         defer Line.release(move l)
         scope {
             l.glance.store(2u64, .Relaxed)
-            for n in 1u64..=3u64 { l.ask(.View { quest: n, path: at(root, if n == 3u64 { "tres" } else if n == 2u64 { "dos" } else { "uno" }), room: (64u64, 64u64) }) }
+            for n in 1u64..=3u64 { l.ask(.View { quest: n, path: at(root, if n == 3u64 { "tres" } else if n == 2u64 { "dos" } else { "uno" }), page: 0u64, room: (64u64, 64u64) }) }
             let one = fork { viewer(l) }
             defer {
                 l.hang_up()
@@ -190,7 +190,43 @@ test "a viewer tells what things look like, and leaves out what nobody waits for
                 .Viewed { quest, sight } => { assert quest == 3u64 && sight.sum() == "nothing (${std.os.ENOENT})" }
                 _ => { assert false }
             }
+            // It is not looking at anything any more, and what is asked from now on is dropped.
+            l.look_away()
+            assert l.looking.load(.Relaxed) == 0u64
+            l.ask(.View { quest: 4u64, path: at(root, "uno"), page: 0u64, room: (64u64, 64u64) })
         }
         assert l.said.len() == 0u64
+    }
+}
+
+test "whoever is looking has a moment to stop, and no more" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, Wake, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let l = Line.new(std.path.OsPath.from_str("/no/existe"))
+        defer Line.release(move l)
+        let took: fn(u64) -> u64 = { began => (std.perf.now_ns() - began) / MS }
+        // With nobody there it does not wait.
+        let began = std.perf.now_ns()
+        l.look_away()
+        assert took(began) < 50u64
+        assert l.glance.load(.Relaxed) == std.u64.MAX
+        // One that stops when it is told, and one that never does.
+        l.glance.store(0u64, .Relaxed)
+        let _ = l.looking.fetch_add(1u64, .Relaxed)
+        let there = std.sync.Atomic.new(false)
+        scope {
+            let one = fork {
+                there.store(true, .Release)
+                while l.glance.load(.Acquire) == 0u64 {}
+                let _ = l.looking.fetch_sub(1u64, .Release)
+            }
+            while !there.load(.Acquire) {}
+            l.look_away()
+            assert l.looking.load(.Relaxed) == 0u64
+            one.join_ok()
+        }
+        let _ = l.looking.fetch_add(1u64, .Relaxed)
+        began = std.perf.now_ns()
+        l.look_away()
+        assert took(began) >= 100u64 && took(began) < 1_000u64
     }
 }

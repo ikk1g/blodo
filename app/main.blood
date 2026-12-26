@@ -370,6 +370,7 @@ pub fn main() -> u8 {
             }
             if trace { st.sum_up() }
             sh.close()
+            l.look_away()
             if a.settings.resume { l.keep("folder", address_of(a.page.path)) }
             // Nobody is left to say it to if this goes wrong.
             let _ = l.write_kept()

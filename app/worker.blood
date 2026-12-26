@@ -23,8 +23,8 @@ pub enum Ask {
     Colours
     /// Writes the settings that were chosen.
     Keep
-    /// What something looks like, to fit in `room`.
-    View { quest: u64, path: std.path.OsPath, room: (u64, u64) }
+    /// What something looks like, or page `page` of it, to fit in `room`.
+    View { quest: u64, path: std.path.OsPath, page: u64, room: (u64, u64) }
 }
 
 pub enum Said {
@@ -109,6 +109,8 @@ pub struct Line {
     quest: std.sync.Atomic<u64>
     /// The oldest `View` whose answer still matters.
     glance: std.sync.Atomic<u64>
+    /// How many are being answered.
+    looking: std.sync.Atomic<u64>
     near: std.sync.Mutex<Near>
     /// How long one entry may take, in nanoseconds, before the disk counts as slow. Asking for
     /// what is in memory takes less than one thousand.
@@ -151,6 +153,7 @@ pub fn Line.new(move bin: std.path.OsPath) -> Line needs { Sys, std.os.Libc } {
         turn: std.sync.Atomic.new(0u64)
         quest: std.sync.Atomic.new(0u64)
         glance: std.sync.Atomic.new(0u64)
+        looking: std.sync.Atomic.new(0u64)
         near: std.sync.Mutex.new(Near {})
         host: std.sync.Atomic.new(0u64)
         woken: std.sync.Atomic.new(false)
@@ -230,6 +233,14 @@ pub fn Line.forget(l: Line, watch: i32) needs { Sys } {
 
 pub fn Line.ask(l: Line, move what: Ask) { let _ = if what is .View { .. } { l.views.send(move what) } else { l.asks.send(move what) } }
 
+/// Drops every `View`, and gives those who answer them a moment to stop the programs they started,
+/// which would go on by themselves.
+pub fn Line.look_away(l: Line) needs { std.sys.Clock } {
+    l.glance.store(std.u64.MAX, .SeqCst)
+    let until = std.perf.now_ns() + 100u64 * MS
+    while l.looking.load(.SeqCst) > 0u64 && std.perf.now_ns() < until { std.sys.Clock.sleep(std.time.millis(1)) }
+}
+
 /// Asks whoever reads question `turn` for these entries first.
 pub fn Line.first(l: Line, turn: u64, at: Vec<u32>) { l.near.with({ mut slot => slot = Near { turn, at: at.clone() } }) }
 
@@ -298,11 +309,12 @@ fn Line.answer(l: Line, move ask: Ask, far: bool) needs { Sys, Wake, std.os.Libc
             let code = l.write_kept()
             if code != 0 { l.say(.NotKept { code }) }
         }
-        .View { quest, path, room } => {
-            match move see(path, room, l.net_list(), far, { => l.glance.load(.Relaxed) <= quest }) {
-                .Some(sight) => l.say(.Viewed { quest, sight: move sight })
-                .None => ()
-            }
+        .View { quest, path, page, room } => {
+            // In this order, so that `look_away` never misses one that has just begun.
+            let _ = l.looking.fetch_add(1u64, .SeqCst)
+            let got = see(path, page, room, l.net_list(), far, { => l.glance.load(.SeqCst) <= quest })
+            let _ = l.looking.fetch_sub(1u64, .SeqCst)
+            if move got is .Some(sight) { l.say(.Viewed { quest, sight: move sight }) }
         }
         .DiskBin { turn, top } => {
             for root in disk_bins(top) {

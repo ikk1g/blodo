@@ -88,7 +88,9 @@ pub const SPANISH: Texts = Texts {
     empty_file: "el archivo está vacío"
     line: Noun { one: "línea", many: "líneas" }
     only_start: "solo se ve el principio"
+    page_of: "página {0} de {1}"
     preview_keys: "intro: {0}   espacio: cerrar   flechas: pasar a otro"
+    page_keys: "rueda: páginas"
 
     open: "abrir"
     preview: "vista previa"

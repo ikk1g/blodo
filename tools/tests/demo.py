@@ -1,5 +1,5 @@
 """Makes a home folder with made-up files, for looking at the explorer without showing real ones."""
-import math, os, random, struct, sys, time, zipfile, zlib
+import gzip, io, math, os, random, shutil, struct, subprocess, sys, tarfile, time, zipfile, zlib
 root = sys.argv[1]
 random.seed(4)
 now = time.time()
@@ -129,3 +129,51 @@ os.utime(os.path.join(root, W, "copia.zip"), (now - 2*D, now - 2*D))
 folder(W + "borradores", 30*D)
 for i in range(1, 9): put(W + f"borradores/idea {i}.md", 700 * i, i*D)
 folder(W[:-1], 50*D)
+
+# The same with what other programs know how to read.
+L = "Projects/viaje a Lisboa/"
+def pdf(pages):
+    """Each page is what goes in it: a title, and lines."""
+    esc = lambda t: t.encode("cp1252").replace(b"\\", b"\\\\").replace(b"(", b"\\(").replace(b")", b"\\)")
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [%s] /Count %d >>" % (b" ".join(b"%d 0 R" % (5 + 2 * i) for i in range(len(pages))), len(pages)),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>", b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"]
+    for n, (title, lines) in enumerate(pages):
+        text = b"0.88 0.08 0.2 rg 0 800 595 42 re f 0 g BT /F2 26 Tf 56 730 Td (%s) Tj ET\n" % esc(title)
+        for i, line in enumerate(lines): text += b"BT /F1 13 Tf 56 %d Td (%s) Tj ET\n" % (690 - 21 * i, esc(line))
+        text += b"0.5 g BT /F1 10 Tf 56 40 Td (%d) Tj ET\n" % (n + 1)
+        objs.append(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents %d 0 R /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> >>" % (6 + 2 * n))
+        objs.append(b"<< /Length %d >>\nstream\n%sendstream" % (len(text), text))
+    out = b"%PDF-1.4\n"; at = []
+    for i, o in enumerate(objs): at.append(len(out)); out += b"%d 0 obj\n%s\nendobj\n" % (i + 1, o)
+    end = len(out); out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1) + b"".join(b"%010d 00000 n \n" % a for a in at)
+    return out + b"trailer << /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, end)
+write(L + "billetes.pdf", pdf([
+    ("Madrid - Lisboa", ["Tren nocturno, coche 12, asientos 41 y 42", "", "Salida: viernes 6 de marzo, 21:43, Madrid Chamartín", "Llegada: sábado 7 de marzo, 7:20, Lisboa Santa Apolónia", "", "El desayuno está incluido. Presenta este billete, impreso o en el", "teléfono, junto con un documento con foto.", "", "Total: 118,40 €"]),
+    ("Lisboa - Madrid", ["Tren nocturno, coche 9, asientos 11 y 12", "", "Salida: martes 10 de marzo, 21:34, Lisboa Santa Apolónia", "Llegada: miércoles 11 de marzo, 8:40, Madrid Chamartín", "", "Total: 118,40 €"]),
+    ("Condiciones", [f"{i}. Lo de siempre, en letra pequeña, para que ocupe toda la página." for i in range(1, 28)])]), 20*D)
+write(L + "plano.svg", """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 300">
+  <style>.calle{stroke:#caa;stroke-width:9;fill:none} text{font:bold 15px sans-serif;fill:#511}</style>
+  <rect width="480" height="300" fill="#fdf6ec"/>
+  <path fill="#bcd9e8" d="M0 250 C120 220 260 290 480 240 V300 H0 Z"/>
+  <path class="calle" d="M40 0 V230 M150 0 V235 M260 0 V245 M370 0 V240 M0 60 H480 M0 140 H480"/>
+  <path stroke="#e01432" stroke-width="4" stroke-dasharray="9 6" fill="none" d="M40 200 V140 H260 V60 H420"/>
+  <circle cx="420" cy="60" r="9" fill="#e01432"/>
+  <text x="54" y="205">Santa Apolónia</text><text x="330" y="44">Alfama, 14</text><text x="200" y="278">Tejo</text>
+</svg>
+""", 18*D)
+photos = io.BytesIO()
+with tarfile.open(fileobj=photos, mode="w:gz") as t:
+    for n in range(1, 13):
+        it = tarfile.TarInfo(f"fotos/{'alfama' if n < 7 else 'belém'}/foto {n}.jpg"); it.size = 1500 * n * n; it.mtime = int(now - 10*D); t.addfile(it, io.BytesIO(bytes(it.size)))
+write(L + "fotos.tar.gz", photos.getvalue(), 10*D)
+write(L + "gastos.csv.gz", gzip.compress("día,qué,euros\n7,café y pastel,3.40\n7,tranvía,3.00\n8,cena,41.50\n".encode(), mtime=0), 9*D)
+write(L + "tapa.png", dusk(600, 600), 9*D)
+if shutil.which("ffmpeg"):
+    at = lambda n: os.path.join(root, L, n)
+    make = lambda *a: subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-y", *a], check=True)
+    make("-loop", "1", "-t", "94", "-r", "2", "-i", at("tapa.png"), "-vf", "crop=600:338:0:200,scale=1280:720", "-c:v", "mpeg4", "-q:v", "4", "-g", "4", at("tranvía.mp4"))
+    make("-f", "lavfi", "-i", "sine=220:duration=187", "-i", at("tapa.png"), "-map", "0", "-map", "1", "-c:v", "copy", "-disposition:v", "attached_pic", "-c:a", "flac", at("fado.flac"))
+    make("-i", at("tapa.png"), at("miradouro.tiff"))
+    for n in ("tranvía.mp4", "fado.flac", "miradouro.tiff"): os.utime(at(n), (now - 8*D, now - 8*D))
+os.remove(os.path.join(root, L, "tapa.png"))
+folder(L[:-1], 8*D)

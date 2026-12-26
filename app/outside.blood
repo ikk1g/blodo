@@ -1,0 +1,349 @@
+/// What others know how to read. A PDF, a video, the cover of a song or a photo of a kind that is not
+/// opened here show through the program that is installed for them, which writes a picture, a text or
+/// a list of names. Nothing of it goes to the disk.
+namespace explorer
+
+/// The programs that may not be there, as in `program_missing`.
+priv const NO_PDFTOPPM: i32 = -12
+priv const NO_FFMPEG: i32 = -13
+
+/// How long a program may take, in nanoseconds, and how often to look meanwhile at whether anybody
+/// still waits for it.
+priv const PATIENCE: u64 = 10_000_000_000u64
+priv const GLANCE_EVERY: u64 = 20_000_000u64
+/// A list of names shows as far as it got in this time.
+priv const NAMES_PATIENCE: u64 = 400_000_000u64
+priv const NAMES_MOST: u64 = 4_194_304u64
+
+/// What is asked of a program.
+struct Order {
+    argv: Vec<std.bytes.Bytes>
+    /// Which one it is, for when it is not there.
+    missing: i32
+    /// What it complains about counts too.
+    aloud: bool = false
+    /// The most that is kept of what it says, and for how long it is heard.
+    most: u64 = PICTURE_MOST
+    patience: u64 = PATIENCE
+}
+
+/// What it said, and whether it ended well by itself.
+struct Told { text: std.bytes.Bytes, fine: bool }
+
+fn Order.run(o: Order, wanted: || -> bool from { wanted }) -> Told needs { std.sys.Process } fails { std.os.Errno, Stopped } {
+    let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: if o.aloud { .MergeStdout } else { .Null }, own_group: true, reset_sigpipe: true }
+    let c = try {
+        // Whatever the user speaks, dates and complaints are in English and names in UTF-8.
+        let env = std.sys.EnvMap.from([("LC_ALL", "C.UTF-8")])?
+        std.sys.spawn_stdout_raw(std.sys.RawCommand { argv: o.argv.clone(), cwd: "", env: .Some(move env) }, opts)?
+    } catch { _ => fail std.os.Errno { code: o.missing } }
+    let text = std.bytes.Bytes.new()
+    let until = std.perf.now_ns() + o.patience
+    let more = true
+    while more && text.len() < o.most && std.perf.now_ns() < until {
+        if !wanted() {
+            (move c).abort()
+            fail Stopped {}
+        }
+        more = try { c.read_within(mut text, GLANCE_EVERY)? > 0u64 } catch { e => e.kind is .TimedOut }
+    }
+    if more {
+        (move c).abort()
+        return Told { text: move text, fine: false }
+    }
+    let end: Option<std.sys.Exit> = try { .Some((move c).close()?) } catch { std.sys.IoError { .. } => .None }
+    Told { text: move text, fine: end is .Some(e) && e is .Code { code: 0u8 } }
+}
+
+/// The words of an order. An empty one stands for the file.
+priv fn words(all: [str], path: std.path.OsPath) -> Vec<std.bytes.Bytes> {
+    let out: Vec<std.bytes.Bytes> = []
+    for w in all { out.push(if w.len == 0u64 { bytes_of(path.view_of()) } else { bytes_of(w) }) }
+    out
+}
+
+/// Where the line that starts at `from` ends.
+priv fn line_end(text: [u8], from: u64) -> u64 { std.bytes.find_byte(text, from, text.len, '\n') }
+
+/// The number at the start of a text, up to the first letter that cannot be part of it.
+priv fn number_at(text: [u8]) -> f64 {
+    let b = std.bytes.trim_ascii_start(text)
+    let n: u64 = 0u64
+    while n < b.len && (b[n] >= '0' && b[n] <= '9' || b[n] == '.' || b[n] == '-') { n += 1u64 }
+    try { std.num.parse_f64_bytes(b[0u64..n])? } catch { std.Malformed { .. } => 0.0 }
+}
+
+// Documents
+
+/// Whether a file is a PDF. Some have a few bytes of something else before.
+fn is_document(b: [u8], name: [u8]) -> bool {
+    std.bytes.starts_with(b, b"%PDF-") || ends_like(name, ".pdf") && says(b[0u64..std.num.min(b.len, 1_024u64)], "%PDF-")
+}
+
+/// A page, in points as it is read, and how many there are.
+@derive(Copy)
+priv struct Folio { pages: u64 = 0u64, w: f64 = 0.0, h: f64 = 0.0 }
+
+/// What `pdfinfo` says of a page. The title goes first and may say anything, so of two lines about
+/// the same the last one counts.
+priv fn folio_in(text: [u8]) -> Folio {
+    let s = Folio {}
+    let lying = false
+    let at: u64 = 0u64
+    while at < text.len {
+        let end = line_end(text, at)
+        let line = text[at..end]
+        at = end + 1u64
+        if std.bytes.starts_with(line, b"Pages:") { s.pages = first_number(line) }
+        if !std.bytes.starts_with(line, b"Page ") { continue }
+        let colon = std.bytes.find_byte(line, 0u64, line.len, ':')
+        let rest = line[std.num.min(colon + 1u64, line.len)..line.len]
+        if std.bytes.ends_with(line[0u64..colon], b" size") {
+            s.w = number_at(rest)
+            s.h = number_at(rest[std.num.min(std.bytes.find_byte(rest, 0u64, rest.len, 'x') + 1u64, rest.len)..rest.len])
+        } else if std.bytes.ends_with(line[0u64..colon], b" rot") { lying = first_number(rest) % 180u64 == 90u64 }
+    }
+    if lying { Folio { pages: s.pages, w: s.h, h: s.w } } else { s }
+}
+
+/// Page `page` of a PDF, the first being 0, as large as it fits in `room`.
+fn page_at(path: std.path.OsPath, page: u64, room: (u64, u64), wanted: || -> bool from { wanted }) -> Sight needs { std.sys.Process } fails { std.os.Errno, Stopped } {
+    let n = "${page + 1u64}"
+    let told = Order { argv: words(["pdfinfo", "-f", "$n", "-l", "$n", ""], path), missing: NO_PDFTOPPM, aloud: true, most: TEXT_MOST }.run(wanted)?
+    let s = folio_in(told.text.view_of())
+    if !told.fine || s.w < 1.0 || s.h < 1.0 {
+        // It may have had more pages when this one was asked for.
+        if page > 0u64 { return page_at(path, 0u64, room, wanted)? }
+        return .Nothing { code: if says(told.text.view_of(), "ncorrect password") { LOCKED } else { DAMAGED } }
+    }
+    let most_w = room.0.to_f64()
+    let most_h = room.1.to_f64()
+    // What is left over of a dot counts as a whole one, so half of one is left out.
+    let dots = 72.0 * (if s.w * most_h >= s.h * most_w { (most_w - 0.5) / s.w } else { (most_h - 0.5) / s.h })
+    let made = Order { argv: words(["pdftoppm", "-q", "-cropbox", "-r", "$dots", "-f", "$n", "-l", "$n", "-singlefile", ""], path), missing: NO_PDFTOPPM }.run(wanted)?
+    let .Some(im) = picture_in(made.text.view_of()) else { return .Nothing { code: DAMAGED } }
+    // It could be as large as anybody wanted, so what counts of its size is its shape.
+    let w = im.w.to_u64() * 8u64
+    let h = im.h.to_u64() * 8u64
+    .Picture { pic: Picture { image: move im, w, h, drawn: true, page, pages: s.pages } }
+}
+
+/// The picture a program wrote, or nothing if it is not whole.
+priv fn picture_in(bytes: [u8]) -> Option<image.Image> {
+    let im = try { image.decode(bytes, image.Caps { max_pixels: POINTS_MOST })? } catch { image.Error.PixelLimit { .. } | image.Error.Unsupported | image.Error.Malformed => return .None }
+    over_squares(mut im)
+    .Some(move im)
+}
+
+// Videos, songs and photos
+
+/// What a video looks like, or the cover of a song, and for how many seconds it goes on.
+@derive(Copy)
+priv struct Clip { w: u64 = 0u64, h: u64 = 0u64, secs: f64 = 0.0, cover: bool = false }
+
+/// What `ffprobe` says of it.
+priv fn clip_in(text: [u8]) -> Clip {
+    let c = Clip {}
+    // How much wider its points are than they are tall, and whether it is seen on its side.
+    let wide = 1.0
+    let lying = false
+    let at: u64 = 0u64
+    while at < text.len {
+        let end = line_end(text, at)
+        let line = text[at..end]
+        at = end + 1u64
+        let is = std.bytes.find_byte(line, 0u64, line.len, '=')
+        if is == line.len { continue }
+        let rest = line[is + 1u64..line.len]
+        match std.text.from_utf8_lossy(line[0u64..is]) {
+            "width" => { c.w = first_number(rest) }
+            "height" => { c.h = first_number(rest) }
+            "duration" => { c.secs = std.num.max(number_at(rest), 0.0) }
+            "rotation" => { lying = first_number(rest) % 180u64 == 90u64 }
+            "DISPOSITION:attached_pic" => { c.cover = first_number(rest) != 0u64 }
+            "sample_aspect_ratio" => {
+                let colon = std.bytes.find_byte(rest, 0u64, rest.len, ':')
+                let over = first_number(rest[0u64..colon])
+                let under = first_number(rest[colon..rest.len])
+                if over > 0u64 && under > 0u64 { wide = over.to_f64() / under.to_f64() }
+            }
+            _ => ()
+        }
+    }
+    c.w = (c.w.to_f64() * wide).round().to_u64()
+    if lying { Clip { w: c.h, h: c.w, secs: c.secs, cover: c.cover } } else { c }
+}
+
+/// What every order to `ffmpeg` begins with. Some files are only a list of others, which may be in
+/// the net: those are not looked for.
+priv const FFMPEG: [str; 6] = ["ffmpeg", "-v", "error", "-nostdin", "-protocol_whitelist", "file"]
+
+/// The first picture that `ffmpeg` gets out of a file: `before` and `after` are what it is told of
+/// how to read it and how to write it.
+priv fn by_ffmpeg(path: std.path.OsPath, before: [str], after: [str], wanted: || -> bool from { wanted }) -> std.bytes.Bytes needs { std.sys.Process } fails { std.os.Errno, Stopped } {
+    let argv: Vec<std.bytes.Bytes> = []
+    for part in [words(FFMPEG, path), words(before, path), words(["-i", ""], path), words(after, path), words(["-frames:v", "1", "-f", "image2pipe", "-c:v", "qoi", "-"], path)] {
+        for w in part { argv.push(w.clone()) }
+    }
+    Order { argv: move argv, missing: NO_FFMPEG }.run(wanted)?.text
+}
+
+/// A moment of a video, or the cover of a song. Nothing if it has none.
+fn still_of(path: std.path.OsPath, room: (u64, u64), wanted: || -> bool from { wanted }) -> Option<Picture> needs { std.sys.Process } fails { std.os.Errno, Stopped } {
+    let asked = "stream=width,height,sample_aspect_ratio:stream_disposition=attached_pic:stream_side_data=rotation:format=duration"
+    let told = Order { argv: words(["ffprobe", "-v", "error", "-protocol_whitelist", "file", "-select_streams", "v:0", "-show_entries", asked, "-of", "default=nw=1", ""], path), missing: NO_FFMPEG, most: TEXT_MOST }.run(wanted)?
+    let c = clip_in(told.text.view_of())
+    if c.w == 0u64 || c.h == 0u64 { return .None }
+    let (w, h) = fit_in(c.w, c.h, room)
+    let fit: [str; 4] = ["-map", "0:v:0", "-vf", "scale=$w:$h"]
+    // Many begin in black, so it is one a little further on. Those that are whole by themselves are
+    // the quickest to get, and one of them will do.
+    if !c.cover {
+        let quick = by_ffmpeg(path, ["-threads", "1", "-skip_frame", "nokey", "-noaccurate_seek", "-ss", "${c.secs / 10.0}"], fit, wanted)?
+        if picture_in(quick.view_of()) is .Some(im) { return .Some(Picture { image: move im, w: c.w, h: c.h, secs: c.secs.to_u64() }) }
+    }
+    let any = by_ffmpeg(path, [], fit, wanted)?
+    let .Some(im) = picture_in(any.view_of()) else { return .None }
+    .Some(Picture { image: move im, w: c.w, h: c.h, secs: c.secs.to_u64() })
+}
+
+/// A photo of a kind that is not opened here. Nothing if it is not one.
+fn photo_of(path: std.path.OsPath, room: (u64, u64), wanted: || -> bool from { wanted }) -> Option<Picture> needs { std.sys.Process } fails { std.os.Errno, Stopped } {
+    let whole = by_ffmpeg(path, [], [], wanted)?
+    try { picture_of(whole.view_of(), room, wanted)? } catch {
+        image.Error.PixelLimit { w, h } => photo_in(path, w.to_u64(), h.to_u64(), .None, room, wanted)?
+        image.Error.Unsupported | image.Error.Malformed => .None
+    }
+}
+
+/// A photo of `w` by `h`, which are too many points to open here: it comes made to fit. `turn` is how
+/// the camera was held, if it has to be turned after.
+fn photo_in(path: std.path.OsPath, w: u64, h: u64, turn: Option<u8>, room: (u64, u64), wanted: || -> bool from { wanted }) -> Option<Picture>
+    needs { std.sys.Process } fails { std.os.Errno, Stopped }
+{
+    let lying = turn is .Some(t) && t >= 5u8
+    let (own_w, own_h) = if lying { (h, w) } else { (w, h) }
+    let (fit_w, fit_h) = fit_in(own_w, own_h, room)
+    let (to_w, to_h) = if lying { (fit_h, fit_w) } else { (fit_w, fit_h) }
+    let before: Vec<str> = if turn is .Some(_) { ["-noautorotate"] } else { [] }
+    let made = by_ffmpeg(path, before, ["-vf", "scale=$to_w:$to_h:flags=area"], wanted)?
+    let .Some(im) = picture_in(made.view_of()) else { return .None }
+    .Some(Picture { image: turned(move im, turn ?? 1u8), w: own_w, h: own_h })
+}
+
+/// A drawing that `svg` would not draw well. Nothing if there is nobody else to do it.
+fn drawing_by_another(path: std.path.OsPath, bytes: [u8], room: (u64, u64), wanted: || -> bool from { wanted }) -> Option<Picture> needs { std.sys.Process } fails { Stopped } {
+    let own = try { svg.probe_svg_viewport(bytes, 0u64, 0u64)? } catch { svg.Error.CanvasTooLarge { .. } | svg.Error.InvalidDimension | svg.Error.LimitExceeded => return .None }
+    if own.width == 0u64 || own.height == 0u64 { return .None }
+    let pic = Picture { image: image.Image { w: 0u32, h: 0u32, pixels: [] }, w: own.width, h: own.height, drawn: true }
+    let (w, h) = pic.size_in(room)
+    let told = try { Order { argv: words(["rsvg-convert", "-w", "$w", "-h", "$h", ""], path), missing: 0 }.run(wanted)? } catch {
+        std.os.Errno { .. } => return .None
+        Stopped {} => fail Stopped {}
+    }
+    let .Some(im) = picture_in(told.text.view_of()) else { return .None }
+    pic.image = move im
+    .Some(move pic)
+}
+
+// Archives
+
+/// What `bsdtar` can list and does not say what it is in the first bytes.
+priv const LISTED: str = " iso deb rpm cab cpio lha lzh xar "
+
+fn is_listed(name: [u8]) -> bool {
+    let word = " "
+    for b in extension(name) { if b > 32u8 && b < 0x80u8 { word.push_byte(lower(b) & 127u8) } }
+    word.push(" ")
+    word.len > 2u64 && std.text.contains(LISTED, word)
+}
+
+/// What there is in an archive that is not a zip, or nothing if it is not one.
+fn inside_other(path: std.path.OsPath, wanted: || -> bool from { wanted }) -> Option<Sight> needs { std.sys.Process } fails { std.os.Errno, Stopped } {
+    // To know what is at the end some have to be opened whole, and that is not worth the wait.
+    let told = Order { argv: words(["bsdtar", "-tvf", ""], path), missing: NO_BSDTAR, aloud: true, most: NAMES_MOST, patience: NAMES_PATIENCE }.run(wanted)?
+    let text = told.text.view_of()
+    let list = Listing {}
+    let at: u64 = 0u64
+    while at < text.len {
+        let end = line_end(text, at)
+        // The last one may have been cut.
+        if end < text.len || told.fine { list_line(text[at..end], mut list) }
+        at = end + 1u64
+    }
+    if list.len() == 0u64 && !told.fine { return if says(text, "encrypted") { .Some(.Nothing { code: LOCKED }) } else { .None } }
+    list.sort()
+    .Some(.Inside { list: move list, packed: true, more: !told.fine })
+}
+
+priv const MONTHS: str = " Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec "
+
+/// Adds what a line like `-rw-r--r--  0 ana  users  5 Dec 27 00:41 docs/a.txt` is about. Folders are
+/// left out: the ways of the rest already say which there are.
+priv fn list_line(line: [u8], mut list: Listing) {
+    if line.len < 11u64 || line[10u64] != ' ' || std.bytes.find_byte("-lhcbps", 0u64, 7u64, line[0u64]) == 7u64 { return }
+    // The names of people and groups may have gaps, so the date is what says where things are.
+    let i: u64 = 11u64
+    while i + DATE < line.len && !(line[i - 1u64] == ' ' && is_date(line[i..i + DATE])) { i += 1u64 }
+    if i + DATE >= line.len { return }
+    let from = i - 1u64
+    while from > 0u64 && is_digit(line[from - 1u64]) { from -= 1u64 }
+    if from == i - 1u64 { return }
+    let size = first_number(line[from..i])
+    let name = plain_name(line[i + DATE..line.len])
+    // What it leads to is not part of its name.
+    let raw = name.view_of()
+    let end = if line[0u64] == 'l' { std.bytes.find(raw, 0u64, raw.len, " -> ") } else if line[0u64] == 'h' { std.bytes.find(raw, 0u64, raw.len, " link to ") } else { raw.len }
+    let start: u64 = if std.bytes.starts_with(raw, b"./") { 2u64 } else { 0u64 }
+    if start >= end || end - start > 65_535u64 { return }
+    list.push(raw[start..end], 0u8)
+    list.meta[list.len() - 1u64] = Meta { size, flags: if line[0u64] == 'l' { IS_LINK } else { 0u8 }, known: true }
+}
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// How many letters a date takes, with the gap after it: `Dec 27 00:41 ` or `Mar  4  2019 `.
+priv const DATE: u64 = 13u64
+
+priv fn is_date(b: [u8]) -> bool {
+    let hour = is_digit(b[7u64]) && is_digit(b[8u64]) && b[9u64] == ':'
+    let year = b[7u64] == ' ' && is_digit(b[8u64]) && is_digit(b[9u64])
+    b[3u64] == ' ' && is_digit(b[5u64]) && b[6u64] == ' ' && b[12u64] == ' ' && (hour || year) && is_digit(b[10u64]) && is_digit(b[11u64])
+        && says(MONTHS, " ${std.text.from_utf8_lossy(b[0u64..3u64])} ")
+}
+
+/// A name without the bars that `bsdtar` puts before what cannot be written: `\n`, `\\`, `\303`.
+priv fn plain_name(b: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(b.len)
+    let i: u64 = 0u64
+    while i < b.len {
+        if b[i] != '\\' || i + 1u64 == b.len {
+            out.push_byte(b[i])
+            i += 1u64
+            continue
+        }
+        let c = b[i + 1u64]
+        if c >= '0' && c <= '3' && i + 3u64 < b.len {
+            out.push_byte((((c - '0').to_u32() * 64u32 + (b[i + 2u64] & 7u8).to_u32() * 8u32 + (b[i + 3u64] & 7u8).to_u32()) & 255u32).to_u8())
+            i += 4u64
+            continue
+        }
+        out.push_byte(match c { 'a' => 7u8, 'b' => 8u8, 't' => 9u8, 'n' => 10u8, 'v' => 11u8, 'f' => 12u8, 'r' => 13u8, _ => c })
+        i += 2u64
+    }
+    out
+}
+
+/// The start of a text that is compressed alone, like the old notes of the system. Nothing if it is
+/// not a text or nobody knows how to open it.
+fn text_packed(path: std.path.OsPath, kind: Ark, name: [u8], wanted: || -> bool from { wanted }) -> Option<Script> needs { std.sys.Process } fails { Stopped } {
+    let prog = match kind { .Gzip | .Lzw => "gzip", .Zstd => "zstd", .Xz | .Lzma => "xz", .Bzip2 => "bzip2", .Lz4 => "lz4", _ => return .None }
+    let told = try { Order { argv: words([prog, "-dc", ""], path), missing: 0, most: TEXT_MOST }.run(wanted)? } catch {
+        std.os.Errno { .. } => return .None
+        Stopped {} => fail Stopped {}
+    }
+    if told.text.len() == 0u64 { return .None }
+    let .Some(text) = text_in(told.text.view_of(), !told.fine) else { return .None }
+    // Without the last extension its name says what it is.
+    .Some(script_of(text, name[0u64..name.len - std.num.min(extension(name).len + 1u64, name.len)], !told.fine))
+}

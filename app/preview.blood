@@ -5,6 +5,8 @@ namespace explorer
 /// Something that was looked at, or is about to be.
 pub struct Seen {
     path: std.path.OsPath
+    /// Which page of it, if it is a document. The first is 0.
+    page: u64 = 0u64
     /// What the list said of it when it was asked for. With another date or size it is another file.
     meta: Meta
     /// The room it was asked for.
@@ -25,8 +27,9 @@ pub struct Lens {
     since: u64 = 0u64
     /// How many answers there have been.
     answers: u64 = 0u64
-    /// What the card is about, since when, and whether it is still to be shown.
+    /// What the card is about, which page of it, since when, and whether it is still to be shown.
     at: std.path.OsPath = std.path.OsPath.new()
+    page: u64 = 0u64
     came: u64 = 0u64
     fresh: bool = false
     /// The number of the answer in the card, and of the one whose picture is on the `canvas`.
@@ -44,15 +47,17 @@ pub struct Lens {
     /// How far down it is, and where it is going.
     reel: f64 = 0.0
     goal: f64 = 0.0
+    /// How far the wheel has gone towards the next page.
+    pull: f64 = 0.0
 }
 
 /// The most that is kept to come back to, in bytes and in things.
 priv const KEEP_BYTES: u64 = 96_000_000u64
 priv const KEEP_MANY: u64 = 8u64
 
-/// Where what was seen of `path` is, or `NONE`.
-fn Lens.find(l: Lens, path: std.path.OsPath) -> u64 {
-    for i in 0u64..l.seen.len() { if l.seen[i].path == path { return i } }
+/// Where what was seen of a page of `path` is, or `NONE`.
+fn Lens.find(l: Lens, path: std.path.OsPath, page: u64) -> u64 {
+    for i in 0u64..l.seen.len() { if l.seen[i].page == page && l.seen[i].path == path { return i } }
     NONE
 }
 
@@ -112,9 +117,34 @@ fn App.place(a: App) -> (u64, u64) {
     (n, a.count)
 }
 
+/// How many pages has the document the card is about. 0 if it is something else, or not here yet.
+fn App.sheets(a: App) -> u64 {
+    let i = a.lens.face()
+    if i != NONE && a.lens.seen[i].path == a.lens.at && a.lens.seen[i].sight is .Picture { pic } { pic.pages } else { 0u64 }
+}
+
+/// Goes `by` pages further on, or back if it is less than 0, as far as there are.
+fn App.turn_page(mut a: App, by: i64) {
+    let to = std.num.max(std.num.min(a.lens.page.to_i64() + by, a.sheets().to_i64() - 1), 0).to_u64()
+    if to == a.lens.page { return }
+    a.lens.page = to
+    a.lens.came = a.now
+}
+
+/// The wheel over a document turns its pages: one for each notch.
+fn App.turn_wheel(mut a: App, dy: f64, precise: bool) {
+    let step = if precise { 60.0 } else { 23.0 }
+    a.lens.pull += dy
+    let n = (a.lens.pull / step).trunc()
+    if n == 0.0 { return }
+    a.lens.pull = if precise { a.lens.pull - n * step } else { 0.0 }
+    a.turn_page(n.to_i64())
+}
+
 /// A key while the card is open. It has them all.
 fn App.card_key(mut a: App, key: ui.KeyIn) {
     let page = (a.glass_h() - LINE * 2.0).to_f64()
+    let last = a.sheets().to_i64() - 1
     match key {
         .Escape | .Space => a.cancel()
         .F { n } => { if n == 3u8 { a.cancel() } }
@@ -125,10 +155,10 @@ fn App.card_key(mut a: App, key: ui.KeyIn) {
         }
         .Up | .Left => a.flip(true)
         .Down | .Right => a.flip(false)
-        .PageUp => { a.lens.goal -= page }
-        .PageDown => { a.lens.goal += page }
-        .Home => { a.lens.goal = 0.0 }
-        .End => { a.lens.goal = a.reel_end() }
+        .PageUp => { if last > 0 { a.turn_page(-1) } else { a.lens.goal -= page } }
+        .PageDown => { if last > 0 { a.turn_page(1) } else { a.lens.goal += page } }
+        .Home => { if last > 0 { a.turn_page(-last) } else { a.lens.goal = 0.0 } }
+        .End => { if last > 0 { a.turn_page(last) } else { a.lens.goal = a.reel_end() } }
         _ => ()
     }
     a.clamp_reel()
@@ -139,7 +169,7 @@ fn App.card_key(mut a: App, key: ui.KeyIn) {
 /// Since when what the card is about is awaited, if it is.
 fn App.awaited(a: App) -> Option<u64> {
     if a.viewed() == NONE { return .None }
-    let i = a.lens.find(a.lens.at)
+    let i = a.lens.find(a.lens.at, a.lens.page)
     if i != NONE && a.lens.seen[i].made != 0u64 { .None } else { .Some(a.lens.came) }
 }
 
@@ -162,12 +192,14 @@ pub fn App.look_closer(mut a: App) -> bool {
     let dirty = false
     if path != a.lens.at {
         a.lens.at = path.clone()
+        a.lens.page = 0u64
+        a.lens.pull = 0.0
         a.lens.came = a.now
         a.lens.fresh = true
         dirty = true
     }
-    a.look_at(e, true)
-    let made = a.lens.seen[a.lens.find(path)].made
+    a.look_at(e, a.lens.page, true)
+    let made = a.lens.seen[a.lens.find(path, a.lens.page)].made
     // What there was stays until this one comes, so that nothing flashes, but not for long.
     if made != a.lens.shown && (made != 0u64 || a.now >= a.lens.came + SLOW_AFTER) {
         a.lens.shown = made
@@ -183,13 +215,13 @@ pub fn App.look_closer(mut a: App) -> bool {
     dirty
 }
 
-/// Asks for a look at an entry, unless what there is of it is still good. `now` is for the one the
-/// card is about: what was asked before it is dropped.
-priv fn App.look_at(mut a: App, e: u64, now: bool) {
+/// Asks for a look at a page of an entry, unless what there is of it is still good. `now` is for the
+/// one the card is about: what was asked before it is dropped.
+priv fn App.look_at(mut a: App, e: u64, page: u64, now: bool) {
     let path = a.page.entry(e)
     let m = a.page.list.meta[e]
     let room = a.room()
-    let i = a.lens.find(path)
+    let i = a.lens.find(path, page)
     if i != NONE {
         // The details may come after the name.
         if !a.lens.seen[i].meta.known { a.lens.seen[i].meta = m }
@@ -203,18 +235,18 @@ priv fn App.look_at(mut a: App, e: u64, now: bool) {
         // Those who read drop it too, by the same rule.
         a.lens.since = quest
         for k in 0u64..a.lens.seen.len() { a.lens.seen[k].coming = false }
-        a.lens.seen.retain({ s => s.made != 0u64 || s.path == path })
+        a.lens.seen.retain({ s => s.made != 0u64 || s.page == page && s.path == path })
     }
-    let at = a.lens.find(path)
+    let at = a.lens.find(path, page)
     if at == NONE {
         at = a.lens.seen.len()
-        a.lens.seen.push(Seen { path: path.clone(), meta: m, room })
+        a.lens.seen.push(Seen { path: path.clone(), page, meta: m, room })
     }
     a.lens.seen[at].meta = m
     a.lens.seen[at].room = room
     a.lens.seen[at].quest = quest
     a.lens.seen[at].coming = true
-    a.wants.push(.Ask { what: .View { quest, path, room } })
+    a.wants.push(.Ask { what: .View { quest, path, page, room } })
 }
 
 /// Whether it is as large as it can be in `room`.
@@ -224,25 +256,25 @@ priv fn Seen.suits(s: Seen, room: (u64, u64)) -> bool {
     pic.size_in(room) == (pic.image.w.to_u64(), pic.image.h.to_u64())
 }
 
-/// Asks for the one after and the one before, so that they are here if the user goes to them, and
-/// lets go of what was seen long ago.
+/// Asks for the one after and the one before, and for the pages beside this one, so that they are
+/// here if the user goes to them, and lets go of what was seen long ago.
 priv fn App.look_around(mut a: App) {
-    if a.lens.seen[a.lens.find(a.lens.at)].coming { return }
+    if a.lens.seen[a.lens.find(a.lens.at, a.lens.page)].coming { return }
     // The same that is not read ahead when the pointer rests on it.
     let slow = a.page.list.guard.far || a.page.took > 40u64 * MS || holds_mounts(a.page.path.view_of())
-    let near: Vec<std.path.OsPath> = [a.lens.at.clone()]
-    for up in [false, true] {
-        let row = a.beside(up)
-        if slow || row == NONE || (a.page.list.meta[a.entry_at(row)].flags & IS_FAR) != 0u8 { continue }
-        a.look_at(a.entry_at(row), false)
-        near.push(a.page.entry(a.entry_at(row)))
-    }
+    let near: Vec<(u64, u64)> = [(a.viewed(), a.lens.page)]
+    if a.lens.page + 1u64 < a.sheets() { near.push((a.viewed(), a.lens.page + 1u64)) }
+    if a.lens.page > 0u64 { near.push((a.viewed(), a.lens.page - 1u64)) }
+    for up in [false, true] { if a.beside(up) != NONE { near.push((a.entry_at(a.beside(up)), 0u64)) } }
+    near.retain({ n => n.0 == a.viewed() && n.1 == a.lens.page || !slow && (a.page.list.meta[n.0].flags & IS_FAR) == 0u8 })
+    for k in 1u64..near.len() { a.look_at(near[k].0, near[k].1, false) }
     let held: u64 = 0u64
     let k = a.lens.seen.len()
     while k > 0u64 {
         k -= 1u64
         held += a.lens.seen[k].sight.weight()
-        let needed = a.lens.seen[k].made == a.lens.shown || near.contains(a.lens.seen[k].path)
+        let needed = a.lens.seen[k].made == a.lens.shown
+        for n in near { if n.1 == a.lens.seen[k].page && a.page.entry(n.0) == a.lens.seen[k].path { needed = true } }
         if !needed && (a.lens.seen.len() - k > KEEP_MANY || held > KEEP_BYTES) { let _ = a.lens.seen.try_remove(k) }
     }
 }
@@ -257,6 +289,16 @@ priv fn Sight.weight(s: Sight) -> u64 {
     }
 }
 
+/// Number `k` was to be a page that is not there any more, and it is `page` instead: the document is
+/// another one, so the rest that was seen of it goes.
+priv fn Lens.cut_short(mut l: Lens, k: u64, page: u64) {
+    let path = l.seen[k].path.clone()
+    let made = l.seen[k].made
+    if l.at == path && l.page == l.seen[k].page { l.page = page }
+    l.seen[k].page = page
+    l.seen.retain({ s => s.made == made || s.path != path })
+}
+
 /// Keeps an answer, if its question still matters.
 fn App.saw(mut a: App, quest: u64, move sight: Sight) {
     for k in 0u64..a.lens.seen.len() {
@@ -264,7 +306,9 @@ fn App.saw(mut a: App, quest: u64, move sight: Sight) {
         a.lens.answers += 1u64
         a.lens.seen[k].coming = false
         a.lens.seen[k].made = a.lens.answers
+        let page = if sight is .Picture { pic } { pic.page } else { a.lens.seen[k].page }
         a.lens.seen[k].sight = move sight
+        if page != a.lens.seen[k].page { a.lens.cut_short(k, page) }
         return
     }
 }
@@ -318,7 +362,7 @@ priv fn App.lay_card(mut a: App) {
         if i != NONE {
             match a.lens.seen[i].sight {
                 .Script { text } => { folds = text.folds(cols) }
-                .Inside { list, packed } => { order = view_order(list, a.settings.sort, packed || a.settings.hidden, "") }
+                .Inside { list, packed, .. } => { order = view_order(list, a.settings.sort, packed || a.settings.hidden, "") }
                 _ => ()
             }
         }
@@ -345,6 +389,14 @@ fn App.reel_thumb(a: App) -> Option<Thumb> { thumb_of(a.lens.reel, a.reel_end(),
 
 // The card
 
+/// So many seconds, as in "3:07" or "1:02:45".
+fn lasting(secs: u64) -> str {
+    let two: fn(u64) -> str = { n => "${n / 10u64}${n % 10u64}" }
+    let h = secs / 3_600u64
+    let m = secs / 60u64 % 60u64
+    if h > 0u64 { "$h:${two(m)}:${two(secs % 60u64)}" } else { "$m:${two(secs % 60u64)}" }
+}
+
 /// What the card says of what is in it, beside its name.
 fn App.about(a: App, e: u64) -> str {
     let out = ""
@@ -352,9 +404,14 @@ fn App.about(a: App, e: u64) -> str {
     // Another one may still be in it.
     if i != NONE && a.lens.seen[i].path == a.lens.at {
         match a.lens.seen[i].sight {
-            .Picture { pic } => out.push("${pic.w} × ${pic.h}   ")
+            .Picture { pic } => {
+                if pic.pages > 0u64 { out.push("${fill(a.t.page_of, [a.t.count_text(pic.page + 1u64), a.t.count_text(pic.pages)])}   ") }
+                // Of a song it is only its cover.
+                else if file_icon(a.page.list.name(e), 0u8) != ICON_SONG { out.push("${pic.w} × ${pic.h}   ") }
+                if pic.secs > 0u64 { out.push("${lasting(pic.secs)}   ") }
+            }
             .Script { text } => { if !text.more && text.len() > 0u64 { out.push("${a.t.count_of(text.len(), a.t.line)}   ") } }
-            .Inside { packed, .. } => out.push("${a.t.count_of(a.lens.order.len(), if packed { a.t.file } else { a.t.item })}   ")
+            .Inside { packed, more, .. } => { if !more { out.push("${a.t.count_of(a.lens.order.len(), if packed { a.t.file } else { a.t.item })}   ") } }
             _ => ()
         }
     }
@@ -398,9 +455,12 @@ priv fn glass(a: App, look: Look, mut v: ui.View<Msg>) {
         let bottom = f.y + CARD_TOP + h
         let count = fill(a.t.some_of, [a.t.count_text(n), a.t.count_text(all)])
         let i = a.lens.face()
-        let cut = i != NONE && a.lens.seen[i].sight is .Script { text } && text.more
+        let cut = i != NONE && match a.lens.seen[i].sight { .Script { text } => text.more, .Inside { more, .. } => more, _ => false }
         say(mut v, if cut { "$count   ${a.t.only_start}" } else { count }, f.x + 16.0, bottom, f.w - 32.0, CARD_FOOT - 1.0, look.soft, font(SMALL))
-        if f.w > 700.0 { say_right(mut v, fill(a.t.preview_keys, [if a.in_bin() { a.t.restore.clone() } else { a.t.open.clone() }]), f.x + f.w - 16.0, bottom, CARD_FOOT - 1.0, look.dim) }
+        if f.w > 700.0 {
+            let keys = fill(a.t.preview_keys, [if a.in_bin() { a.t.restore.clone() } else { a.t.open.clone() }])
+            say_right(mut v, if a.sheets() > 1u64 && f.w > 900.0 { "${a.t.page_keys}   $keys" } else { keys }, f.x + f.w - 16.0, bottom, CARD_FOOT - 1.0, look.dim)
+        }
 
         v.col("tools", ui.Box { pad: ui.Insets { left: f.w + f.x - 114.0, top: f.y + 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
             v.row("row", ui.Box { h: .Fixed { pt: 34.0 } }) { mut v =>
@@ -454,7 +514,7 @@ priv fn inside_glass(a: App, look: Look, f: ui.Rect, h: f32, i: u64, mut v: ui.V
             return
         }
         .Script { text } => { if text.len() == 0u64 { void(look, a.t.empty_file, "", w, h, mut v) } else { page_of_text(a, look, text, w, h, mut v) } }
-        .Inside { list, packed } => {
+        .Inside { list, packed, .. } => {
             if a.lens.order.len() > 0u64 { shelves(a, look, list, packed, w, h, mut v) }
             else if list.len() == 0u64 { void(look, a.t.empty, "", w, h, mut v) }
             else { void(look, a.t.all_hidden, "", w, h, mut v) }

@@ -159,8 +159,12 @@ pub struct Texts {
     empty_file: str
     line: Noun
     only_start: str
+    /// 0: which one, 1: how many there are.
+    page_of: str
     /// 0: what enter does.
     preview_keys: str
+    /// The same, for what has several pages.
+    page_keys: str
 
     // The menu
 
