@@ -2,7 +2,7 @@
 namespace explorer
 
 @derive(Copy, Eq, Show)
-pub enum Act { Open, Reveal, Copy, Cut, Paste, Rename, Pack, Unpack, CopyPath, NewFolder, Terminal, Trash, Restore, Erase, EraseAll, Settings }
+pub enum Act { Open, Preview, Reveal, Copy, Cut, Paste, Rename, Pack, Unpack, CopyPath, NewFolder, Terminal, Trash, Restore, Erase, EraseAll, Settings }
 
 /// An entry of the menu. `gap` leaves a space before it.
 pub struct Item { act: Act, label: str, keys: str, on: bool, gap: bool = false }
@@ -24,6 +24,7 @@ pub fn App.menu_items(a: App) -> Vec<Item> {
     if a.in_bin() {
         return [
             Item { act: .Restore, label: a.t.restore.clone(), keys: a.t.key_enter.clone(), on: some }
+            Item { act: .Preview, label: a.t.preview.clone(), keys: a.t.key_space.clone(), on: some }
             Item { act: .Erase, label: a.t.erase.clone(), keys: a.t.key_delete.clone(), on: some, gap: true }
             Item { act: .EraseAll, label: a.t.erase_all.clone(), keys: "", on: a.page.list.len() > 0u64 }
         ]
@@ -31,6 +32,7 @@ pub fn App.menu_items(a: App) -> Vec<Item> {
     if some && a.finds() {
         let out: Vec<Item> = [
             Item { act: .Open, label: a.t.open.clone(), keys: a.t.key_enter.clone(), on: true }
+            Item { act: .Preview, label: a.t.preview.clone(), keys: a.t.key_space.clone(), on: true }
             Item { act: .Unpack, label: a.t.unpack_there.clone(), keys: "ctrl e", on: true }
             Item { act: .Reveal, label: a.t.reveal.clone(), keys: "ctrl ${a.t.key_enter}", on: a.count == 1u64 }
             Item { act: .Copy, label: a.t.copy.clone(), keys: "ctrl c", on: true, gap: true }
@@ -55,6 +57,7 @@ pub fn App.menu_items(a: App) -> Vec<Item> {
     }
     let out: Vec<Item> = [
         Item { act: .Open, label: a.t.open.clone(), keys: a.t.key_enter.clone(), on: true }
+        Item { act: .Preview, label: a.t.preview.clone(), keys: a.t.key_space.clone(), on: true }
         Item { act: .Unpack, label: a.t.unpack_here.clone(), keys: "ctrl e", on: true }
         Item { act: .Copy, label: a.t.copy.clone(), keys: "ctrl c", on: true, gap: true }
         Item { act: .Cut, label: a.t.cut.clone(), keys: "ctrl x", on: true }
@@ -94,6 +97,7 @@ pub fn App.act(mut a: App, what: Act) {
     if what is .Paste || what is .NewFolder { a.stop_hunt(false) }
     match what {
         .Open => a.open_picked()
+        .Preview => a.preview()
         .Reveal => a.go_to_result()
         .Copy => a.hold(false)
         .Cut => a.hold(true)
@@ -338,7 +342,7 @@ pub fn uses_key(key: ui.KeyIn, mods: ui.Mods) -> bool {
     if mods.ctrl { return false }
     match key {
         .Char { ch } => mods.cmd && !mods.opt && (match letter(ch) { 'a' | 'c' | 'x' | 'v' | 'z' | 'n' | 'l' | 'f' | 'h' | 'r' | 'e' | ',' => true, _ => false })
-        .F { n } => n == 2u8 || n == 4u8 || n == 5u8 || n == 10u8
+        .F { n } => n == 2u8 || n == 3u8 || n == 4u8 || n == 5u8 || n == 10u8
         .Hotkey { .. } => false
         .Tab => false
         _ => true
@@ -365,6 +369,10 @@ pub fn App.key(mut a: App, key: ui.KeyIn, mods: ui.Mods) {
         a.settings_key(key, at)
         return
     }
+    if a.mode is .Preview {
+        a.card_key(key)
+        return
+    }
     let last = a.rows.len()
     let page = std.num.max((a.list_h() / ROW).to_u64(), 2u64) - 1u64
     match key {
@@ -385,11 +393,12 @@ pub fn App.key(mut a: App, key: ui.KeyIn, mods: ui.Mods) {
                 a.refilter()
             } else { a.go_up() }
         }
-        .Space => { if a.query.value.len > 0u64 { a.type_in(" ") } else if a.cursor != NONE { a.pick_toggle(a.cursor) } }
+        .Space => { if mods.cmd { a.pick_toggle(a.cursor) } else if a.query.value.len > 0u64 { a.type_in(" ") } else { a.preview() } }
         .Delete => a.act(.Trash)
         .Insert => a.act(if mods.shift { .Paste } else { .Copy })
         .F { n } => {
             if n == 2u8 { a.act(.Rename) }
+            else if n == 3u8 { a.preview() }
             else if n == 4u8 { a.act(.Terminal) }
             else if n == 5u8 { a.reread() }
             else if n == 10u8 { a.menu_at_cursor() }
@@ -475,6 +484,15 @@ pub fn App.type_in(mut a: App, text: str) {
 // The pointer, at `x`, `y` of the list
 
 pub fn App.press(mut a: App, x: f32, y: f32, button: ui.Button, clicks: u32, mods: ui.Mods) {
+    if a.mode is .Preview {
+        // Here they come from the edge of the glass.
+        a.focus = .Over
+        if a.reel_thumb() is .Some(t) {
+            a.drag = .Reel { grip: t.grip(y) }
+            a.drag_to(y)
+        }
+        return
+    }
     a.focus = .List
     a.tap = NONE
     if a.mode is .Menu { .. } {
@@ -492,9 +510,7 @@ pub fn App.press(mut a: App, x: f32, y: f32, button: ui.Button, clicks: u32, mod
     }
     if !(a.trip is .None) { return }
     if button is .Left && x > a.size.w - a.side() - 14.0 && a.thumb() is .Some(t) {
-        // Pressing beside the thumb brings it under the pointer.
-        let grip = if y >= t.y && y < t.y + t.h { y - t.y } else { t.h / 2.0 }
-        a.drag = .Thumb { grip }
+        a.drag = .Thumb { grip: t.grip(y) }
         a.drag_to(y)
         return
     }
@@ -558,10 +574,25 @@ pub fn App.drag_to(mut a: App, y: f32) {
                 a.clamp()
             }
         }
+        .Reel { grip } => {
+            let .Some(t) = a.reel_thumb() else { return }
+            let room = a.glass_h() - t.h
+            if room > 0.0 {
+                a.lens.reel = ((y - grip) / room).to_f64() * a.reel_end()
+                a.lens.goal = a.lens.reel
+                a.clamp_reel()
+            }
+        }
     }
 }
 
 pub fn App.wheel(mut a: App, dy: f32, precise: bool) {
+    if a.mode is .Preview {
+        a.lens.goal = if precise { (a.lens.reel + dy.to_f64()).round() } else { (a.lens.goal + dy.to_f64() * 4.0).round() }
+        if precise { a.lens.reel = a.lens.goal }
+        a.clamp_reel()
+        return
+    }
     if !(a.mode is .Browse) { return }
     a.over = NONE
     if precise {
@@ -576,13 +607,17 @@ pub fn App.wheel(mut a: App, dy: f32, precise: bool) {
 
 pub struct Thumb { y: f32, h: f32 }
 
+/// Where a press at `y` holds it. One beside it brings it under the pointer.
+priv fn Thumb.grip(t: Thumb, y: f32) -> f32 { if y >= t.y && y < t.y + t.h { y - t.y } else { t.h / 2.0 } }
+
 /// The scroll thumb, when the list does not fit.
-pub fn App.thumb(a: App) -> Option<Thumb> {
-    let end = a.furthest()
-    let h = a.list_h()
+pub fn App.thumb(a: App) -> Option<Thumb> { thumb_of(a.scroll, a.furthest(), a.list_h()) }
+
+/// The thumb of something of which `h` shows and `end` does not, and which is `at` from its top.
+fn thumb_of(at: f64, end: f64, h: f32) -> Option<Thumb> {
     if end <= 0.0 || h < 60.0 { return .None }
     let size = std.num.max(h * h / (end.to_f32() + h), 32.0)
-    .Some(Thumb { y: (a.scroll / end).to_f32() * (h - size), h: size })
+    .Some(Thumb { y: (at / end).to_f32() * (h - size), h: size })
 }
 
 pub fn App.hover(mut a: App, row: u64) {

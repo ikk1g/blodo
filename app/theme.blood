@@ -24,6 +24,8 @@ pub struct Look {
     ink: ui.Color
     /// Red for letters and thin lines.
     bright: ui.Color
+    /// The same with little blood in it, for what is quoted in code.
+    pale: ui.Color
     shine: ui.Color
     /// The light along a tube.
     glint: ui.Color
@@ -47,6 +49,7 @@ pub const DARK: Look = Look {
     blood: ui.Color.from_rgb(0xdc1f3au32, 1.0)
     ink: ui.Color.from_rgb(0x0a0a0au32, 1.0)
     bright: ui.Color.from_rgb(0xff4258u32, 1.0)
+    pale: ui.Color.from_rgb(0xe8a0a8u32, 1.0)
     shine: ui.Color.from_rgb(0xffd8dcu32, 1.0)
     glint: ui.Color.from_rgb(0xff4258u32, 1.0)
     wash: ui.Color.from_rgb(0x1d0a0du32, 1.0)
@@ -67,6 +70,7 @@ pub const LIGHT: Look = Look {
     blood: ui.Color.from_rgb(0xc8102eu32, 1.0)
     ink: ui.Color.from_rgb(0xffffffu32, 1.0)
     bright: ui.Color.from_rgb(0xc8102eu32, 1.0)
+    pale: ui.Color.from_rgb(0x9a4a55u32, 1.0)
     shine: ui.Color.from_rgb(0xffd8dcu32, 1.0)
     glint: ui.Color.from_rgb(0xf0758au32, 1.0)
     wash: ui.Color.from_rgb(0xfdeaecu32, 1.0)

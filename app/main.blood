@@ -50,6 +50,8 @@ struct Stage {
     quest: u64 = 0u64
     sought: u64 = 0u64
     sought_at: u64 = 0u64
+    /// The last answer in the preview that it told of.
+    viewed: u64 = 0u64
     /// The work of each frame, from what caused it to handing it over, also for the trace.
     drawn: Vec<u64> = []
 }
@@ -90,7 +92,11 @@ fn turn(l: Line, mut st: Stage, mut sh: ui.Window, mut w: ui.Scene<Msg>, mut a: 
     if a.errands.len() > 0u64 {
         for i in 0u64..l.hands.len() { if a.follow(l.hands[i]) { dirty = true } }
     }
+    if a.mode is .Preview { a.lens.density = if sh.window_display() is .Some(d) { d.scale } else { 1.0 } }
+    if a.look_closer() { dirty = true }
     let off = carry_out(l, sh, mut a)
+    // The card has just gone to another one.
+    if a.awaited() is .Some(since) && since == now { off = true }
     if a.clip.len() > 0u64 && Desktop.files_held() == 0u32 {
         a.let_go()
         dirty = true
@@ -109,7 +115,7 @@ fn turn(l: Line, mut st: Stage, mut sh: ui.Window, mut w: ui.Scene<Msg>, mut a: 
         let _ = carry_out(l, sh, mut a)
     }
     if off {
-        while a.trip is .Some(_) || a.hunt.on && !a.hunt.answered {
+        while a.trip is .Some(_) || a.hunt.on && !a.hunt.answered || a.awaited() is .Some(_) {
             let spent = std.perf.now_ns() - now
             if spent >= HOLD { break }
             match move l.said.recv_timeout(HOLD - spent) {
@@ -122,7 +128,9 @@ fn turn(l: Line, mut st: Stage, mut sh: ui.Window, mut w: ui.Scene<Msg>, mut a: 
         }
     }
     a.look_first()
+    if a.look_closer() { dirty = true }
     let _ = carry_out(l, sh, mut a)
+    hang(mut sh, mut a)
     if !(a.focus is .Keep) { let _ = sh.post_event(ui.engine.EV_HOTKEY, 0u32, START.to_i32(), 0) }
     if dirty { w.invalidate() }
 
@@ -148,6 +156,10 @@ fn turn(l: Line, mut st: Stage, mut sh: ui.Window, mut w: ui.Scene<Msg>, mut a: 
         std.sys.Stdio.eprintln("${took_text(std.perf.now_ns() - st.sought_at)} to show ${a.hunt.total} of ${a.hunt.seen} for '${a.query.value}', ${took_text(a.page.took)} of them searching")
         st.quest = a.quest
     }
+    if st.trace && a.lens.face() != NONE && st.viewed != a.lens.shown {
+        std.sys.Stdio.eprintln("${took_text(std.perf.now_ns() - a.lens.came)} to look at ${a.lens.at.to_str_lossy()}: ${a.lens.seen[a.lens.face()].sight.sum()}")
+        st.viewed = a.lens.shown
+    }
     if st.trace && st.began != 0u64 && a.trip is .None {
         let since = took_text(std.perf.now_ns() - st.began)
         if !st.seen {
@@ -165,6 +177,18 @@ fn turn(l: Line, mut st: Stage, mut sh: ui.Window, mut w: ui.Scene<Msg>, mut a: 
         }
     }
     true
+}
+
+/// Keeps in the graphics card the picture that shows, and no other.
+priv fn hang(mut sh: ui.Window, mut a: App) needs { ui.WindowHost } {
+    let i = a.lens.face()
+    let made = if i != NONE && a.lens.seen[i].sight is .Picture { .. } { a.lens.shown } else { 0u64 }
+    if made == a.lens.hung { return }
+    a.lens.hung = made
+    let id = ui.ImageId.none()
+    if made != 0u64 && a.lens.seen[i].sight is .Picture { pic } { id = sh.replace_image(a.lens.canvas, pic.image.pixels, pic.image.w.to_u64(), pic.image.h.to_u64()) }
+    if id.is_none() { sh.release_image(a.lens.canvas) }
+    a.lens.canvas = id
 }
 
 priv fn Stage.sum_up(mut st: Stage) needs { std.sys.Stdio } {
@@ -193,6 +217,7 @@ priv fn Line.send(l: Line, what: Ask) -> bool {
 /// Does what the state asked for. True if it set off for a folder or began to search.
 priv fn carry_out(l: Line, sh: ui.Window, mut a: App) -> bool needs { ui.WindowHost, Desktop, Sys } {
     let off = false
+    l.glance.store(a.lens.since, .Release)
     while a.wants.len() > 0u64 {
         let wants = std.mem.replace(mut a.wants, [])
         for want in move wants {
@@ -313,6 +338,8 @@ pub fn main() -> u8 {
             let four = fork { movers(l) }
             let six = fork { finder(l, false) }
             let seven = fork { far_readers(l) }
+            let eight = fork { viewer(l) }
+            let nine = fork { viewer(l) }
             // The window needs the list of the system's fonts, which takes a while to load.
             let five = fork { let _ = Fonts.load() }
 
@@ -366,6 +393,8 @@ pub fn main() -> u8 {
             five.join_ok()
             six.join_ok()
             seven.join_ok()
+            eight.join_ok()
+            nine.join_ok()
         }
         Line.release(move l)
     }

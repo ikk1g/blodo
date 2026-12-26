@@ -42,6 +42,8 @@ pub enum Msg {
     Settings
     /// Makes the setting in some row of the card the one number `to`.
     Set { row: u64, to: u64 }
+    /// The preview goes to the next one, or to the one before.
+    Flip { up: bool }
 }
 
 pub const START: u32 = 0x4003u32
@@ -51,8 +53,8 @@ pub fn list_id() -> ui.Id { ui.Id.root().child("root").child("all").child("mid")
 pub fn query_id() -> ui.Id { ui.Id.root().child("root").child("all").child("bar").child("query") }
 pub fn path_id() -> ui.Id { ui.Id.root().child("root").child("all").child("bar").child("path") }
 pub fn name_id() -> ui.Id { list_id().child("name").child("field") }
-/// The menu, the question or the settings, which take the keyboard while they cover the list.
-pub fn over_id(a: App) -> ui.Id { ui.Id.root().child("root").child(match a.mode { .Menu { .. } => "menu", .Settings { .. } => "settings", _ => "confirm" }) }
+/// The menu, the question, the settings or the preview, which take the keyboard while they cover the list.
+pub fn over_id(a: App) -> ui.Id { ui.Id.root().child("root").child(match a.mode { .Menu { .. } => "menu", .Settings { .. } => "settings", .Preview => "preview", _ => "confirm" }) }
 
 priv fn fixed(w: f32, h: f32, style: ui.StyleId) -> ui.Box { ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style } }
 
@@ -122,6 +124,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
             .Confirm { paths, yes } => confirm(a, look, paths, yes, mut v)
             .Pack { ways, .. } => crate_card(a, look, ways, mut v)
             .Settings { at } => sheet(a, look, at, mut v)
+            .Preview => glass(a, look, mut v)
             _ => ()
         }
     }
@@ -157,7 +160,7 @@ priv fn bar(a: App, look: Look, mut v: ui.View<Msg>) {
         let edge = if a.query.value.len > 0u64 || a.hunt.on { look.blood } else { look.line }
         v.text_field("query", if a.hunt.on { a.t.deep_hint } else { a.t.filter_hint }, a.query, field_look(look, .Fixed { pt: wide }, edge, a.query.value.len == 0u64, mut v), { move c => .Query { change: move c } })
         v.on_input { move e => match e.kind {
-            .Key { key, .. } => match key { .Enter | .Down | .Up | .Escape | .PageUp | .PageDown => .Send(.Key { key, mods: e.mods }), _ => .Pass }
+            .Key { key, .. } => match key { .Enter | .Down | .Up | .Escape | .PageUp | .PageDown | .F { n: 3u8 } => .Send(.Key { key, mods: e.mods }), _ => .Pass }
             _ => .Pass
         } }
     }
@@ -778,6 +781,7 @@ pub fn App.take(mut a: App, move msg: Msg) {
             a.choose(KNOBS[row], to)
             a.mode = .Settings { at: row }
         }
+        .Flip { up } => a.flip(up)
     }
 }
 

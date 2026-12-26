@@ -59,6 +59,7 @@ pub struct Texts {
 
     key_enter: str
     key_shift: str
+    key_space: str
     key_delete: str
 
     // The side bar
@@ -150,9 +151,21 @@ pub struct Texts {
     found_best: str
     found_all: str
 
+    // Looking at something without opening it
+
+    no_preview: str
+    no_preview_how: str
+    too_large: str
+    empty_file: str
+    line: Noun
+    only_start: str
+    /// 0: what enter does.
+    preview_keys: str
+
     // The menu
 
     open: str
+    preview: str
     unpack_here: str
     unpack_there: str
     reveal: str

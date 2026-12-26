@@ -1,0 +1,559 @@
+/// Looking at something without opening it, as the window sees it: what is asked of the readers,
+/// what is kept of their answers, and the card that shows it.
+namespace explorer
+
+/// Something that was looked at, or is about to be.
+pub struct Seen {
+    path: std.path.OsPath
+    /// What the list said of it when it was asked for. With another date or size it is another file.
+    meta: Meta
+    /// The room it was asked for.
+    room: (u64, u64)
+    /// The newest question about it. It has no answer yet if it is `coming`.
+    quest: u64 = 0u64
+    coming: bool = false
+    /// The number of its answer. No two are the same, and 0 is for none.
+    made: u64 = 0u64
+    sight: Sight = .Coming
+}
+
+/// What the card looks through.
+pub struct Lens {
+    seen: Vec<Seen> = []
+    /// The newest question, and the oldest one whose answer still matters.
+    quest: u64 = 0u64
+    since: u64 = 0u64
+    /// How many answers there have been.
+    answers: u64 = 0u64
+    /// What the card is about, since when, and whether it is still to be shown.
+    at: std.path.OsPath = std.path.OsPath.new()
+    came: u64 = 0u64
+    fresh: bool = false
+    /// The number of the answer in the card, and of the one whose picture is on the `canvas`.
+    shown: u64 = 0u64
+    hung: u64 = 0u64
+    canvas: ui.ImageId = ui.ImageId.none()
+    /// How many dots of the screen there are in each point of the window.
+    density: f32 = 1.0
+    /// The answer that is laid out and how many letters its rows have; the rows of a text; the
+    /// entries of a folder.
+    laid: u64 = 0u64
+    cols: u64 = 0u64
+    folds: Vec<Fold> = []
+    order: Vec<u32> = []
+    /// How far down it is, and where it is going.
+    reel: f64 = 0.0
+    goal: f64 = 0.0
+}
+
+/// The most that is kept to come back to, in bytes and in things.
+priv const KEEP_BYTES: u64 = 96_000_000u64
+priv const KEEP_MANY: u64 = 8u64
+
+/// Where what was seen of `path` is, or `NONE`.
+fn Lens.find(l: Lens, path: std.path.OsPath) -> u64 {
+    for i in 0u64..l.seen.len() { if l.seen[i].path == path { return i } }
+    NONE
+}
+
+/// Where what is in the card is, or `NONE` when it is empty.
+fn Lens.face(l: Lens) -> u64 {
+    if l.shown != 0u64 { for i in 0u64..l.seen.len() { if l.seen[i].made == l.shown { return i } } }
+    NONE
+}
+
+// Opening it and going from one to another
+
+/// Opens the card on the entry the user is on, or closes it.
+pub fn App.preview(mut a: App) {
+    if a.mode is .Preview {
+        a.cancel()
+        return
+    }
+    if !(a.trip is .None) || a.rows.len() == 0u64 { return }
+    let e = a.entry_at(a.cursor)
+    // With several selected it goes through those alone.
+    if a.count == 0u64 { a.pick_only(if e == NONE { 0u64 } else { a.cursor }) } else if e == NONE || !a.picked[e] { a.cursor = a.row_of(a.picks()[0u64]) }
+    a.reveal(a.cursor)
+    a.mode = .Preview
+    a.over = NONE
+    a.focus = .Over
+}
+
+/// The entry the card is about, or `NONE`.
+fn App.viewed(a: App) -> u64 { if a.mode is .Preview { a.entry_at(a.cursor) } else { NONE } }
+
+/// The row the card goes to from this one, or `NONE` at the end.
+fn App.beside(a: App, up: bool) -> u64 {
+    let r = a.cursor
+    while true {
+        if up && r == 0u64 || !up && r + 1u64 >= a.rows.len() { return NONE }
+        r = if up { r - 1u64 } else { r + 1u64 }
+        if a.count < 2u64 || a.picked[a.rows[r].to_u64()] { return r }
+    }
+    NONE
+}
+
+/// Goes to the next one, or to the one before.
+pub fn App.flip(mut a: App, up: bool) {
+    a.focus = .Over
+    if a.viewed() == NONE { return }
+    let row = a.beside(up)
+    if row == NONE { return }
+    if a.count < 2u64 { a.pick_only(row) } else { a.cursor = row }
+    a.reveal(row)
+}
+
+/// Which one this is of those the card goes through, and how many they are.
+fn App.place(a: App) -> (u64, u64) {
+    if a.count < 2u64 { return (a.cursor + 1u64, a.rows.len()) }
+    let n: u64 = 0u64
+    for r in 0u64..=a.cursor { if a.picked[a.rows[r].to_u64()] { n += 1u64 } }
+    (n, a.count)
+}
+
+/// A key while the card is open. It has them all.
+fn App.card_key(mut a: App, key: ui.KeyIn) {
+    let page = (a.glass_h() - LINE * 2.0).to_f64()
+    match key {
+        .Escape | .Space => a.cancel()
+        .F { n } => { if n == 3u8 { a.cancel() } }
+        .Enter => {
+            a.cancel()
+            a.pick_only(a.cursor)
+            a.open_picked()
+        }
+        .Up | .Left => a.flip(true)
+        .Down | .Right => a.flip(false)
+        .PageUp => { a.lens.goal -= page }
+        .PageDown => { a.lens.goal += page }
+        .Home => { a.lens.goal = 0.0 }
+        .End => { a.lens.goal = a.reel_end() }
+        _ => ()
+    }
+    a.clamp_reel()
+}
+
+// Asking
+
+/// Since when what the card is about is awaited, if it is.
+fn App.awaited(a: App) -> Option<u64> {
+    if a.viewed() == NONE { return .None }
+    let i = a.lens.find(a.lens.at)
+    if i != NONE && a.lens.seen[i].made != 0u64 { .None } else { .Some(a.lens.came) }
+}
+
+/// Puts in the card what has come, and asks for what is missing. True if the window has to be drawn
+/// again.
+pub fn App.look_closer(mut a: App) -> bool {
+    let e = a.viewed()
+    if e == NONE {
+        // Whoever is reading for the card can stop.
+        if a.lens.since <= a.lens.quest {
+            a.lens = Lens { quest: a.lens.quest, since: a.lens.quest + 1u64, answers: a.lens.answers, hung: a.lens.hung, canvas: a.lens.canvas, density: a.lens.density }
+        }
+        if !(a.mode is .Preview) { return false }
+        // What it was about is gone.
+        a.mode = .Browse
+        a.focus = .List
+        return true
+    }
+    let path = a.page.entry(e)
+    let dirty = false
+    if path != a.lens.at {
+        a.lens.at = path.clone()
+        a.lens.came = a.now
+        a.lens.fresh = true
+        dirty = true
+    }
+    a.look_at(e, true)
+    let made = a.lens.seen[a.lens.find(path)].made
+    // What there was stays until this one comes, so that nothing flashes, but not for long.
+    if made != a.lens.shown && (made != 0u64 || a.now >= a.lens.came + SLOW_AFTER) {
+        a.lens.shown = made
+        if a.lens.fresh {
+            a.lens.reel = 0.0
+            a.lens.goal = 0.0
+        }
+        dirty = true
+    }
+    if made != 0u64 { a.lens.fresh = false }
+    a.lay_card()
+    a.look_around()
+    dirty
+}
+
+/// Asks for a look at an entry, unless what there is of it is still good. `now` is for the one the
+/// card is about: what was asked before it is dropped.
+priv fn App.look_at(mut a: App, e: u64, now: bool) {
+    let path = a.page.entry(e)
+    let m = a.page.list.meta[e]
+    let room = a.room()
+    let i = a.lens.find(path)
+    if i != NONE {
+        // The details may come after the name.
+        if !a.lens.seen[i].meta.known { a.lens.seen[i].meta = m }
+        let had = a.lens.seen[i].meta
+        let same = !m.known || m.mtime == had.mtime && m.size == had.size
+        if a.lens.seen[i].coming || same && a.lens.seen[i].made != 0u64 && a.lens.seen[i].suits(room) { return }
+    }
+    a.lens.quest += 1u64
+    let quest = a.lens.quest
+    if now {
+        // Those who read drop it too, by the same rule.
+        a.lens.since = quest
+        for k in 0u64..a.lens.seen.len() { a.lens.seen[k].coming = false }
+        a.lens.seen.retain({ s => s.made != 0u64 || s.path == path })
+    }
+    let at = a.lens.find(path)
+    if at == NONE {
+        at = a.lens.seen.len()
+        a.lens.seen.push(Seen { path: path.clone(), meta: m, room })
+    }
+    a.lens.seen[at].meta = m
+    a.lens.seen[at].room = room
+    a.lens.seen[at].quest = quest
+    a.lens.seen[at].coming = true
+    a.wants.push(.Ask { what: .View { quest, path, room } })
+}
+
+/// Whether it is as large as it can be in `room`.
+priv fn Seen.suits(s: Seen, room: (u64, u64)) -> bool {
+    if s.room == room { return true }
+    let .Picture { pic } = s.sight else { return true }
+    pic.size_in(room) == (pic.image.w.to_u64(), pic.image.h.to_u64())
+}
+
+/// Asks for the one after and the one before, so that they are here if the user goes to them, and
+/// lets go of what was seen long ago.
+priv fn App.look_around(mut a: App) {
+    if a.lens.seen[a.lens.find(a.lens.at)].coming { return }
+    // The same that is not read ahead when the pointer rests on it.
+    let slow = a.page.list.guard.far || a.page.took > 40u64 * MS || holds_mounts(a.page.path.view_of())
+    let near: Vec<std.path.OsPath> = [a.lens.at.clone()]
+    for up in [false, true] {
+        let row = a.beside(up)
+        if slow || row == NONE || (a.page.list.meta[a.entry_at(row)].flags & IS_FAR) != 0u8 { continue }
+        a.look_at(a.entry_at(row), false)
+        near.push(a.page.entry(a.entry_at(row)))
+    }
+    let held: u64 = 0u64
+    let k = a.lens.seen.len()
+    while k > 0u64 {
+        k -= 1u64
+        held += a.lens.seen[k].sight.weight()
+        let needed = a.lens.seen[k].made == a.lens.shown || near.contains(a.lens.seen[k].path)
+        if !needed && (a.lens.seen.len() - k > KEEP_MANY || held > KEEP_BYTES) { let _ = a.lens.seen.try_remove(k) }
+    }
+}
+
+/// How much memory it takes, more or less.
+priv fn Sight.weight(s: Sight) -> u64 {
+    match s {
+        .Picture { pic } => pic.image.pixels.len()
+        .Script { text } => text.text.len + (text.ends.len() + text.marks.len()) * 4u64 + text.spans.len() * 24u64
+        .Inside { list, .. } => list.names.len() + list.len() * 40u64
+        .Coming | .Nothing { .. } => 0u64
+    }
+}
+
+/// Keeps an answer, if its question still matters.
+fn App.saw(mut a: App, quest: u64, move sight: Sight) {
+    for k in 0u64..a.lens.seen.len() {
+        if !a.lens.seen[k].coming || a.lens.seen[k].quest != quest { continue }
+        a.lens.answers += 1u64
+        a.lens.seen[k].coming = false
+        a.lens.seen[k].made = a.lens.answers
+        a.lens.seen[k].sight = move sight
+        return
+    }
+}
+
+// Where things are
+
+priv const CARD_TOP: f32 = 50.0
+priv const CARD_FOOT: f32 = 30.0
+priv const CARD_PAD: f32 = 16.0
+/// How tall a row of a text is, and one of names.
+priv const LINE: f32 = 19.0
+priv const SHELF: f32 = 26.0
+/// What is left above and below the rows.
+priv const MARGIN: f32 = 10.0
+
+/// Where the card is in the window.
+fn App.frame(a: App) -> ui.Rect {
+    let x = if a.size.w < 760.0 { 10.0 } else { 40.0 }
+    let y = if a.size.h < 560.0 { 10.0 } else { 28.0 }
+    ui.Rect.new(x, y, std.num.max(a.size.w - x * 2.0, 1.0), std.num.max(a.size.h - y * 2.0, 1.0))
+}
+
+/// How tall the glass is, between the top of the card and its foot.
+fn App.glass_h(a: App) -> f32 { std.num.max(a.frame().h - CARD_TOP - CARD_FOOT, 1.0) }
+
+/// The room there is for a picture, in dots of the screen.
+fn App.room(a: App) -> (u64, u64) {
+    let w = (a.frame().w - CARD_PAD * 2.0) * a.lens.density
+    let h = (a.glass_h() - CARD_PAD * 2.0) * a.lens.density
+    (std.num.max(w, 1.0).to_u64(), std.num.max(h, 1.0).to_u64())
+}
+
+/// The nearest place to `at` where a dot of the screen starts.
+priv fn on_dot(at: f32, density: f32) -> f32 { (at * density).round() / density }
+
+/// The room for the numbers of its lines, which only code has.
+priv fn Script.gutter(s: Script) -> f32 { if s.code { "${s.len()}".len.to_f32() * ADVANCE_SMALL + 18.0 } else { 0.0 } }
+
+/// Works out the rows of what is in the card, unless they are the same as before.
+priv fn App.lay_card(mut a: App) {
+    let i = a.lens.face()
+    let cols: u64 = 0u64
+    if i != NONE && a.lens.seen[i].sight is .Script { text } {
+        cols = std.num.max((std.num.max(a.frame().w - CARD_PAD * 2.0 - text.gutter(), 0.0) / ADVANCE_SMALL).to_u64(), 8u64)
+    }
+    if a.lens.laid != a.lens.shown || a.lens.cols != cols {
+        a.lens.laid = a.lens.shown
+        a.lens.cols = cols
+        let folds: Vec<Fold> = []
+        let order: Vec<u32> = []
+        if i != NONE {
+            match a.lens.seen[i].sight {
+                .Script { text } => { folds = text.folds(cols) }
+                .Inside { list, packed } => { order = view_order(list, a.settings.sort, packed || a.settings.hidden, "") }
+                _ => ()
+            }
+        }
+        a.lens.folds = move folds
+        a.lens.order = move order
+    }
+    a.clamp_reel()
+}
+
+/// How far down what is in the card goes.
+fn App.reel_end(a: App) -> f64 {
+    let rows = a.lens.folds.len().to_f64() * LINE.to_f64() + a.lens.order.len().to_f64() * SHELF.to_f64()
+    if rows == 0.0 { 0.0 } else { std.num.max(rows + (MARGIN * 2.0 - a.glass_h()).to_f64(), 0.0) }
+}
+
+fn App.clamp_reel(mut a: App) {
+    let end = a.reel_end()
+    a.lens.reel = std.num.min(std.num.max(a.lens.reel, 0.0), end)
+    a.lens.goal = std.num.min(std.num.max(a.lens.goal, 0.0), end)
+}
+
+/// The scroll thumb of the card.
+fn App.reel_thumb(a: App) -> Option<Thumb> { thumb_of(a.lens.reel, a.reel_end(), a.glass_h()) }
+
+// The card
+
+/// What the card says of what is in it, beside its name.
+fn App.about(a: App, e: u64) -> str {
+    let out = ""
+    let i = a.lens.face()
+    // Another one may still be in it.
+    if i != NONE && a.lens.seen[i].path == a.lens.at {
+        match a.lens.seen[i].sight {
+            .Picture { pic } => out.push("${pic.w} × ${pic.h}   ")
+            .Script { text } => { if !text.more && text.len() > 0u64 { out.push("${a.t.count_of(text.len(), a.t.line)}   ") } }
+            .Inside { packed, .. } => out.push("${a.t.count_of(a.lens.order.len(), if packed { a.t.file } else { a.t.item })}   ")
+            _ => ()
+        }
+    }
+    let m = a.page.list.meta[e]
+    if m.known && (m.flags & (IS_DIR | IS_BROKEN | IS_FAR)) == 0u8 { out.push("${a.t.size_text(m.size)}   ") }
+    if m.known && m.mtime != 0 { out.push(a.t.date_text(m.mtime, a.wall, a.zone)) }
+    out
+}
+
+priv fn glass(a: App, look: Look, mut v: ui.View<Msg>) {
+    let e = a.viewed()
+    if e == NONE { return }
+    let f = a.frame()
+    let h = a.glass_h()
+    v.stack("preview", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+        block(mut v, 0.0, 0.0, a.size.w, a.size.h, look.veil)
+        let _ = v.paint_rect(ui.PaintRect { at: f, fill: look.panel, radius: 3.0, border_w: 1.0, border_color: look.edge })
+        block(mut v, f.x + 1.0, f.y + CARD_TOP, f.w - 2.0, h, look.paper)
+        block(mut v, f.x + 1.0, f.y + CARD_TOP - 1.0, f.w - 2.0, 1.0, look.line)
+        block(mut v, f.x + 1.0, f.y + CARD_TOP + h, f.w - 2.0, 1.0, look.line)
+
+        // The name on its stamp, and what is known of it in the room it leaves.
+        let raw = last_part(a.page.list.name(e))
+        let m = a.page.list.meta[e]
+        if (m.flags & IS_DIR) != 0u8 {
+            say(mut v, ICON_DROP, f.x + 16.0, f.y + 14.0, 22.0, 22.0, look.blood, font_icon(22.0))
+            say(mut v, ICON_DROP_SHINE, f.x + 16.0, f.y + 14.0, 22.0, 22.0, look.shine, font_icon(22.0))
+        } else { say(mut v, file_icon(raw, m.flags), f.x + 16.0, f.y + 14.0, 22.0, 22.0, look.bright, font_icon(22.0)) }
+        let left = f.x + 56.0
+        let right = f.x + f.w - 122.0
+        let about = a.about(e)
+        let room = (std.num.max(right - left, 0.0) / ADVANCE).to_u64()
+        let taken = ((letters(about).to_f32() * ADVANCE_SMALL + 32.0) / ADVANCE).ceil().to_u64()
+        let both = room >= taken + 12u64
+        let (name, wide) = fit_label(mut v, line_of(raw), if both { room - taken } else { room }, font_bold(TEXT))
+        paint_stamp(mut v, ui.Rect.new(left - 9.0, f.y + 12.0, wide + 18.0, 26.0), look.blood, seed_of(raw))
+        say(mut v, name, left, f.y + 10.0, wide + 8.0, 29.0, look.ink, font_bold(TEXT))
+        if both { say(mut v, about, left + wide + 24.0, f.y + 10.0, right - left - wide, 29.0, look.soft, font(SMALL)) }
+
+        let (n, all) = a.place()
+        let bottom = f.y + CARD_TOP + h
+        let count = fill(a.t.some_of, [a.t.count_text(n), a.t.count_text(all)])
+        let i = a.lens.face()
+        let cut = i != NONE && a.lens.seen[i].sight is .Script { text } && text.more
+        say(mut v, if cut { "$count   ${a.t.only_start}" } else { count }, f.x + 16.0, bottom, f.w - 32.0, CARD_FOOT - 1.0, look.soft, font(SMALL))
+        if f.w > 700.0 { say_right(mut v, fill(a.t.preview_keys, [if a.in_bin() { a.t.restore.clone() } else { a.t.open.clone() }]), f.x + f.w - 16.0, bottom, CARD_FOOT - 1.0, look.dim) }
+
+        v.col("tools", ui.Box { pad: ui.Insets { left: f.w + f.x - 114.0, top: f.y + 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.row("row", ui.Box { h: .Fixed { pt: 34.0 } }) { mut v =>
+                arrow(look, "before", "‹", 30.0, a.beside(true) != NONE, .Flip { up: true }, mut v)
+                arrow(look, "after", "›", 30.0, a.beside(false) != NONE, .Flip { up: false }, mut v)
+                arrow(look, "close", "×", 20.0, true, .Cancel, mut v)
+            }
+        }
+        v.col("glass", ui.Box { pad: ui.Insets { left: f.x + 1.0, top: f.y + CARD_TOP, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.stack("clip", fixed(f.w - 2.0, h, v.style(ui.Style { clip_children: true }))) { mut v =>
+                v.stack("in", ui.Box { h: .Fill }) { mut v => inside_glass(a, look, f, h, i, mut v) }
+            }
+        }
+    }
+    v.on_input { move e => match e.kind {
+        .Down { button, clicks } => {
+            let x = e.x - f.x
+            let y = e.y - f.y
+            if x < 0.0 || y < 0.0 || x >= f.w || y >= f.h { .Send(.Cancel) }
+            else if x > f.w - 18.0 && y >= CARD_TOP && y < CARD_TOP + h { .Send(.Press { x, y: y - CARD_TOP, button, clicks, mods: e.mods }) }
+            else { .Take }
+        }
+        .Up { .. } | .Cancel => .Send(.Release { done: false })
+        .Move => if a.drag is .None { .Take } else { .Send(.DragTo { y: e.y - f.y - CARD_TOP }) }
+        .Wheel { dy, precise, .. } => .Send(.Wheel { dy, precise })
+        .Key { key, .. } => .Send(.Key { key, mods: e.mods })
+        _ => .Pass
+    } }
+}
+
+/// What is seen, which is number `i` of `seen`, in the glass of the card `f`.
+priv fn inside_glass(a: App, look: Look, f: ui.Rect, h: f32, i: u64, mut v: ui.View<Msg>) {
+    let w = f.w - 2.0
+    if i == NONE {
+        if a.awaited() is .Some(since) && a.now >= since + SLOW_AFTER { say_mid(mut v, fill(a.t.reading, [line_of(leaf(a.lens.at))]), 0.0, h / 2.0 - 14.0, w, 28.0, look.dim, font(TEXT)) }
+        return
+    }
+    match a.lens.seen[i].sight {
+        .Coming => ()
+        .Picture { pic } => {
+            if a.lens.canvas.is_none() {
+                void(look, a.t.no_preview, "", w, h, mut v)
+                return
+            }
+            // It is as large as it is made, dot by dot, but for a moment after the window changes.
+            let (dots_w, dots_h) = pic.size_in(a.room())
+            let size = ui.Size { w: dots_w.to_f32() / a.lens.density, h: dots_h.to_f32() / a.lens.density }
+            let x = on_dot(f.x + 1.0 + (w - size.w) / 2.0, a.lens.density) - f.x - 1.0
+            let y = on_dot(f.y + CARD_TOP + (h - size.h) / 2.0, a.lens.density) - f.y - CARD_TOP
+            v.col("wall", ui.Box { pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v => v.image("picture", size, a.lens.canvas) }
+            return
+        }
+        .Script { text } => { if text.len() == 0u64 { void(look, a.t.empty_file, "", w, h, mut v) } else { page_of_text(a, look, text, w, h, mut v) } }
+        .Inside { list, packed } => {
+            if a.lens.order.len() > 0u64 { shelves(a, look, list, packed, w, h, mut v) }
+            else if list.len() == 0u64 { void(look, a.t.empty, "", w, h, mut v) }
+            else { void(look, a.t.all_hidden, "", w, h, mut v) }
+        }
+        .Nothing { code } => void(look, a.t.no_preview, if code == 0 { if a.in_bin() { "" } else { a.t.no_preview_how.clone() } } else if code == std.os.EFBIG { a.t.too_large.clone() } else { a.t.reason(code) }, w, h, mut v)
+    }
+    if a.reel_thumb() is .Some(t) {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(w - 10.0, t.y + 2.0, 5.0, t.h - 4.0), fill: if a.drag is .Reel { .. } { look.blood } else { look.edge }, radius: 2.5 })
+    }
+}
+
+/// The rows from the first to the last that show, of those `step` tall there are `n`.
+priv fn App.on_show(a: App, step: f32, n: u64, h: f32) -> (u64, u64) {
+    let first = (std.num.max(a.lens.reel - MARGIN.to_f64(), 0.0) / step.to_f64()).to_u64()
+    (std.num.min(first, n), std.num.min(first + (h / step).to_u64() + 2u64, n))
+}
+
+/// Where row `r` of those starts.
+priv fn App.shelf_y(a: App, step: f32, r: u64) -> f32 { (MARGIN.to_f64() + r.to_f64() * step.to_f64() - a.lens.reel).round().to_f32() }
+
+priv fn page_of_text(a: App, look: Look, s: Script, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let left = CARD_PAD + s.gutter()
+    let (first, last) = a.on_show(LINE, a.lens.folds.len(), h)
+    for r in first..last {
+        let y = a.shelf_y(LINE, r)
+        let f = a.lens.folds[r]
+        let (from, to) = s.row(a.lens.folds, r)
+        if !s.code {
+            say(mut v, s.text[from..to], left, y, w, LINE, look.text, font(SMALL))
+            continue
+        }
+        let line = f.line.to_u64()
+        if f.from == 0u32 { say_right(mut v, "${line + 1u64}", left - 18.0, y, LINE, look.edge) }
+        // Pieces of one colour that touch are written together.
+        let start = from - f.from.to_u64()
+        let k = if line == 0u64 { 0u64 } else { s.marks[line - 1u64].to_u64() }
+        let end = s.marks[line].to_u64()
+        let x = left
+        let at = from
+        while k < end && at < to {
+            let ink = ink_of(s.spans[k].tone)
+            let stop = start + s.spans[k].end
+            k += 1u64
+            while k < end && (s.spans[k].tone is .Space || ink_of(s.spans[k].tone) == ink) {
+                stop = start + s.spans[k].end
+                k += 1u64
+            }
+            // The row may start or end in the middle of one.
+            stop = std.num.min(stop, to)
+            if stop <= at { continue }
+            let piece = s.text[at..stop]
+            let wide = letters(piece).to_f32() * ADVANCE_SMALL
+            say(mut v, piece, x, y, wide + 8.0, LINE, look.of(ink), font(SMALL))
+            x += wide
+            at = stop
+        }
+    }
+}
+
+/// What a piece of code is written with.
+@derive(Copy, Eq)
+priv enum Ink { Text, Soft, Dim, Pale, Bright }
+
+priv fn ink_of(tone: syntax.Tone) -> Ink {
+    match tone {
+        .Keyword | .Deletion => .Bright
+        .StringLit | .Number | .Constant | .Addition => .Pale
+        .Comment | .Info => .Dim
+        .Operator | .Punctuation => .Soft
+        _ => .Text
+    }
+}
+
+priv fn Look.of(look: Look, ink: Ink) -> ui.Color {
+    match ink { .Text => look.text, .Soft => look.soft, .Dim => look.dim, .Pale => look.pale, .Bright => look.bright }
+}
+
+/// The names of what is in a folder, or in an archive, where they are whole ways.
+priv fn shelves(a: App, look: Look, list: Listing, packed: bool, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let (first, last) = a.on_show(SHELF, a.lens.order.len(), h)
+    let room = (std.num.max(w - 48.0 - 110.0, ADVANCE * 8.0) / ADVANCE).to_u64()
+    for r in first..last {
+        let y = a.shelf_y(SHELF, r)
+        let e = a.lens.order[r].to_u64()
+        let m = list.meta[e]
+        let whole = list.name(e)
+        let raw = last_part(whole)
+        if (m.flags & IS_DIR) != 0u8 {
+            say(mut v, ICON_DROP, CARD_PAD, y + 4.0, 18.0, 18.0, look.blood, font_icon(18.0))
+            say(mut v, ICON_DROP_SHINE, CARD_PAD, y + 4.0, 18.0, 18.0, look.shine, font_icon(18.0))
+        } else { say(mut v, file_icon(raw, m.flags), CARD_PAD, y + 4.0, 18.0, 18.0, look.unlit, font_icon(18.0)) }
+        let (text, wide) = fit_label(mut v, line_of(whole), room, font(TEXT))
+        // The folders on the way to it say less than its name.
+        let way = whole.len - raw.len
+        if packed && way > 0u64 && way < text.len && std.bytes.eq(text[0u64..way], whole[0u64..way]) {
+            let lead = letters(text[0u64..way]).to_f32() * ADVANCE
+            say(mut v, text[0u64..way], 48.0, y, lead + 8.0, SHELF, look.dim, font(TEXT))
+            say(mut v, text[way..text.len], 48.0 + lead, y, wide - lead + 8.0, SHELF, look.text, font(TEXT))
+        } else { say(mut v, text, 48.0, y, wide + 8.0, SHELF, if (m.flags & IS_HIDDEN) != 0u8 { look.dim } else { look.text }, font(TEXT)) }
+        if m.known && (m.flags & (IS_DIR | IS_BROKEN | IS_FAR)) == 0u8 { say_right(mut v, a.t.size_text(m.size), w - 24.0, y, SHELF, look.dim) }
+    }
+}

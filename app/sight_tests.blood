@@ -1,0 +1,454 @@
+namespace explorer
+
+/// A picture whose points are letters, row by row.
+priv fn drawn_with(rows: Vec<str>) -> image.Image {
+    let out: Vec<u8> = []
+    for r in rows {
+        let row: [u8] = r
+        for c in row { out.push_bytes([c, 0u8, 0u8, 255u8]) }
+    }
+    image.Image { w: rows[0u64].len.to_u32(), h: rows.len().to_u32(), pixels: move out }
+}
+
+/// The letters of such a picture, with a slash between its rows.
+priv fn letters_of(im: image.Image) -> str {
+    let out = ""
+    for i in 0u64..im.pixels.len() / 4u64 {
+        if i > 0u64 && i % im.w.to_u64() == 0u64 { out.push("/") }
+        out.push_byte(im.pixels[i * 4u64] & 127u8)
+    }
+    out
+}
+
+/// All of one colour.
+priv fn plain(w: u32, h: u32, rgba: [u8; 4]) -> image.Image {
+    let out: Vec<u8> = Vec.with_capacity_u8(w.to_u64() * h.to_u64() * 4u64)
+    for _i in 0u64..w.to_u64() * h.to_u64() { out.push_bytes(rgba) }
+    image.Image { w, h, pixels: move out }
+}
+
+/// How a JPEG begins when it says how the camera was held.
+priv fn held(turn: u16, big: bool) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    // Another note goes first, as often happens.
+    b.push_bytes(b"\xFF\xD8\xFF\xE0\x00\x04ab\xFF\xE1\x00\x2EExif\0\0")
+    if big {
+        b.push_bytes(b"MM\x00\x2A\x00\x00\x00\x08\x00\x02\x01\x0F\x00\x02\x00\x00\x00\x01a\0\0\0\x01\x12\x00\x03\x00\x00\x00\x01")
+        b.push_u16_be(turn)
+    } else {
+        b.push_bytes(b"II\x2A\x00\x08\x00\x00\x00\x02\x00\x0F\x01\x02\x00\x01\x00\x00\x00a\0\0\0\x12\x01\x03\x00\x01\x00\x00\x00")
+        b.push_u16_le(turn)
+    }
+    b.push_bytes(b"\0\0\0\0\0\0")
+    b
+}
+
+/// The lines of a text, with a bar between them.
+priv fn lines_in(s: Script) -> str {
+    let out = ""
+    for i in 0u64..s.len() {
+        let (from, to) = s.span(i)
+        if i > 0u64 { out.push("|") }
+        out.push(s.text[from..to])
+    }
+    out
+}
+
+/// The rows of a text, the same way.
+priv fn rows_in(s: Script, cols: u64) -> str {
+    let out = ""
+    let folds = s.folds(cols)
+    for i in 0u64..folds.len() {
+        let (from, to) = s.row(folds, i)
+        if i > 0u64 { out.push("|") }
+        out.push(s.text[from..to])
+    }
+    out
+}
+
+priv fn as_line(line: str) -> str {
+    let out = ""
+    push_line(mut out, line)
+    out
+}
+
+test "a picture fits in its room, keeps its shape and is never made larger" {
+    assert fit_in(100u64, 50u64, (200u64, 200u64)) == (100u64, 50u64)
+    assert fit_in(200u64, 200u64, (200u64, 200u64)) == (200u64, 200u64)
+    assert fit_in(4_000u64, 3_000u64, (1_000u64, 1_000u64)) == (1_000u64, 750u64)
+    assert fit_in(3_000u64, 4_000u64, (1_000u64, 1_000u64)) == (750u64, 1_000u64)
+    assert fit_in(4_000u64, 100u64, (1_000u64, 1_000u64)) == (1_000u64, 25u64)
+    // However thin it is, something is left of it.
+    assert fit_in(60_000u64, 1u64, (100u64, 100u64)) == (100u64, 1u64)
+    assert fit_in(1u64, 60_000u64, (100u64, 100u64)) == (1u64, 100u64)
+    assert fit_in(1u64, 1u64, (1u64, 1u64)) == (1u64, 1u64)
+    for w in 1u64..60u64 { for h in 1u64..60u64 {
+        let (a, b) = fit_in(w, h, (17u64, 23u64))
+        assert a >= 1u64 && b >= 1u64 && a <= 17u64 && b <= 23u64
+    } }
+}
+
+test "a small drawing shows larger, and a photo as it is" {
+    let none = image.Image { w: 0u32, h: 0u32, pixels: [] }
+    let icon = Picture { image: none.clone(), w: 22u64, h: 22u64, drawn: true }
+    assert icon.size_in((1_000u64, 1_000u64)) == (264u64, 264u64)
+    assert icon.size_in((100u64, 100u64)) == (100u64, 100u64)
+    assert Picture { image: none.clone(), w: 300u64, h: 200u64, drawn: true }.size_in((1_000u64, 1_000u64)) == (300u64, 200u64)
+    assert Picture { image: move none, w: 22u64, h: 22u64 }.size_in((1_000u64, 1_000u64)) == (22u64, 22u64)
+}
+
+test "a photo is turned as the camera was held" {
+    let want = ["abc/def", "cba/fed", "fed/cba", "def/abc", "ad/be/cf", "da/eb/fc", "fc/eb/da", "cf/be/ad"]
+    for turn in 1u64..=8u64 { assert letters_of(turned(drawn_with(["abc", "def"]), turn.to_u8())) == want[turn - 1u64] }
+    // Nobody holds it like this.
+    for turn in [0u8, 9u8, 255u8] { assert letters_of(turned(drawn_with(["abc", "def"]), turn)) == "abc/def" }
+}
+
+test "a JPEG says how it was held, and one that is cut or wrong says nothing" {
+    for big in [false, true] {
+        for turn in 1u16..=8u16 { assert exif_turn(held(turn, big).view_of()) == turn.to_u8() }
+        for turn in [0u16, 9u16, 0x0600u16, 65_535u16] { assert exif_turn(held(turn, big).view_of()) == 1u8 }
+        let whole = held(6u16, big)
+        for n in 0u64..whole.len() {
+            let turn = exif_turn(whole.view_range(0u64, n))
+            assert turn == 1u8
+        }
+        // Whatever is wrong in it, it is a number and nothing breaks.
+        for i in 2u64..whole.len() { for b in [0x00u8, 0x7Fu8, 0xFFu8] {
+            let bad = whole.view_of().to_vec()
+            bad[i] = b
+            let turn = exif_turn(bad[0u64..bad.len()])
+            assert turn >= 1u8 && turn <= 8u8
+        } }
+    }
+    assert exif_turn(b"") == 1u8
+    assert exif_turn(b"\xFF\xD8\xFF\xDA\x00\x08") == 1u8
+    assert exif_turn(b"\xFF\xD8\xFF\xE1\x00\x00\xFF\xE1") == 1u8
+}
+
+test "a picture is known by how it begins" {
+    let im = plain(3u32, 2u32, [10u8, 20u8, 30u8, 255u8])
+    let png = image.png_encode(im)?
+    let jpg = image.jpeg_encode(im, 90u32)?
+    assert is_picture(png[0u64..png.len()])
+    assert is_picture(jpg[0u64..jpg.len()])
+    for text in ["GIF89a          ", "qoif            ", "RIFF....WEBPVP8 ", "P6\n640 480\n255\n", "P3 # nota\n1 1\n255"] { assert is_picture(text) }
+    // Texts may begin with the same letters.
+    for text in ["", "P6", "BMW es una marca de coches alemana", "P60 y P61 son dos calles", "RIFF....WAVEfmt ", "RIFF....AVI LIST", "hola a todos los que lean esto", "GIF es un formato"] { assert !is_picture(text) }
+}
+
+test "a large picture is made to fit, and one that fits is left as it is" {
+    let png = image.png_encode(plain(300u32, 100u32, [200u8, 40u8, 40u8, 255u8]))?
+    let raw = png[0u64..png.len()]
+    let .Some(p) = picture_of(raw, (60u64, 60u64), { => true })? else { assert false; return }
+    assert (p.w, p.h, p.image.w, p.image.h) == (300u64, 100u64, 60u32, 20u32)
+    assert p.image.pixels.len() == 60u64 * 20u64 * 4u64
+    assert p.image.pixels[0u64..4u64].to_vec() == [200u8, 40u8, 40u8, 255u8]
+    let .Some(q) = picture_of(raw, (300u64, 100u64), { => true })? else { assert false; return }
+    assert (q.image.w, q.image.h) == (300u32, 100u32)
+    // Nobody wants it any more.
+    assert picture_of(raw, (60u64, 60u64), { => false })? is .None
+}
+
+test "a photo is opened in part when it shows small, and turned after" {
+    // Left half red, right half blue, taken with the camera on its side.
+    let im = plain(640u32, 320u32, [220u8, 0u8, 0u8, 255u8])
+    for y in 0u64..320u64 { for x in 320u64..640u64 {
+        let i = (y * 640u64 + x) * 4u64
+        im.pixels[i] = 0u8
+        im.pixels[i + 2u64] = 220u8
+    } }
+    let jpg = image.jpeg_encode(im, 95u32)?
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(held(6u16, false).view_of())
+    b.push_bytes(jpg[2u64..jpg.len()])
+    for (room, w, h) in [((1_000u64, 1_000u64), 320u32, 640u32), ((160u64, 200u64), 100u32, 200u32), ((20u64, 20u64), 10u32, 20u32), ((41u64, 81u64), 41u32, 81u32)] {
+        let .Some(p) = picture_of(b.view_of(), room, { => true })? else { assert false; return }
+        assert (p.w, p.h) == (320u64, 640u64)
+        assert (p.image.w, p.image.h) == (w, h)
+        // A quarter turn to the right leaves the red half above.
+        let last = p.image.pixels.len() - 4u64
+        assert p.image.pixels[0u64] > 180u8 && p.image.pixels[2u64] < 60u8
+        assert p.image.pixels[last] < 60u8 && p.image.pixels[last + 2u64] > 180u8
+    }
+}
+
+test "what can be seen through has squares behind" {
+    let im = plain(20u32, 10u32, [255u8, 255u8, 255u8, 0u8])
+    im.pixels[3] = 255u8
+    im.pixels[7] = 128u8
+    over_squares(mut im)
+    assert im.pixels[0u64..4u64].to_vec() == [255u8, 255u8, 255u8, 255u8]
+    // Half white over grey.
+    assert im.pixels[4u64..8u64].to_vec() == [205u8, 205u8, 205u8, 255u8]
+    assert im.pixels[8u64..12u64].to_vec() == [0x9Au8, 0x9Au8, 0x9Au8, 255u8]
+    assert im.pixels[32u64..36u64].to_vec() == [0x86u8, 0x86u8, 0x86u8, 255u8]
+    assert im.pixels[8u64 * 80u64 + 8u64] == 0x86u8
+}
+
+test "a drawing shows only if it comes out right" {
+    let icon = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\"><rect width=\"16\" height=\"16\" fill=\"#c8102e\"/></svg>"
+    let .Some(p) = drawing_of(icon, (100u64, 100u64)) else { assert false; return }
+    assert p.drawn && (p.w, p.h, p.image.w, p.image.h) == (16u64, 16u64, 100u32, 100u32)
+    let mid = (50u64 * 100u64 + 50u64) * 4u64
+    assert p.image.pixels[mid..mid + 4u64].to_vec() == [0xC8u8, 0x10u8, 0x2Eu8, 255u8]
+    assert drawing_of("<svg viewBox=\"0 0 16 16\"><text>hola</text></svg>", (100u64, 100u64)) is .None
+    assert drawing_of("<svg viewBox=\"0 0 16 16\"><style>.a{fill:red}</style><rect class=\"a\" width=\"16\" height=\"16\"/></svg>", (100u64, 100u64)) is .None
+    for bad in ["", "<svg", "<svg></", "hola"] { assert drawing_of(bad, (100u64, 100u64)) is .None }
+    assert is_drawing("<svg viewBox", "sin extension")
+    assert is_drawing("<?xml version=\"1.0\"?>\n<!-- nota -->\n<svg>", "x")
+    assert is_drawing("", "a.SVG")
+    assert !is_drawing("<?xml version=\"1.0\"?><nota/>", "nota.xml")
+}
+
+test "bytes are a text in the letters they were written with" {
+    assert text_in("hola\nñandú €", false) == .Some("hola\nñandú €")
+    assert text_in("", false) == .Some("")
+    assert text_in(b"\xEF\xBB\xBFhola", false) == .Some("hola")
+    // Windows, before everybody used the same.
+    assert text_in(b"a\xF1o \x80", false) == .Some("año €")
+    assert text_in(b"\xFF\xFEh\0o\0\xF1\0\x3D\xD8\x00\xDE", false) == .Some("hoñ\u{1F600}")
+    assert text_in(b"\xFE\xFF\0h\0o\0\xF1\xD8\x3D\xDE\x00", false) == .Some("hoñ\u{1F600}")
+    // Halves of a letter alone.
+    assert text_in(b"\xFF\xFEa\0\x3D\xD8", false) == .Some("a\u{FFFD}")
+    assert text_in(b"\xFF\xFE\x00\xDEa\0b", false) == .Some("\u{FFFD}a")
+}
+
+test "what is not a text is not shown as one" {
+    assert text_in(b"\x7FELF\x02\x01\x01\0\0\0", false) is .None
+    assert text_in(b"\x01\x02\x03\x04", false) is .None
+    assert text_in(b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n", false) is .None
+    // A colour for the terminal does not make it another thing.
+    assert text_in(b"\x1B[31mrojo\x1B[0m\r\n\ty\x0C", false) is .Some(_)
+}
+
+test "a letter that was cut at the end is left out" {
+    let whole = "año € \u{1F600}"
+    let raw: [u8] = whole
+    for n in 0u64..=raw.len {
+        let .Some(text) = text_in(raw[0u64..n], true) else { assert false; return }
+        assert std.text.starts_with(whole, text)
+        assert n - text.len < 4u64
+    }
+    // At the end of the file it is not a cut, but another way to write.
+    assert text_in(b"a\xC3", false) == .Some("aÃ")
+}
+
+test "a line shows its tabs, and not what is for the terminal" {
+    assert as_line("hola") == "hola"
+    assert as_line("\ta\tbc\tdefg\th") == "    a   bc  defg    h"
+    // Letters count, not bytes.
+    assert as_line("ñ\tx") == "ñ   x"
+    assert as_line("\u{1B}[1;31mrojo\u{1B}[0m y\u{1B}") == "rojo y"
+    assert as_line("\u{1B}[") == ""
+    assert as_line("\u{1B}[31") == ""
+    assert as_line("a\u{7}b\u{7F}c") == "abc"
+}
+
+test "a text is split in lines, however they end" {
+    let s = script_of("uno\ndos\r\ntres\rcuatro", "nota.txt", false)
+    assert lines_in(s) == "uno|dos|tres|cuatro"
+    assert !s.code && s.spans.len() == 0u64
+    assert lines_in(script_of("uno\n\n\ndos\n", "x", false)) == "uno|||dos"
+    assert script_of("", "x", false).len() == 0u64
+    assert lines_in(script_of("\n", "x", false)) == ""
+    assert script_of("\n", "x", false).len() == 1u64
+}
+
+test "code says what each piece of it is" {
+    let s = script_of("fn x() {\n\t// nota\n}", "a.rs", true)
+    assert s.code && s.more
+    assert lines_in(s) == "fn x() {|    // nota|}"
+    assert s.marks.len() == 3u64 && s.marks[2].to_u64() == s.spans.len()
+    let first = s.spans[0]
+    assert first.tone is .Keyword && (first.start, first.end) == (0u64, 2u64)
+    let seen = false
+    for k in s.marks[0].to_u64()..s.marks[1].to_u64() { if s.spans[k].tone is .Comment { seen = true } }
+    assert seen
+}
+
+/// The pieces of a text, each with the first letter of what it is.
+priv fn pieces_in(s: Script) -> str {
+    let out = ""
+    for i in 0u64..s.len() {
+        let (start, _end) = s.span(i)
+        if i > 0u64 { out.push("|") }
+        for k in (if i == 0u64 { 0u64 } else { s.marks[i - 1u64].to_u64() })..s.marks[i].to_u64() {
+            let p = s.spans[k]
+            out.push("${"${p.tone}"[5u64..6u64]}(${s.text[start + p.start..start + p.end]})")
+        }
+    }
+    out
+}
+
+test "tags, what they say and the notes between them are told apart" {
+    assert pieces_in(script_of("<a href=\"x>y\">hola</a>", "a.html", false)) == "K(<a)P( href=)S(\")S(x>y\")K(>)P(hola)K(</a)K(>)"
+    // A note, a tag and what is between quotes may go on in the next line.
+    assert pieces_in(script_of("<!-- uno\n<b> -->dos<p\nid='3\n4'/>", "a.xml", false)) == "C(<!-- uno)|C(<b> -->)P(dos)K(<p)|P(id=)S(')S(3)|S(4')P(/)K(>)"
+    for odd in ["<", "<<", "< a", "<!--", "<!-", "a>b", "<a \"", "<a '>", "\"", "<a b=\"\"c>"] {
+        let s = script_of(odd, "a.svg", false)
+        // Nothing is lost or said twice.
+        let at: u64 = 0u64
+        for p in s.spans {
+            assert p.start == at && p.end > at
+            at = p.end
+        }
+        assert at == odd.len
+    }
+}
+
+test "a file says its language with its name, or in its first line" {
+    assert language_of("a.rs", "") != ""
+    assert language_of("a.PY", "") != ""
+    assert language_of("Makefile", "") == "sh"
+    assert language_of(".bashrc", "") == "sh"
+    assert language_of("ajustes.ini", "") == "toml"
+    assert language_of("Main.java", "") == "generic"
+    assert language_of("pagina.HTM", "") == "tags"
+    assert language_of("estilo.css", "") == "plain"
+    assert language_of("nota.txt", "") == ""
+    assert language_of("LEEME", "") == ""
+    assert language_of("arranca", "#!/usr/bin/env python3\n") == "python"
+    assert language_of("arranca", "#!/usr/bin/env node\n") == "js"
+    assert language_of("arranca", "#!/bin/sh") == "sh"
+    assert language_of("arranca", "hola #!/bin/sh") == ""
+    assert language_of(b"\xFF\xFE.\xE9", "") == ""
+    assert language_of("", "") == ""
+}
+
+test "a long line takes several rows, cut between words" {
+    let s = script_of("uno dos tres cuatro\n\ncinco", "x", false)
+    assert rows_in(s, 100u64) == "uno dos tres cuatro||cinco"
+    assert rows_in(s, 9u64) == "uno dos |tres |cuatro||cinco"
+    assert rows_in(s, 19u64) == "uno dos tres cuatro||cinco"
+    // Without a gap near it is cut where it can be.
+    assert rows_in(script_of("abcdefghij", "x", false), 4u64) == "abcd|efgh|ij"
+    assert rows_in(script_of("ñandúes\u{4E2D}\u{6587}", "x", false), 3u64) == "ñan|dúe|s\u{4E2D}|\u{6587}"
+    // A letter wider than the room still goes somewhere.
+    assert rows_in(script_of("\u{4E2D}\u{6587}", "x", false), 1u64) == "\u{4E2D}|\u{6587}"
+    assert rows_in(script_of("", "x", false), 10u64) == ""
+}
+
+/// Looks at `name`, which is in `root`.
+priv fn seen_at(root: str, name: str) -> Sight needs { Sys, std.os.Libc, std.tasks.Tasks } {
+    see(at(root, name), (64u64, 64u64), [], false, { => true }) ?? .Coming
+}
+
+test "each thing is seen as what it is, whatever it is called" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let png = image.png_encode(plain(128u32, 32u32, [1u8, 2u8, 3u8, 255u8]))?
+        std.sys.Fs.write("$root/foto.txt", png)?
+        std.sys.Fs.write("$root/rota.png", png[0u64..png.len() / 2u64].to_vec())?
+        std.sys.Fs.write("$root/nota.png", b"no es una foto\n")?
+        std.sys.Fs.write("$root/icono.svg", b"<svg viewBox=\"0 0 8 8\"><rect width=\"8\" height=\"8\"/></svg>")?
+        std.sys.Fs.write("$root/letras.svg", b"<svg viewBox=\"0 0 8 8\"><text>a</text></svg>")?
+        std.sys.Fs.write("$root/nada", b"")?
+        std.sys.Fs.write("$root/programa", b"\x7FELF\0\0\0")?
+        std.sys.Fs.write("$root/larga", Vec.filled<u8>(300_000u64, 'a'))?
+        std.sys.Fs.create_dir("$root/dir")?
+        std.sys.Fs.create_dir("$root/dir/z")?
+        for n in ["b10", "b9", ".oculto"] { std.sys.Fs.write("$root/dir/$n", b"123")? }
+        std.sys.Fs.symlink("dir", "$root/enlace")?
+        std.sys.Fs.symlink("no existe", "$root/roto")?
+        assert seen_at(root, "foto.txt").sum() == "a picture of 128x32 as 64x16"
+        assert seen_at(root, "rota.png").sum() == "nothing ($DAMAGED)"
+        assert seen_at(root, "nota.png").sum() == "1 lines"
+        assert seen_at(root, "icono.svg").sum() == "a picture of 8x8 as 64x64"
+        // It would lack its letters, so what shows is what is written in it.
+        assert seen_at(root, "letras.svg").sum() == "1 lines of code"
+        assert seen_at(root, "nada").sum() == "0 lines"
+        assert seen_at(root, "programa").sum() == "nothing (0)"
+        match seen_at(root, "larga") {
+            .Script { text } => { assert text.more && text.text.len == TEXT_MOST }
+            _ => { assert false }
+        }
+        for way in ["dir", "enlace"] {
+            match seen_at(root, way) {
+                .Inside { list, packed } => {
+                    assert !packed
+                    assert names_of(list) == "z b9 b10"
+                    assert list.len() == 4u64
+                    assert list.meta[list.find(b"b9") ?? 0u64].size == 3u64
+                }
+                _ => { assert false }
+            }
+        }
+        for way in ["roto", "no hay", "nota.png/dentro"] { assert seen_at(root, way) is .Nothing { code: _ } }
+        assert seen_at(root, "roto").sum() == "nothing (${std.os.ENOENT})"
+        // What the system makes up says that it has no size, and it has something.
+        match see(std.path.OsPath.from_str("/proc/self/status"), (64u64, 64u64), [], false, { => true }) {
+            .Some(.Script { text }) => { assert std.text.starts_with(text.text, "Name:") }
+            _ => { assert false }
+        }
+    }
+}
+
+test "nothing that could answer back is opened" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let said = std.bytes.Bytes.new()
+        assert try { run_program([bytes_of("mkfifo"), bytes_of("$root/tubo")], 0, Progress {}, mut said, { _ => () })? } catch { Stopped {} => false, std.os.Errno { .. } => false }
+        // Opening this pipe would wait for ever for somebody at the other end.
+        assert seen_at(root, "tubo").sum() == "nothing (0)"
+        assert see(std.path.OsPath.from_str("/dev/zero"), (64u64, 64u64), [], false, { => true }) is .Some(.Nothing { code: 0 })
+        // One with no permission says so, except to who may do anything.
+        std.sys.Fs.write("$root/cerrado", b"secreto")?
+        let _ = Sys.fchmodat(FROM_CWD, c_path(at(root, "cerrado").view_of()).view_of(), 0u32, 0)?
+        if Sys.getuid() != 0u32 { assert seen_at(root, "cerrado").sum() == "nothing (${std.os.EACCES})" }
+    }
+}
+
+test "an archive says what is in it without taking it apart" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        std.sys.Fs.create_dir("$root/a")?
+        std.sys.Fs.create_dir("$root/a/vacia")?
+        std.sys.Fs.write("$root/a/uno", b"12345")?
+        std.sys.Fs.write("$root/dos", b"1")?
+        assert !put_in(root, ["a", "dos"], "todo.zip", Progress {}).bad
+        match seen_at(root, "todo.zip") {
+            .Inside { list, packed } => {
+                assert packed
+                assert names_of(list) == "a/uno dos"
+                assert list.meta[list.find(b"a/uno") ?? 0u64].size == 5u64
+            }
+            _ => { assert false }
+        }
+        // Half of it does not say what there was.
+        let data = std.sys.Fs.read("$root/todo.zip")?
+        std.sys.Fs.write("$root/medio.zip", data[0u64..data.len() / 2u64].to_vec())?
+        assert seen_at(root, "medio.zip") is .Nothing { code: _ }
+    }
+}
+
+test "nothing comes back once nobody wants it" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        std.sys.Fs.write("$root/nota", b"hola")?
+        std.sys.Fs.write("$root/foto", image.png_encode(plain(128u32, 32u32, [1u8, 2u8, 3u8, 255u8]))?)?
+        std.sys.Fs.create_dir("$root/dir")?
+        for name in ["nota", "foto", "dir"] {
+            // However far it had got.
+            let some = false
+            for n in 0u64..12u64 {
+                let left: std.sync.Atomic<u64> = std.sync.Atomic.new(n)
+                let got = see(at(root, name), (64u64, 64u64), [], false, { => if left.load(.Relaxed) == 0u64 { false } else {
+                    let _ = left.fetch_sub(1u64, .Relaxed)
+                    true
+                } })
+                if n == 0u64 { assert got is .None }
+                if got is .Some(_) { some = true } else { assert !some }
+            }
+            assert some
+        }
+    }
+}

@@ -136,20 +136,25 @@ def shot(path):
     return im
 
 
-def kwin(width=1280, height=860, extra=()):
+def kwin(width=1280, height=860, extra=(), scale=1):
     env = dict(os.environ, KWIN_WAYLAND_NO_PERMISSION_CHECKS="1", KWIN_SCREENSHOT_NO_PERMISSION_CHECKS="1",
                XDG_CONFIG_HOME=os.environ["NEST"] + "/config", XDG_CACHE_HOME=os.environ["NEST"] + "/cache",
                XKB_DEFAULT_LAYOUT="us")
     env.pop("WAYLAND_DISPLAY", None)
     env.pop("DISPLAY", None)
+    # It remembers the scale that its screen had the last time.
+    screen = os.environ["NEST"] + "/config/kwinoutputconfig.json"
+    if os.path.exists(screen): os.unlink(screen)
     log = open(os.environ["NEST"] + "/kwin.log", "w")
-    p = subprocess.Popen(["kwin_wayland", "--virtual", "--width", str(width), "--height", str(height), "--socket", SOCK,
+    p = subprocess.Popen(["kwin_wayland", "--virtual", "--width", str(int(width * scale)), "--height", str(int(height * scale)), "--socket", SOCK,
                           "--no-lockscreen", "--no-global-shortcuts", *extra], env=env, stdout=log, stderr=log)
     for _ in range(100):
         if os.path.exists(f"{RUN}/{SOCK}"):
             break
         time.sleep(0.05)
     time.sleep(0.6)
+    if scale != 1:
+        subprocess.run(["kscreen-doctor", f"output.Virtual-0.scale.{scale}"], env=dict(env, WAYLAND_DISPLAY=SOCK, KSCREEN_BACKEND_INPROCESS="1", QT_QPA_PLATFORM="wayland"), timeout=8)
     return p
 
 

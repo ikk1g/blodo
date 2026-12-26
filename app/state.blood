@@ -114,6 +114,8 @@ pub enum Mode {
     Confirm { paths: Vec<std.path.OsPath>, yes: bool }
     /// The card of the settings, with the keyboard on one of them.
     Settings { at: u64 }
+    /// Looking at what the cursor is on without opening it.
+    Preview
 }
 
 @derive(Copy, Eq)
@@ -126,6 +128,8 @@ pub enum Drag {
     Rows
     /// Holding the scroll thumb this far below its top.
     Thumb { grip: f32 }
+    /// The same with that of the preview.
+    Reel { grip: f32 }
 }
 
 pub struct App {
@@ -172,6 +176,8 @@ pub struct App {
     query: ui.TextField = ui.TextField {}
     scroll: f64 = 0.0
     goal: f64 = 0.0
+
+    lens: Lens = Lens {}
 
     /// The search in subfolders, and the number of its newest question.
     hunt: Hunt = Hunt {}
@@ -654,7 +660,8 @@ fn App.renew(mut a: App, move page: Page) {
             a.focus = .List
         }
     }
-    if expected { a.meet() }
+    // Whoever is looking at something goes on looking at it.
+    if expected && !(a.mode is .Preview) { a.meet() }
     // This was read after the operation ended, so what is not here now will not come later.
     a.expect.clear()
     a.rename_next = false
@@ -821,6 +828,10 @@ pub fn App.hear(mut a: App, move s: Said) -> bool {
             a.tell(fill(a.t.cannot_keep, [a.t.reason(code)]), true)
             true
         }
+        .Viewed { quest, sight } => {
+            a.saw(quest, move sight)
+            false
+        }
         .NotStarted { path } => {
             a.tell(if path is .Some(p) { fill(a.t.cannot_start, [shown_name(leaf(p))]) } else { a.t.cannot_terminal.clone() }, true)
             true
@@ -979,14 +990,18 @@ pub fn App.tick(mut a: App, dt: u64) -> bool {
         a.over_since = std.u64.MAX - REST
         a.peek(a.entry_at(a.over), false)
     }
-    if a.scroll != a.goal {
-        // Closes the gap by the same share each instant, whatever the screen's rate.
-        let gone = 1.0 - std.f64.exp(0.0 - dt.to_f64() / 32_000_000.0)
-        a.scroll += (a.goal - a.scroll) * gone
-        if (a.goal - a.scroll).abs() < 0.6 { a.scroll = a.goal }
+    if a.moving() {
+        a.scroll = nearer(a.scroll, a.goal, dt)
+        a.lens.reel = nearer(a.lens.reel, a.lens.goal, dt)
         dirty = true
     }
     dirty
+}
+
+/// Closes the gap to `goal` by the same share each instant, whatever the screen's rate.
+priv fn nearer(at: f64, goal: f64, dt: u64) -> f64 {
+    let next = at + (goal - at) * (1.0 - std.f64.exp(0.0 - dt.to_f64() / 32_000_000.0))
+    if (goal - next).abs() < 0.6 { goal } else { next }
 }
 
 /// The entries on screen that lack details.
@@ -1011,7 +1026,7 @@ pub fn App.look_first(mut a: App) {
 }
 
 /// Whether the next frame will differ from this one just because time passes.
-pub fn App.moving(a: App) -> bool { a.scroll != a.goal }
+pub fn App.moving(a: App) -> bool { a.scroll != a.goal || a.lens.reel != a.lens.goal }
 
 /// When what the window says changes just because time passes.
 priv fn App.moments(a: App) -> Vec<u64> {
@@ -1022,6 +1037,7 @@ priv fn App.moments(a: App) -> Vec<u64> {
     }
     for d in a.drives { if d.asked > 1u64 { out.push(d.asked + SILENT_AFTER) } }
     if a.errands.len() > 0u64 { out.push(a.errands[0u64].began + SLOW_AFTER) }
+    if a.awaited() is .Some(since) { out.push(since + SLOW_AFTER) }
     out
 }
 

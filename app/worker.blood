@@ -23,6 +23,8 @@ pub enum Ask {
     Colours
     /// Writes the settings that were chosen.
     Keep
+    /// What something looks like, to fit in `room`.
+    View { quest: u64, path: std.path.OsPath, room: (u64, u64) }
 }
 
 pub enum Said {
@@ -55,6 +57,8 @@ pub enum Said {
     Colours { light: bool, watch: i32 }
     /// Why the settings could not be written.
     NotKept { code: i32 }
+    /// Nothing answers a `View` nobody waits for any more.
+    Viewed { quest: u64, sight: Sight }
 }
 
 /// A folder as it was read.
@@ -81,6 +85,8 @@ priv struct Near { turn: u64 = 0u64, at: Vec<u32> = [] }
 /// What the window and the threads share.
 pub struct Line {
     asks: std.sync.Channel<Ask>
+    /// The `View` among them.
+    views: std.sync.Channel<Ask>
     /// Jobs just asked, and one ring for each, and for each one done.
     tasks: std.sync.Channel<Task>
     jobs: std.sync.Channel<bool>
@@ -101,6 +107,8 @@ pub struct Line {
     turn: std.sync.Atomic<u64>
     /// The same for searches.
     quest: std.sync.Atomic<u64>
+    /// The oldest `View` whose answer still matters.
+    glance: std.sync.Atomic<u64>
     near: std.sync.Mutex<Near>
     /// How long one entry may take, in nanoseconds, before the disk counts as slow. Asking for
     /// what is in memory takes less than one thousand.
@@ -129,6 +137,7 @@ pub fn Line.new(move bin: std.path.OsPath) -> Line needs { Sys, std.os.Libc } {
     let mounts = try { std.os.Libc.open("/proc/self/mountinfo", 524_288, 0u32)? } catch { _ => -1 }
     Line {
         asks: std.sync.Channel.unbounded<Ask>()
+        views: std.sync.Channel.unbounded<Ask>()
         tasks: std.sync.Channel.unbounded<Task>()
         jobs: std.sync.Channel.unbounded<bool>()
         shop: std.sync.Mutex.new(Shop {})
@@ -141,6 +150,7 @@ pub fn Line.new(move bin: std.path.OsPath) -> Line needs { Sys, std.os.Libc } {
         bell: std.sync.Channel.unbounded<bool>()
         turn: std.sync.Atomic.new(0u64)
         quest: std.sync.Atomic.new(0u64)
+        glance: std.sync.Atomic.new(0u64)
         near: std.sync.Mutex.new(Near {})
         host: std.sync.Atomic.new(0u64)
         woken: std.sync.Atomic.new(false)
@@ -156,8 +166,10 @@ pub fn Line.new(move bin: std.path.OsPath) -> Line needs { Sys, std.os.Libc } {
 pub fn Line.hang_up(l: Line) {
     l.turn.store(std.u64.MAX, .Relaxed)
     l.quest.store(std.u64.MAX, .Relaxed)
+    l.glance.store(std.u64.MAX, .Relaxed)
     for i in 0u64..l.hands.len() { l.hands[i].halt() }
     l.asks.close()
+    l.views.close()
     l.jobs.close()
     l.finds.close()
     l.far_finds.close()
@@ -165,7 +177,7 @@ pub fn Line.hang_up(l: Line) {
 }
 
 pub fn Line.release(move l: Line) {
-    let Line { asks, tasks, jobs, shop, said, finds, far_finds, near, nets, post, bell, kept, pen, .. } = move l
+    let Line { asks, views, tasks, jobs, shop, said, finds, far_finds, near, nets, post, bell, kept, pen, .. } = move l
     let _ = std.sync.Mutex.into_inner(move kept)
     let _ = std.sync.Mutex.into_inner(move pen)
     let _ = std.sync.Mutex.into_inner(move shop)
@@ -176,6 +188,7 @@ pub fn Line.release(move l: Line) {
     std.sync.Channel.release(move bell)
     std.sync.Channel.release(move far_finds)
     std.sync.Channel.release(move asks)
+    std.sync.Channel.release(move views)
     std.sync.Channel.release(move jobs)
     std.sync.Channel.release(move said)
     std.sync.Channel.release(move finds)
@@ -215,7 +228,7 @@ pub fn Line.forget(l: Line, watch: i32) needs { Sys } {
     if watch >= 0 { let _ = try { let _ = Sys.inotify_rm_watch(l.notify, watch)?; true } catch { _ => false } }
 }
 
-pub fn Line.ask(l: Line, move what: Ask) { let _ = l.asks.send(move what) }
+pub fn Line.ask(l: Line, move what: Ask) { let _ = if what is .View { .. } { l.views.send(move what) } else { l.asks.send(move what) } }
 
 /// Asks whoever reads question `turn` for these entries first.
 pub fn Line.first(l: Line, turn: u64, at: Vec<u32>) { l.near.with({ mut slot => slot = Near { turn, at: at.clone() } }) }
@@ -235,12 +248,17 @@ pub fn Line.net_list(l: Line) -> Vec<std.bytes.Bytes> { l.nets.with({ mut n => n
 
 /// Reads folders until the line is hung up. Several of these run, so one slow disk does not hold
 /// up the others.
-pub fn reader(l: Line) needs { Sys, Wake, std.os.Libc, std.tasks.Tasks, std.sys.Process } {
+pub fn reader(l: Line) needs { Sys, Wake, std.os.Libc, std.tasks.Tasks, std.sys.Process } { attend(l, l.asks) }
+
+/// The same for what things look like. A large picture takes a while, and folders do not wait for it.
+pub fn viewer(l: Line) needs { Sys, Wake, std.os.Libc, std.tasks.Tasks, std.sys.Process } { attend(l, l.views) }
+
+priv fn attend(l: Line, asks: std.sync.Channel<Ask>) needs { Sys, Wake, std.os.Libc, std.tasks.Tasks, std.sys.Process } {
     while true {
-        let ask = try { l.asks.recv()? } catch { _ => return }
+        let ask = try { asks.recv()? } catch { _ => return }
         let nets = l.net_list()
         let net: Option<u64> = match ask {
-            .Folder { path, .. } | .Ahead { path } | .Open { path } | .Terminal { path } => far_net(path, nets)
+            .Folder { path, .. } | .Ahead { path } | .Open { path } | .Terminal { path } | .View { path, .. } => far_net(path, nets)
             .Bin { own, .. } => far_net(own, nets)
             .Colours | .Keep => far_net(l.config, nets)
             _ => .None
@@ -279,6 +297,12 @@ fn Line.answer(l: Line, move ask: Ask, far: bool) needs { Sys, Wake, std.os.Libc
         .Keep => {
             let code = l.write_kept()
             if code != 0 { l.say(.NotKept { code }) }
+        }
+        .View { quest, path, room } => {
+            match move see(path, room, l.net_list(), far, { => l.glance.load(.Relaxed) <= quest }) {
+                .Some(sight) => l.say(.Viewed { quest, sight: move sight })
+                .None => ()
+            }
         }
         .DiskBin { turn, top } => {
             for root in disk_bins(top) {

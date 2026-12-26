@@ -11,6 +11,7 @@ pub const ENGLISH: Texts = Texts {
 
     key_enter: "enter"
     key_shift: "shift"
+    key_space: "space"
     key_delete: "del"
 
     home: "home"
@@ -81,7 +82,16 @@ pub const ENGLISH: Texts = Texts {
     found_best: "{0} among {1}, showing the best {2}"
     found_all: "{0} among {1}"
 
+    no_preview: "no preview for this"
+    no_preview_how: "enter opens it with its program"
+    too_large: "it is too large to show here"
+    empty_file: "the file is empty"
+    line: Noun { one: "line", many: "lines" }
+    only_start: "only the start is shown"
+    preview_keys: "enter: {0}   space: close   arrows: another one"
+
     open: "open"
+    preview: "preview"
     unpack_here: "extract here"
     unpack_there: "extract in its folder"
     reveal: "go to its folder"

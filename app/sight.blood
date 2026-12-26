@@ -1,0 +1,532 @@
+/// What a file looks like: a picture made to fit, a text ready to be drawn, or the names of what a
+/// folder or a zip has in it. How a file begins says what it is, whatever it is called.
+namespace explorer
+
+/// What can be seen of something without opening it.
+pub enum Sight {
+    /// It has not come yet.
+    Coming
+    Picture { pic: Picture }
+    Script { text: Script }
+    /// What a folder has in it, or an archive, whose names are whole ways.
+    Inside { list: Listing, packed: bool }
+    /// There is nothing to show. `code` says why when it could not be read.
+    Nothing { code: i32 }
+}
+
+/// A picture as large as it shows, and the size of the one in the file.
+pub struct Picture {
+    image: image.Image
+    w: u64
+    h: u64
+    /// It is made of lines, so it can be as large as anybody wants.
+    drawn: bool = false
+}
+
+/// A text as it shows.
+pub struct Script {
+    /// Every line after the other, with nothing in between.
+    text: str = ""
+    /// Where each line ends.
+    ends: Vec<u32> = []
+    /// What each piece of it is, and where the pieces of each line end. Only code has them.
+    spans: Vec<syntax.Span> = []
+    marks: Vec<u32> = []
+    code: bool = false
+    /// The file has more than this.
+    more: bool = false
+}
+
+/// What it is in a few words, for the trace.
+pub fn Sight.sum(s: Sight) -> str {
+    match s {
+        .Coming => "nothing yet"
+        .Picture { pic } => "a picture of ${pic.w}x${pic.h} as ${pic.image.w}x${pic.image.h}"
+        .Script { text } => "${text.len()} lines${if text.code { " of code" } else { "" }}${if text.more { " and more" } else { "" }}"
+        .Inside { list, packed } => "${list.len()} names in ${if packed { "an archive" } else { "a folder" }}"
+        .Nothing { code } => "nothing ($code)"
+    }
+}
+
+/// The most of a file that is read: of a picture, and of a text.
+priv const PICTURE_MOST: u64 = 268_435_456u64
+priv const DRAWING_MOST: u64 = 16_777_216u64
+priv const TEXT_MOST: u64 = 262_144u64
+/// How much of it is read to know what it is.
+priv const HEAD_MOST: u64 = 4_096u64
+/// The most points a picture may have. Each takes four bytes until it is made to fit.
+priv const POINTS_MOST: u64 = 67_108_864u64
+
+/// Looks at `path`, for a room of so many points. Nothing comes back once `wanted` says no.
+fn see(path: std.path.OsPath, room: (u64, u64), nets: Vec<std.bytes.Bytes>, far: bool, wanted: || -> bool from { wanted }) -> Option<Sight>
+    needs { Sys, std.os.Libc, std.tasks.Tasks }
+{
+    try { look_into(path, room, nets, far, wanted)? } catch { e => .Some(.Nothing { code: e.code }) }
+}
+
+priv fn look_into(path: std.path.OsPath, room: (u64, u64), nets: Vec<std.bytes.Bytes>, far: bool, wanted: || -> bool from { wanted }) -> Option<Sight>
+    needs { Sys, std.os.Libc, std.tasks.Tasks } fails { std.os.Errno }
+{
+    if !wanted() { return .None }
+    // Opening a device can do things to it, so what is not a file or a folder is left alone.
+    let .Some(stx) = look(path.view_of(), true) else { fail std.os.Errno { code: std.os.ENOENT } }
+    let kind = stx.mode.to_u32() & S_IFMT
+    if kind == S_IFDIR { return inside_folder(path, nets, far, wanted)? }
+    if kind != S_IFREG { return .Some(.Nothing { code: 0 }) }
+    let home = std.os.DirFd.open_dir_bytes(parent_of(path).view_of())?
+    defer std.os.DirFd.close_quiet(move home)
+    let file = home.open_at_bytes(leaf(path), std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.O_NONBLOCK, 0u32)?
+    defer std.os.close_quiet(move file)
+    let .Some(head) = read_start(file, HEAD_MOST, wanted)? else { return .None }
+    let first = head.view_of()
+    let name = leaf(path)
+    if is_picture(first) {
+        if stx.size > PICTURE_MOST { fail std.os.Errno { code: std.os.EFBIG } }
+        let .Some(all) = read_start(file, stx.size, wanted)? else { return .None }
+        return try { match picture_of(all.view_of(), room, wanted)? { .Some(p) => .Some(.Picture { pic: move p }), .None => .None } }
+            catch { e => .Some(.Nothing { code: match e { .PixelLimit { .. } => std.os.EFBIG, .Unsupported => 0, .Malformed => DAMAGED } }) }
+    }
+    if is_drawing(first, name) && stx.size <= DRAWING_MOST {
+        let .Some(all) = read_start(file, stx.size, wanted)? else { return .None }
+        if drawing_of(all.view_of(), room) is .Some(p) { return .Some(.Picture { pic: move p }) }
+    }
+    if kind_of(first, name) is .Zip { return .Some(inside_zip(file, stx.size)?) }
+    // What the system makes up as it is read says that it has no size.
+    let most = if stx.size == 0u64 { TEXT_MOST } else { std.num.min(stx.size, TEXT_MOST) }
+    let .Some(some) = read_start(file, most, wanted)? else { return .None }
+    let more = stx.size > most
+    match text_in(some.view_of(), more) {
+        .Some(text) => .Some(.Script { text: script_of(text, name, more) })
+        .None => .Some(.Nothing { code: 0 })
+    }
+}
+
+/// The first `most` bytes of a file, or as many as it has.
+priv fn read_start(file: std.os.Fd, most: u64, wanted: || -> bool from { wanted }) -> Option<std.bytes.Bytes> needs { std.os.Libc } fails { std.os.Errno } {
+    let out = std.bytes.Bytes.zeroed(most)
+    let at: u64 = 0u64
+    while at < most {
+        if !wanted() { return .None }
+        let n = file.pread(mut out.slice_mut(at, std.num.min(most, at + 1_048_576u64)), at)?
+        if n == 0u64 { break }
+        at += n
+    }
+    out.truncate(at)
+    .Some(move out)
+}
+
+// Folders and archives
+
+priv fn inside_folder(path: std.path.OsPath, nets: Vec<std.bytes.Bytes>, far: bool, wanted: || -> bool from { wanted }) -> Option<Sight>
+    needs { Sys, std.os.Libc, std.tasks.Tasks } fails { std.os.Errno }
+{
+    let dir = std.os.DirFd.open_dir_bytes(path.view_of())?
+    defer std.os.DirFd.close_quiet(move dir)
+    let list = read_names(dir, wanted)?
+    if !wanted() { return .None }
+    list.guard = if far || nets.len() == 0u64 { Guard { far } } else { Guard { nets: nets.clone(), here: whereabouts(dir) } }
+    // The sizes too, unless they are so many that they would hold up the names.
+    let n = list.len()
+    if n <= STAT_PARALLEL_MIN { let _ = list.stat_quick(dir, 0u64, n, 20_000u64) }
+    list.sort_par()
+    .Some(.Inside { list: move list, packed: false })
+}
+
+/// What a zip says there is in it. Nothing in it is taken apart.
+priv fn inside_zip(file: std.os.Fd, size: u64) -> Sight needs { Sys, std.os.Libc } fails { std.os.Errno } {
+    let h = Haul {}
+    let z = read_chest(file, size, Zone { since: [std.i64.MIN], offset: [0] }, mut h)?
+    let list = Listing {}
+    for i in 0u64..z.load.items.len() {
+        let it = z.load.items[i]
+        let way = z.load.way(i)
+        // The ways of the rest already say which folders there are.
+        if it.is_dir() || way.len > 65_535u64 { continue }
+        list.push(way, 0u8)
+        list.meta[list.len() - 1u64] = Meta { size: it.bytes(), mtime: it.secs, flags: if it.is_link() { IS_LINK } else { 0u8 }, known: true }
+    }
+    list.sort()
+    .Inside { list: move list, packed: true }
+}
+
+// Pictures
+
+/// Whether a file begins like a picture that `image` can open.
+fn is_picture(b: [u8]) -> bool {
+    if b.len < 12u64 { return false }
+    if std.bytes.starts_with(b, b"\x89PNG\r\n\x1A\n") || std.bytes.starts_with(b, b"\xFF\xD8\xFF") || std.bytes.starts_with(b, b"GIF8") || std.bytes.starts_with(b, b"qoif") { return true }
+    if std.bytes.starts_with(b, b"RIFF") { return std.bytes.eq(b[8u64..12u64], b"WEBP") }
+    // Two letters could begin any text, so what follows has to fit too: the length of what comes next.
+    if std.bytes.starts_with(b, b"BM") && b.len >= 26u64 {
+        let n = std.bytes.load_u32_le(b, 14u64)
+        return n == 12u32 || n >= 40u32 && n <= 124u32
+    }
+    // The size in figures: "P6\n640 480\n255\n".
+    (std.bytes.starts_with(b, b"P6") || std.bytes.starts_with(b, b"P3")) && b[2u64] <= 32u8 && (b[3u64] == '#' || b[3u64] >= '0' && b[3u64] <= '9')
+}
+
+/// The size at which `w` by `h` fits in `room` and keeps its shape. It is never made larger.
+pub fn fit_in(w: u64, h: u64, room: (u64, u64)) -> (u64, u64) {
+    let (most_w, most_h) = room
+    if w <= most_w && h <= most_h { return (w, h) }
+    // The side that sticks out the most is the one that counts.
+    if w * most_h >= h * most_w { (most_w, std.num.max((h * most_w + w / 2u64) / w, 1u64)) } else { (std.num.max((w * most_h + h / 2u64) / h, 1u64), most_h) }
+}
+
+/// The size at which it shows in `room`.
+pub fn Picture.size_in(p: Picture, room: (u64, u64)) -> (u64, u64) {
+    let long = std.num.max(p.w, p.h)
+    // A drawing for a small icon is better seen larger.
+    let times = if p.drawn && long < 256u64 { (255u64 + long) / long } else { 1u64 }
+    fit_in(p.w * times, p.h * times, room)
+}
+
+/// Opens a picture and makes it fit in `room`.
+fn picture_of(bytes: [u8], room: (u64, u64), wanted: || -> bool from { wanted }) -> Option<Picture> fails { image.Error } {
+    let caps = image.Caps { max_pixels: POINTS_MOST }
+    let head = image.inspect(bytes, caps)?
+    let jpeg = head.format is .Jpeg
+    let turn = if jpeg { exif_turn(bytes) } else { 1u8 }
+    let lying = turn >= 5u8
+    let raw_w = head.w.to_u64()
+    let raw_h = head.h.to_u64()
+    let (w, h) = if lying { (raw_h, raw_w) } else { (raw_w, raw_h) }
+    let (fit_w, fit_h) = fit_in(w, h, room)
+    // The same before it is turned.
+    let (to_w, to_h) = if lying { (fit_h, fit_w) } else { (fit_w, fit_h) }
+    let im = if jpeg {
+        // A half, a quarter or an eighth of it can be opened alone, and that takes less.
+        let part: u32 = 8u32
+        while part > 1u32 && raw_w * (part / 2u32).to_u64() / 8u64 >= to_w && raw_h * (part / 2u32).to_u64() / 8u64 >= to_h { part /= 2u32 }
+        image.jpeg_decode_with(bytes, caps, image.JpegOptions { scale: part })?
+    } else { image.decode(bytes, caps)? }
+    if !wanted() { return .None }
+    if im.w.to_u64() != to_w || im.h.to_u64() != to_h { im = image.resample(im, to_w.to_u32(), to_h.to_u32(), .Lanczos)? }
+    let shown = turned(move im, turn)
+    if head.has_alpha { over_squares(mut shown) }
+    .Some(Picture { image: move shown, w, h })
+}
+
+/// How a JPEG says that the camera was held: from 1, straight, to 8.
+fn exif_turn(b: [u8]) -> u8 {
+    let i: u64 = 2u64
+    while i + 4u64 <= b.len && b[i] == 0xFFu8 {
+        let mark = b[i + 1u64]
+        // The picture itself begins, so there are no more notes.
+        if mark == 0xDAu8 || mark == 0xD9u8 { return 1u8 }
+        let end = i + 2u64 + std.bytes.load_u16_be(b, i + 2u64).to_u64()
+        if end > b.len || end < i + 4u64 { return 1u8 }
+        if mark == 0xE1u8 && std.bytes.starts_with(b[i + 4u64..end], b"Exif\0\0") { return tiff_turn(b[i + 10u64..end]) }
+        i = end
+    }
+    1u8
+}
+
+priv fn tiff_turn(t: [u8]) -> u8 {
+    if t.len < 8u64 { return 1u8 }
+    let big = t[0u64] == 'M'
+    let from = (if big { std.bytes.load_u32_be(t, 4u64) } else { std.bytes.load_u32_le(t, 4u64) }).to_u64()
+    for k in 0u64..pair_at(t, from, big).to_u64() {
+        let at = from + 2u64 + k * 12u64
+        if at + 12u64 > t.len { return 1u8 }
+        if pair_at(t, at, big) == 0x0112u32 {
+            let turn = pair_at(t, at + 8u64, big)
+            return if turn >= 1u32 && turn <= 8u32 { turn.to_u8() } else { 1u8 }
+        }
+    }
+    1u8
+}
+
+/// The number in two bytes, or 0 if they are not there.
+priv fn pair_at(b: [u8], at: u64, big: bool) -> u32 {
+    if at + 2u64 > b.len { 0u32 } else if big { std.bytes.load_u16_be(b, at).to_u32() } else { std.bytes.load_u16_le(b, at).to_u32() }
+}
+
+/// Turns a picture that was taken with the camera held in that way.
+fn turned(move im: image.Image, turn: u8) -> image.Image {
+    if turn < 2u8 || turn > 8u8 { return im }
+    let w = im.w.to_u64()
+    let h = im.h.to_u64()
+    let (to_w, to_h) = if turn >= 5u8 { (h, w) } else { (w, h) }
+    let out: Vec<u8> = Vec.with_capacity_u8(im.pixels.len())
+    for y in 0u64..to_h {
+        for x in 0u64..to_w {
+            // Where the point that goes here was.
+            let (px, py) = match turn {
+                2u8 => (w - 1u64 - x, y)
+                3u8 => (w - 1u64 - x, h - 1u64 - y)
+                4u8 => (x, h - 1u64 - y)
+                5u8 => (y, x)
+                6u8 => (y, h - 1u64 - x)
+                7u8 => (w - 1u64 - y, h - 1u64 - x)
+                _ => (w - 1u64 - y, x)
+            }
+            let at = (py * w + px) * 4u64
+            out.push_bytes(im.pixels[at..at + 4u64])
+        }
+    }
+    image.Image { w: to_w.to_u32(), h: to_h.to_u32(), pixels: move out }
+}
+
+/// Puts grey squares behind what can be seen through, so that it shows whatever colour it has.
+fn over_squares(mut im: image.Image) {
+    let w = im.w.to_u64()
+    for i in 0u64..im.pixels.len() / 4u64 {
+        let a = im.pixels[i * 4u64 + 3u64].to_u32()
+        if a == 255u32 { continue }
+        let back: u32 = if ((i % w / 8u64 + i / w / 8u64) & 1u64) == 0u64 { 0x9Au32 } else { 0x86u32 }
+        for k in i * 4u64..i * 4u64 + 3u64 { im.pixels[k] = ((im.pixels[k].to_u32() * a + back * (255u32 - a) + 127u32) / 255u32).to_u8() }
+        im.pixels[i * 4u64 + 3u64] = 255u8
+    }
+}
+
+// Drawings
+
+/// Whether it is an SVG, which is a text and may begin with almost anything.
+fn is_drawing(b: [u8], name: [u8]) -> bool {
+    ends_like(name, ".svg") || std.bytes.starts_with(b, b"<svg") || std.bytes.starts_with(b, b"<?xml") && std.bytes.find(b, 0u64, b.len, "<svg") < b.len
+}
+
+/// What `svg` cannot draw. A drawing with any of this would show as something it is not.
+priv const UNDRAWN: [str; 9] = ["<style", "<text", "<image", "<mask", "<filter", "<pattern", "<clipPath", "<radialGradient", "<foreignObject"]
+
+/// Draws an SVG for `room`, or nothing if it would not come out right.
+fn drawing_of(bytes: [u8], room: (u64, u64)) -> Option<Picture> {
+    for what in UNDRAWN { if std.bytes.find(bytes, 0u64, bytes.len, what) < bytes.len { return .None } }
+    try {
+        let own = svg.probe_svg_viewport(bytes, 0u64, 0u64)?
+        let pic = Picture { image: image.Image { w: 0u32, h: 0u32, pixels: [] }, w: own.width, h: own.height, drawn: true }
+        let (w, h) = pic.size_in(room)
+        let made = svg.render(bytes, w, h)?
+        let seen = false
+        for i in 0u64..made.pixels.len() / 4u64 { if made.pixels[i * 4u64 + 3u64] != 0u8 { seen = true } }
+        // A file that is broken draws nothing, and nobody says why.
+        if !seen { return .None }
+        pic.image = image.Image { w: made.width.to_u32(), h: made.height.to_u32(), pixels: move made.pixels }
+        over_squares(mut pic.image)
+        .Some(move pic)
+    } catch { svg.Error.CanvasTooLarge { .. } | svg.Error.InvalidDimension | svg.Error.LimitExceeded => .None }
+}
+
+// Texts
+
+/// The text that some bytes are, or nothing if they are something else. `more` when there are
+/// others after them.
+fn text_in(bytes: [u8], more: bool) -> Option<str> {
+    if std.bytes.starts_with(bytes, b"\xFF\xFE") || std.bytes.starts_with(bytes, b"\xFE\xFF") { return .Some(from_utf16(bytes[2u64..bytes.len], bytes[0u64] == 0xFEu8)) }
+    let b = if std.bytes.starts_with(bytes, b"\xEF\xBB\xBF") { bytes[3u64..bytes.len] } else { bytes }
+    let odd: u64 = 0u64
+    for x in b {
+        if x == 0u8 { return .None }
+        if x < 32u8 && !(x >= 8u8 && x <= 13u8) && x != 27u8 { odd += 1u64 }
+    }
+    // A text has hardly any of these.
+    if odd * 64u64 > b.len || std.bytes.starts_with(b, b"%PDF-") { return .None }
+    // The last letter may have been cut.
+    let end = b.len
+    if more {
+        let lead = b.len
+        while lead > 0u64 && b.len - lead < 3u64 && (b[lead - 1u64] & 0xC0u8) == 0x80u8 { lead -= 1u64 }
+        if lead > 0u64 && b[lead - 1u64] >= 0xC0u8 {
+            let long: u64 = if b[lead - 1u64] >= 0xF0u8 { 4u64 } else if b[lead - 1u64] >= 0xE0u8 { 3u64 } else { 2u64 }
+            if b.len - lead + 1u64 < long { end = lead - 1u64 }
+        }
+    }
+    .Some(try { std.text.from_utf8_slice(b[0u64..end])? } catch { std.Malformed { .. } => std.text.from_windows_1252(b[0u64..end]) })
+}
+
+priv fn from_utf16(b: [u8], big: bool) -> str {
+    let out = ""
+    let i: u64 = 0u64
+    while i + 2u64 <= b.len {
+        let c = pair_at(b, i, big)
+        i += 2u64
+        if c >= 0xD800u32 && c < 0xE000u32 {
+            let low = if c < 0xDC00u32 { pair_at(b, i, big) } else { 0u32 }
+            if low >= 0xDC00u32 && low < 0xE000u32 {
+                c = 0x1_0000u32 + ((c - 0xD800u32) << 10u32) + (low - 0xDC00u32)
+                i += 2u64
+            } else { c = 0xFFFDu32 }
+        }
+        out.push_scalar(c)
+    }
+    out
+}
+
+/// Extensions and names that `syntax` has another name for. The rest it knows, or nobody does.
+priv const LANGUAGES: [(str, str); 5] = [
+    ("toml", " ini conf cfg desktop service socket timer mount properties editorconfig gitconfig lock colors theme rules ")
+    ("sh", " bashrc zshrc profile zprofile bash_profile xinitrc pkgbuild makefile dockerfile justfile ")
+    ("generic", " go java cs php lua rb zig nim dart scala groovy r jl ex exs pl pm cmake nix v glsl wgsl hlsl vert frag asm s qml ")
+    (TAGS, " html htm xhtml xml svg vue svelte xsd xsl xslt rss atom plist ui qrc ")
+    // It takes the colours in them for notes.
+    ("plain", " css scss sass less ")
+]
+/// Those made of tags, which `syntax` does not know.
+priv const TAGS: str = "tags"
+
+/// What `syntax` calls the language of a file, or nothing if it is not code.
+fn language_of(name: [u8], text: str) -> str {
+    let end = if extension(name).len > 0u64 { extension(name) } else if name.len > 1u64 && name[0u64] == '.' { name[1u64..name.len] } else { name }
+    let word = " "
+    for b in end { if b > 32u8 && b < 0x80u8 { word.push_byte(lower(b) & 127u8) } }
+    let own = word[1u64..word.len].clone()
+    if !(syntax.lang_from_name(own) is .Plain) { return own }
+    word.push(" ")
+    for (lang, names) in LANGUAGES { if std.text.contains(names, word) { return lang.clone() } }
+    // A program that another one runs says which in its first line.
+    if !std.text.starts_with(text, "#!") { return "" }
+    let first = text[0u64..std.bytes.find_byte(text, 0u64, text.len, '\n')]
+    if std.text.contains(first, "python") { "python" } else if std.text.contains(first, "node") || std.text.contains(first, "deno") || std.text.contains(first, "bun") { "js" } else { "sh" }
+}
+
+/// Splits a text in lines and says what each piece of them is.
+fn script_of(raw: str, name: [u8], more: bool) -> Script {
+    let lang = language_of(name, raw)
+    let s = Script { more, code: lang.len > 0u64 }
+    let lexer = syntax.start(lang)
+    let open = Open.Text
+    let spans: Vec<syntax.Span> = []
+    let b: [u8] = raw
+    let i: u64 = 0u64
+    while i < b.len {
+        let end = i
+        while end < b.len && b[end] != '\n' && b[end] != '\r' { end += 1u64 }
+        let from = s.text.len
+        push_line(mut s.text, raw[i..end])
+        if s.code {
+            let line = s.text[from..s.text.len]
+            if lang == TAGS { lex_tags(line, mut open, mut spans) } else { syntax.lex_line(mut lexer, line, mut spans) }
+            for p in spans { s.spans.push(p) }
+        }
+        s.ends.push(s.text.len.to_u32())
+        s.marks.push(s.spans.len().to_u32())
+        i = end + (if end + 1u64 < b.len && b[end] == '\r' && b[end + 1u64] == '\n' { 2u64 } else { 1u64 })
+    }
+    s
+}
+
+/// What a line of HTML or XML left open for the next one.
+@derive(Copy)
+priv enum Open { Text, Tag, Note, Quote { mark: u8 } }
+
+/// Does what `syntax.lex_line` does, for languages made of tags.
+priv fn lex_tags(line: str, mut open: Open, mut out: Vec<syntax.Span>) {
+    out.clear()
+    let b: [u8] = line
+    let i: u64 = 0u64
+    while i < b.len {
+        let from = i
+        let tone: syntax.Tone = .Plain
+        match open {
+            .Text => {
+                if b[i] != '<' { i = std.bytes.find_byte(b, i, b.len, '<') } else if std.bytes.starts_with(b[i..b.len], b"<!--") {
+                    open = .Note
+                    continue
+                } else {
+                    // Its name goes with it.
+                    i += 1u64
+                    while i < b.len && b[i] > 32u8 && b[i] != '>' { i += 1u64 }
+                    open = .Tag
+                    tone = .Keyword
+                }
+            }
+            .Tag => {
+                i += 1u64
+                if b[from] == '>' {
+                    open = .Text
+                    tone = .Keyword
+                } else if b[from] == '"' || b[from] == 39u8 {
+                    open = .Quote { mark: b[from] }
+                    tone = .StringLit
+                } else { while i < b.len && b[i] != '>' && b[i] != '"' && b[i] != 39u8 { i += 1u64 } }
+            }
+            .Note => {
+                tone = .Comment
+                i = std.bytes.find(b, i, b.len, "-->")
+                if i < b.len {
+                    i += 3u64
+                    open = .Text
+                }
+            }
+            .Quote { mark } => {
+                tone = .StringLit
+                i = std.bytes.find_byte(b, i, b.len, mark)
+                if i < b.len {
+                    i += 1u64
+                    open = .Tag
+                }
+            }
+        }
+        out.push(syntax.Span { start: from, end: i, tone })
+    }
+}
+
+/// Adds a line as it shows: tabs reach the next fourth letter, and what tells a terminal what to do
+/// is left out.
+priv fn push_line(mut out: str, line: str) {
+    let b: [u8] = line
+    let col: u64 = 0u64
+    let i: u64 = 0u64
+    while i < b.len {
+        let from = i
+        while i < b.len && b[i] >= 32u8 && b[i] != 127u8 {
+            if (b[i] & 0xC0u8) != 0x80u8 { col += 1u64 }
+            i += 1u64
+        }
+        out.push(line[from..i])
+        if i == b.len { return }
+        if b[i] == '\t' {
+            let gap = 4u64 - col % 4u64
+            for _k in 0u64..gap { out.push(" ") }
+            col += gap
+        } else if b[i] == 27u8 && i + 1u64 < b.len && b[i + 1u64] == '[' {
+            // Up to the letter that ends the order.
+            i += 2u64
+            while i < b.len && (b[i] < 0x40u8 || b[i] > 0x7Eu8) { i += 1u64 }
+            if i == b.len { return }
+        }
+        i += 1u64
+    }
+}
+
+pub fn Script.len(s: Script) -> u64 { s.ends.len() }
+
+/// Where line `i` starts and ends in the text.
+pub fn Script.span(s: Script, i: u64) -> (u64, u64) { (if i == 0u64 { 0u64 } else { s.ends[i - 1u64].to_u64() }, s.ends[i].to_u64()) }
+
+/// A row of a text: the line it is part of and where it begins in it.
+@derive(Copy, Eq, Show)
+pub struct Fold { line: u32, from: u32 }
+
+/// Where row `i` of these starts and ends in the text.
+pub fn Script.row(s: Script, folds: Vec<Fold>, i: u64) -> (u64, u64) {
+    let f = folds[i]
+    let (from, to) = s.span(f.line.to_u64())
+    (from + f.from.to_u64(), if i + 1u64 < folds.len() && folds[i + 1u64].line == f.line { from + folds[i + 1u64].from.to_u64() } else { to })
+}
+
+/// The rows it takes with `cols` letters in each.
+pub fn Script.folds(s: Script, cols: u64) -> Vec<Fold> {
+    let out: Vec<Fold> = Vec.with_capacity<Fold>(s.len())
+    for i in 0u64..s.len() {
+        let (start, end) = s.span(i)
+        let line = s.text[start..end]
+        let from: u64 = 0u64
+        out.push(Fold { line: i.to_u32(), from: 0u32 })
+        // There are never more letters than bytes, so most lines need no counting.
+        while line.len - from > cols {
+            let rest = line[from..line.len]
+            let to = byte_of(rest, cols)
+            if to >= rest.len { break }
+            // Between two words, unless that leaves most of the row empty.
+            if std.bytes.rfind_byte(rest[0u64..to], ' ') is .Some(gap) && gap * 3u64 > to { to = gap + 1u64 }
+            // One letter may be wider than the room there is.
+            if to == 0u64 { to = letter_at(rest, 0u64).end }
+            from += to
+            if from == line.len { break }
+            out.push(Fold { line: i.to_u32(), from: from.to_u32() })
+        }
+    }
+    out
+}

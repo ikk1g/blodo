@@ -11,6 +11,7 @@ pub const SPANISH: Texts = Texts {
 
     key_enter: "intro"
     key_shift: "mayús"
+    key_space: "espacio"
     key_delete: "supr"
 
     home: "inicio"
@@ -81,7 +82,16 @@ pub const SPANISH: Texts = Texts {
     found_best: "{0} entre {1}, se ven los {2} mejores"
     found_all: "{0} entre {1}"
 
+    no_preview: "no hay vista previa de esto"
+    no_preview_how: "intro lo abre con su programa"
+    too_large: "es demasiado grande para verlo aquí"
+    empty_file: "el archivo está vacío"
+    line: Noun { one: "línea", many: "líneas" }
+    only_start: "solo se ve el principio"
+    preview_keys: "intro: {0}   espacio: cerrar   flechas: pasar a otro"
+
     open: "abrir"
+    preview: "vista previa"
     unpack_here: "extraer aquí"
     unpack_there: "extraer en su carpeta"
     reveal: "ir a su carpeta"

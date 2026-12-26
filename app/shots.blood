@@ -24,7 +24,7 @@ priv fn settle(l: Line, mut g: Rig, mut sh: ui.Window, mut w: ui.Scene<Msg>, mut
             std.sys.Stdio.eprintln("la ventana se cerró sola")
             return
         }
-        if a.waiting || a.moving() || a.errands.len() > 0u64 || a.hunt.on && !(a.hunt.answered && a.hunt.done) { quiet = 0u64 } else { quiet += 1u64 }
+        if a.waiting || a.moving() || a.awaited() is .Some(_) || a.errands.len() > 0u64 || a.hunt.on && !(a.hunt.answered && a.hunt.done) { quiet = 0u64 } else { quiet += 1u64 }
     }
 }
 
@@ -75,11 +75,13 @@ fn take_shots() -> u8
         let one = fork { reader(l) }
         let two = fork { movers(l) }
         let three = fork { finder(l, false) }
+        let four = fork { viewer(l) }
         defer {
             l.hang_up()
             one.join_ok()
             two.join_ok()
             three.join_ok()
+            four.join_ok()
         }
         let sh = ui.Window.open(a.size.w, a.size.h, "explorer", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: .Scale1x })
         if !sh.is_open() || !load_fonts(mut sh, assets() ?? std.path.OsPath.from_str("assets")) {
@@ -179,6 +181,19 @@ fn take_shots() -> u8
         snap(l, mut g, mut sh, mut w, mut a, "busqueda-nada")
         send(sh, ui.engine.EV_KEY, 0u32, 27, 0)
         settle(l, mut g, mut sh, mut w, mut a)
+        // Looking at things with the space bar, from the first to the last.
+        send(sh, ui.engine.EV_KEY, CTRL, 108, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        write(sh, "~/Projects/web personal")
+        send(sh, ui.engine.EV_KEY, 0u32, 13, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        send(sh, ui.engine.EV_KEY, 0u32, 32, 0)
+        for name in ["carpeta", "foto", "texto", "zip", "web", "dibujo", "vacio", "transparente", "codigo", "nada"] {
+            snap(l, mut g, mut sh, mut w, mut a, "vista-$name")
+            send(sh, ui.engine.EV_KEY, 0u32, RIGHT, 0)
+        }
+        send(sh, ui.engine.EV_KEY, 0u32, 27, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
         // The settings, and the light theme in Spanish.
         send(sh, ui.engine.EV_KEY, CTRL, 44, 0)
         snap(l, mut g, mut sh, mut w, mut a, "ajustes")
@@ -214,6 +229,18 @@ fn take_shots() -> u8
         snap(l, mut g, mut sh, mut w, mut a, "blanco-filtro")
         write(sh, "zz")
         snap(l, mut g, mut sh, mut w, mut a, "blanco-nada")
+        send(sh, ui.engine.EV_KEY, 0u32, 27, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        send(sh, ui.engine.EV_KEY, CTRL, 108, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        write(sh, "~/Projects/web personal")
+        send(sh, ui.engine.EV_KEY, 0u32, 13, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        click(sh, SIDE + 100.0, row_y(1u64), 0u32)
+        send(sh, ui.engine.EV_KEY, 0u32, 32, 0)
+        snap(l, mut g, mut sh, mut w, mut a, "blanco-vista-foto")
+        for _i in 0u64..7u64 { send(sh, ui.engine.EV_KEY, 0u32, DOWN, 0) }
+        snap(l, mut g, mut sh, mut w, mut a, "blanco-vista-codigo")
     }
     0u8
 }

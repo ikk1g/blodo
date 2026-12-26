@@ -62,6 +62,7 @@ priv fn wishes(mut a: App) -> str {
                 .Weigh { .. } | .DiskBin { .. } | .Links { .. } => "servidor"
                 .Colours => "mira los colores"
                 .Keep => "escribe los ajustes"
+                .View { path: p, .. } => "mira ${p.to_str_lossy()}"
             }
             .Do { task } => match task.job {
                 .Rename { dir, from, to } => "renombra ${dir.to_str_lossy()}/${shown_name(from.view_of())} a ${shown_name(to.view_of())}"
@@ -777,11 +778,11 @@ test "the menu goes round with the arrows and skips what is off" {
     a.open_menu(100.0, 100.0)
     // With two selected there is no renaming.
     let steps = ""
-    for _i in 0u64..8u64 {
+    for _i in 0u64..9u64 {
         a.key(.Down, PLAIN_KEYS)
         if a.mode is .Menu { items, at, .. } { steps.push("${items[at].label}, ") }
     }
-    assert steps == "abrir, copiar, cortar, pegar, comprimir…, copiar la ruta, tirar a la papelera, abrir, "
+    assert steps == "abrir, vista previa, copiar, cortar, pegar, comprimir…, copiar la ruta, tirar a la papelera, abrir, "
     a.key(.Up, PLAIN_KEYS)
     a.key(.Enter, PLAIN_KEYS)
     assert wishes(mut a) == "tira /casa/a+/casa/b"
@@ -792,8 +793,9 @@ test "the menu goes round with the arrows and skips what is off" {
         assert x + MENU_W <= a.size.w
         assert y + menu_h(items) <= a.size.h
         assert item_at(items, 20.0, MENU_PAD + 3.0) == 0u64
-        assert item_at(items, 20.0, MENU_PAD + ITEM + 3.0) == NONE
-        assert item_at(items, 20.0, MENU_PAD + ITEM + MENU_GAP + 3.0) == 1u64
+        assert item_at(items, 20.0, MENU_PAD + ITEM + 3.0) == 1u64
+        assert item_at(items, 20.0, MENU_PAD + ITEM * 2.0 + 3.0) == NONE
+        assert item_at(items, 20.0, MENU_PAD + ITEM * 2.0 + MENU_GAP + 3.0) == 2u64
         assert item_at(items, -1.0, 20.0) == NONE
     }
 }
