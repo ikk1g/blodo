@@ -141,10 +141,9 @@ fn turn_of(ask: Ask) -> u64 {
 
 fn Line.write_to(l: Line, net: [u8], move ask: Ask) {
     let letter = Letter { net: bytes_of(net), ask: move ask }
-    let now = l.turn.load(.Relaxed)
     l.post.with({ mut p =>
         // Nobody waits for the older ones any more.
-        p.todo.retain({ t => turn_of(t.ask) == 0u64 || turn_of(t.ask) >= now })
+        p.todo.retain({ t => turn_of(t.ask) == 0u64 || !l.turn.past(turn_of(t.ask)) })
         let twice = false
         for t in p.todo { if letter.ask is .Weigh { .. } && t.ask is .Weigh { .. } && std.bytes.eq(t.net.view_of(), letter.net.view_of()) { twice = true } }
         if !twice { p.todo.push(letter.clone()) }
@@ -170,8 +169,10 @@ pub fn far_readers(l: Line) needs { Sys, Wake, std.os.Libc, std.tasks.Tasks, std
     let _ = l.bell.send(true)
     scope {
         let hands = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        let search: std.tasks.Task<(), std.tasks.NoError> = fork { finder(l, true) }
-        hands.push_linear(move search)
+        for i in 0u64..PANES {
+            let search: std.tasks.Task<(), std.tasks.NoError> = fork { finder(l, PANES + i) }
+            hands.push_linear(move search)
+        }
         for _i in 0u64..POSTMEN {
             let hand: std.tasks.Task<(), std.tasks.NoError> = fork { postman(l) }
             hands.push_linear(move hand)

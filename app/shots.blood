@@ -10,6 +10,7 @@ priv const CTRL: u32 = 1u32
 priv const SHIFT: u32 = 2u32
 priv const DOWN: i32 = 0xF701
 priv const RIGHT: i32 = 0xF703
+priv const TAB: i32 = 9
 priv const PAGE_DOWN: i32 = 0xF72D
 priv const RIGHT_BUTTON: u32 = 0x0001_0000u32
 priv const MIDDLE_BUTTON: u32 = 0x0002_0000u32
@@ -26,9 +27,12 @@ priv fn settle(l: Line, mut g: Rig, mut sh: ui.Window, mut w: ui.Scene<Msg>, mut
             std.sys.Stdio.eprintln("la ventana se cerró sola")
             return
         }
-        if a.pane.waiting || a.moving() || a.prints.due.len() > 0u64 || a.awaited() is .Some(_) || a.errands.len() > 0u64 || a.pane.hunt.on && !(a.pane.hunt.answered && a.pane.hunt.done) { quiet = 0u64 } else { quiet += 1u64 }
+        if unsettled(a.pane) || a.other is .Some(p) && unsettled(p) || a.moving() || a.prints.due.len() > 0u64 || a.awaited() is .Some(_) || a.errands.len() > 0u64 { quiet = 0u64 } else { quiet += 1u64 }
     }
 }
+
+/// Whether some answer for it is still to come.
+priv fn unsettled(p: Pane) -> bool { p.waiting || p.hunt.on && !(p.hunt.answered && p.hunt.done) }
 
 priv fn snap(l: Line, mut g: Rig, mut sh: ui.Window, mut w: ui.Scene<Msg>, mut a: App, name: str)
     needs { ui.WindowHost, Desktop, Sys, std.os.Libc, std.sys.Clock, std.sys.Stdio }
@@ -76,9 +80,10 @@ fn take_shots() -> u8
     scope {
         let one = fork { reader(l) }
         let two = fork { movers(l) }
-        let three = fork { finder(l, false) }
+        let three = fork { finder(l, 0u64) }
         let four = fork { viewer(l) }
         let five = fork { printer(l) }
+        let six = fork { finder(l, 1u64) }
         defer {
             l.hang_up()
             one.join_ok()
@@ -86,6 +91,7 @@ fn take_shots() -> u8
             three.join_ok()
             four.join_ok()
             five.join_ok()
+            six.join_ok()
         }
         let sh = ui.Window.open(a.size.w, a.size.h, "explorer", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: .Scale1x })
         if !sh.is_open() || !load_fonts(mut sh, assets() ?? std.path.OsPath.from_str("assets")) {
@@ -283,6 +289,39 @@ fn take_shots() -> u8
         snap(l, mut g, mut sh, mut w, mut a, "pestanas-muchas")
         for _i in 0u64..11u64 { send(sh, ui.engine.EV_KEY, CTRL, 119, 0) }
         settle(l, mut g, mut sh, mut w, mut a)
+        // Two side by side: another folder on the right, and what goes from one to the other.
+        send(sh, ui.engine.EV_KEY, CTRL, 112, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        send(sh, ui.engine.EV_KEY, CTRL, 108, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        write(sh, "~/Pictures/acuarelas")
+        send(sh, ui.engine.EV_KEY, 0u32, 13, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        let far = a.pane_x(true)
+        click(sh, SIDE + 100.0, STRIP + row_y(2u64), 0u32)
+        click(sh, far + 100.0, STRIP + row_y(1u64), 0u32)
+        click(sh, far + 100.0, STRIP + row_y(3u64), SHIFT)
+        point(sh, SIDE + 200.0, STRIP + row_y(6u64))
+        snap(l, mut g, mut sh, mut w, mut a, "paneles")
+        click(sh, far + 130.0, STRIP + row_y(2u64), RIGHT_BUTTON)
+        settle(l, mut g, mut sh, mut w, mut a)
+        point(sh, far + 200.0, STRIP + row_y(3u64))
+        snap(l, mut g, mut sh, mut w, mut a, "paneles-menu")
+        send(sh, ui.engine.EV_KEY, 0u32, 27, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        send(sh, ui.engine.EV_KEY, 0u32, TAB, 0)
+        send(sh, ui.engine.EV_KEY, CTRL, 116, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        send(sh, ui.engine.EV_KEY, 0u32, DOWN, 0)
+        send(sh, ui.engine.EV_KEY, 0u32, 0xF705, 0)
+        snap(l, mut g, mut sh, mut w, mut a, "paneles-nombre")
+        send(sh, ui.engine.EV_KEY, 0u32, 27, 0)
+        send(sh, ui.engine.EV_KEY, CTRL, 119, 0)
+        send(sh, ui.engine.EV_KEY, CTRL, 103, 0)
+        snap(l, mut g, mut sh, mut w, mut a, "paneles-cuadricula")
+        send(sh, ui.engine.EV_KEY, CTRL, 103, 0)
+        send(sh, ui.engine.EV_KEY, CTRL, 112, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
         // Two favourites, and the menu of one.
         send(sh, ui.engine.EV_KEY, CTRL, 108, 0)
         settle(l, mut g, mut sh, mut w, mut a)
@@ -305,6 +344,11 @@ fn take_shots() -> u8
         send(sh, ui.engine.EV_KEY, CTRL, 100, 0)
         settle(l, mut g, mut sh, mut w, mut a)
         click(sh, 60.0, BAR + 26.0, 0u32)
+        settle(l, mut g, mut sh, mut w, mut a)
+        // What each key does.
+        send(sh, ui.engine.EV_KEY, 0u32, 0xF704, 0)
+        snap(l, mut g, mut sh, mut w, mut a, "teclas")
+        send(sh, ui.engine.EV_KEY, 0u32, 27, 0)
         settle(l, mut g, mut sh, mut w, mut a)
         // The settings, and the light theme in Spanish.
         send(sh, ui.engine.EV_KEY, CTRL, 44, 0)
@@ -352,15 +396,19 @@ fn take_shots() -> u8
         send(sh, ui.engine.EV_KEY, 0u32, 27, 0)
         settle(l, mut g, mut sh, mut w, mut a)
         // From the foot, with another word there now.
-        click(sh, a.size.w - 160.0, a.size.h - 15.0, 0u32)
+        click(sh, a.size.w - 190.0, a.size.h - 15.0, 0u32)
         send(sh, ui.engine.EV_KEY, 0u32, DOWN, 0)
         snap(l, mut g, mut sh, mut w, mut a, "blanco-cuadricula")
         send(sh, ui.engine.EV_KEY, CTRL, 103, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        send(sh, ui.engine.EV_KEY, CTRL, 112, 0)
         settle(l, mut g, mut sh, mut w, mut a)
         send(sh, ui.engine.EV_KEY, CTRL, 108, 0)
         settle(l, mut g, mut sh, mut w, mut a)
         write(sh, "~/Projects/web personal")
         send(sh, ui.engine.EV_KEY, 0u32, 13, 0)
+        snap(l, mut g, mut sh, mut w, mut a, "blanco-paneles")
+        send(sh, ui.engine.EV_KEY, CTRL, 112, 0)
         settle(l, mut g, mut sh, mut w, mut a)
         click(sh, SIDE + 100.0, row_y(1u64), 0u32)
         send(sh, ui.engine.EV_KEY, 0u32, 32, 0)

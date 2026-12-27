@@ -112,8 +112,8 @@ test "a picture is asked for once, and again when its file changes" {
     a.want_prints()
     assert due(a) == "c.png" && wishes(mut a) == ""
     uploaded(mut a)
-    assert a.shot_of(0u64) is .Some(s) && s.w == 20u64 && s.h == 10u64
-    assert a.shot_of(1u64) is .None && a.shot_of(2u64) is .None
+    assert a.shot_of(a.pane.page, 0u64) is .Some(s) && s.w == 20u64 && s.h == 10u64
+    assert a.shot_of(a.pane.page, 1u64) is .None && a.shot_of(a.pane.page, 2u64) is .None
     assert deliver(mut a, 5u32, 5u32) == "c.png"
     a.want_prints()
     assert wishes(mut a) == ""
@@ -122,7 +122,7 @@ test "a picture is asked for once, and again when its file changes" {
     a.pane.page.list.meta[0u64].mtime = 99
     a.want_prints()
     assert wishes(mut a) == "fotos de /casa/a.png"
-    assert a.shot_of(0u64) is .Some(_)
+    assert a.shot_of(a.pane.page, 0u64) is .Some(_)
     assert deliver(mut a, 30u32, 10u32) == "a.png"
     // The one of before goes out of the graphics card.
     assert a.prints.gone.len() == 1u64
@@ -131,7 +131,7 @@ test "a picture is asked for once, and again when its file changes" {
     a.pane.page.list.meta[0u64].size = 7_777u64
     a.want_prints()
     assert deliver(mut a, 0u32, 0u32) == "a.png"
-    assert a.prints.held == 100u64 && a.shot_of(0u64) is .None
+    assert a.prints.held == 100u64 && a.shot_of(a.pane.page, 0u64) is .None
     a.want_prints()
     assert a.prints.due.len() == 0u64
 }
@@ -166,8 +166,8 @@ test "the oldest pictures are let go when there are too many" {
     assert a.prints.held == a.prints.made.len() * 4u64
     // Those of the end are there and those of the beginning are not.
     uploaded(mut a)
-    assert a.shot_of(a.pane.rows[1_990u64].to_u64()) is .Some(_)
-    assert a.shot_of(a.pane.rows[0u64].to_u64()) is .None
+    assert a.shot_of(a.pane.page, a.pane.rows[1_990u64].to_u64()) is .Some(_)
+    assert a.shot_of(a.pane.page, a.pane.rows[0u64].to_u64()) is .None
 
     // By what they take, too.
     let b = hung(photos(300u64))
@@ -183,10 +183,10 @@ test "the oldest pictures are let go when there are too many" {
 test "those on screen stay, however many they are" {
     // A very large screen, where more fit than are usually kept.
     let a = laid(photos(3_000u64))
-    let _ = a.resize(ui.Size { w: 7_680.0, h: 4_320.0 })
+    let _ = a.resize(ui.Size { w: 5_120.0, h: 2_880.0 })
     a.want_prints()
     let all = a.prints.due.len()
-    assert all > PRINTS_MOST
+    assert all > PRINTS_MOST && all < WANTED_MOST
     while a.prints.due.len() > 0u64 {
         // They do not come all at once.
         a.now += 3u64 * MS
@@ -197,6 +197,37 @@ test "those on screen stay, however many they are" {
     a.want_prints()
     assert wishes(mut a) == ""
     assert a.prints.made.len() == all
+}
+
+test "no more are wanted than there is room for in the graphics card" {
+    // On the largest screens there would be, counting those a little further on.
+    let a = laid(photos(9_000u64))
+    let _ = a.resize(ui.Size { w: 7_680.0, h: 4_320.0 })
+    a.pick_only(4_000u64)
+    a.reveal(4_000u64)
+    a.want_prints()
+    let (first, _) = a.in_sight()
+    assert first > 0u64 && a.prints.due.len() == WANTED_MOST
+    assert shown_name(leaf(a.prints.due[0u64].path)) == "f$first.png"
+    while a.prints.due.len() > 0u64 { let _ = deliver(mut a, 1u32, 1u32) }
+    assert a.prints.made.len() == WANTED_MOST
+    // Nor when all of them are others.
+    a.now += 10u64 * MS
+    a.pane.scroll = a.furthest()
+    a.want_prints()
+    while a.prints.due.len() > 0u64 {
+        let _ = deliver(mut a, 1u32, 1u32)
+        assert a.prints.made.len() <= WANTED_MOST
+    }
+
+    // With two panes neither takes the room of the other.
+    a.take(.Split)
+    a.prints = Prints {}
+    a.want_prints()
+    let there = if a.other is .Some(p) { a.sight_of(p).0 } else { 0u64 }
+    assert a.prints.due.len() == WANTED_MOST && there > 0u64
+    assert shown_name(leaf(a.prints.due[0u64].path)) == "f0.png"
+    assert shown_name(leaf(a.prints.due[WANTED_MOST / 2u64].path)) == "f$there.png"
 }
 
 test "one that is wanted again while it was being left is made" {

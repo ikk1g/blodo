@@ -35,6 +35,7 @@ T=40 tools/tests/nest.sh tools/tests/nest_use.py
 | `nest_cuadricula.py [SCALE]` | Grid view: thumbnails drawn dot for dot, keyboard and mouse, bounded memory over thousands of photos, and the view surviving a restart |
 | `nest_fuera.py [SCALE]` | External previewers (PDF, video, audio covers, archives) and zero orphan processes on fast navigation/close (requires `gs`, `ffmpeg`, `7z`) |
 | `nest_pestanas.py` | Tabs: shortcuts, mouse, per-tab state, switching speed on huge folders, session restore |
+| `nest_paneles.py` | Two panes: opening, closing, focus with Tab and mouse, wheel under the pointer, copying and moving across, two huge folders, session restore |
 | `nest_favoritos.py` | Sidebar favorites: add, open, remove, multi-window concurrency, and sidebar scrolling |
 | `nest_find.py DIR` | Recursive subfolder search |
 | `nest_muchas.py N` | Visiting N folders without leaking file descriptors, inotify watches, or memory |

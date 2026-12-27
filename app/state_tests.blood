@@ -55,7 +55,7 @@ priv fn wishes(mut a: App) -> str {
             .Ask { what } => match what {
                 .Folder { path: p, .. } => "lee ${p.to_str_lossy()}"
                 .Bin { .. } => "lee la papelera"
-                .Ahead { path: p } => "adelanta ${p.to_str_lossy()}"
+                .Ahead { path: p, .. } => "adelanta ${p.to_str_lossy()}"
                 .Drives => "discos"
                 .Open { path: p } => "abre ${p.to_str_lossy()}"
                 .Terminal { path: p } => "terminal ${p.to_str_lossy()}"
@@ -85,7 +85,7 @@ priv fn wishes(mut a: App) -> str {
             .Stop { .. } => "para"
             .Seek { seek } => "busca '${seek.query}' en ${seek.root.to_str_lossy()}${if seek.fresh { " otra vez" } else { "" }}"
             .Look { at, .. } => "detalles de ${at.len()} hallados"
-            .Rest => "deja de buscar"
+            .Rest { .. } => "deja de buscar"
             .Print { models } => "fotos de ${paths_text(Vec.from_fn<std.path.OsPath>(models.len(), { i => models[i].path.clone() }))}"
             .Keep { change } => "ajusta ${change.key}${if change.word is .Some(on) { if on { " +" } else { " -" } } else { "" }} = ${change.value}"
         })

@@ -24,7 +24,9 @@ pub struct Hunt {
 }
 
 /// Whether the list holds what a search found, and not the folder itself. Its names are paths then.
-pub fn App.finds(a: App) -> bool { a.pane.hunt.under is .Some(_) }
+pub fn App.finds(a: App) -> bool { a.pane.finds() }
+
+pub fn Pane.finds(p: Pane) -> bool { p.hunt.under is .Some(_) }
 
 /// Whether the filter says anything to look for.
 priv fn App.has_words(a: App) -> bool { !Words.of(a.pane.query.value).is_empty() }
@@ -88,7 +90,7 @@ fn App.forget_hunt(mut a: App) {
     if !a.pane.hunt.on { return }
     a.pane.hunt = Hunt {}
     a.pane.quest += 1u64
-    a.wants.push(.Rest)
+    a.wants.push(.Rest { quest: a.pane.quest })
 }
 
 /// Shows what a search has found. True if the window has to be drawn again.

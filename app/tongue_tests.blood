@@ -57,9 +57,38 @@ test "every language has twelve months and buttons that fit" {
         assert n == 12u64
         // Those that have the same room whatever they say.
         for text in [t.cancel.clone(), t.erase_yes.clone(), t.pack_yes.clone(), t.batch_yes.clone()] { assert letters(text) <= 10u64 }
-        let a = App.new(std.path.OsPath.from_str("/casa"), std.path.OsPath.from_str("/casa/Trash"))
+    }
+}
+
+test "the words of every menu leave room for their keys" {
+    for s in TONGUES {
+        let a = opened(["docs/", "nota.zip"])
         a.speak(s.tongue)
-        for it in a.menu_items() { assert letters(it.label).to_f32() * ADVANCE + letters(it.keys).to_f32() * ADVANCE_SMALL + 50.0 < MENU_W }
+        let menus: Vec<Vec<Item>> = [a.menu_items()]
+        // With two panes there is more to do with a folder, an archive and both.
+        a.take(.Split)
+        answer(mut a, "/casa", ["docs/", "nota.zip"], 1)
+        for row in 0u64..2u64 {
+            a.pick_only(row)
+            menus.push(a.menu_items())
+        }
+        a.pick_all()
+        menus.push(a.menu_items())
+        a.act(.Like)
+        a.pick_only(0u64)
+        menus.push(a.menu_items())
+        // What a search found, and the trash.
+        a.type_in("nota")
+        a.dig()
+        for name in ["docs/nota/", "docs/nota.zip"] {
+            assert found_now(mut a, [name.clone()], true)
+            menus.push(a.menu_items())
+        }
+        a.go(std.path.OsPath.new())
+        answer(mut a, "", ["nota"], 4)
+        a.pick_all()
+        menus.push(a.menu_items())
+        for items in menus { for it in items { assert letters(it.label).to_f32() * ADVANCE + letters(it.keys).to_f32() * ADVANCE_SMALL + 50.0 < MENU_W } }
     }
 }
 

@@ -38,6 +38,8 @@ with a backslash to search for it literally, e.g. `\ext:pdf`.
 | Alt+←, Alt+→, Alt+↑ | Back, forward, parent folder |
 | Ctrl+L, Ctrl+H | Edit path, show or hide hidden files |
 | Ctrl+G | Switch between the list and the [grid](#grid-view) (also under **grid** in the footer) |
+| Ctrl+P, Tab | Open or close a [second pane](#two-panes), go to the other pane |
+| Shift+F5, Shift+F6 | Copy or move the selection to the folder in the other pane |
 | Enter, Esc | Open selection, clear filter, or cancel |
 | Space | Quick Look preview of the selection when the filter is empty |
 | Ctrl+Space, Shift+↑ / ↓, Ctrl+A | Toggle selection, extend selection, select all |
@@ -57,6 +59,19 @@ Thumbnails are made for what is on screen and a little beyond, and stay in memor
 nothing is written to disk, and files on network mounts are not opened for this. Videos
 and song covers need `ffmpeg`, and PDFs need `pdftoppm` and `pdfinfo` in `PATH`; without
 them those files keep their icon.
+
+### Two panes
+
+**Ctrl+P** opens the current folder again on the right, to work on two places side by
+side. Pressed again, it closes the pane that does not have the focus. **Tab** or a click
+moves the focus, which the red line on a tab marks; the toolbar and the shortcuts act on
+that pane. Each one has its own tabs, history, filter, and search, while the sort order,
+hidden files, and grid view apply to both.
+
+**Shift+F5** copies the selection to the folder in the other pane, and **Shift+F6** moves
+it there. Both are in the context menu as well, and **Ctrl+Z** undoes them. Closing the
+last tab of a pane closes the pane, and **Ctrl+Shift+T** brings its tabs back in the one
+that is left. When Explorer is set to start where you left off, both panes come back.
 
 ### Bulk rename
 

@@ -101,6 +101,8 @@ pub const SPANISH: Texts = Texts {
     copy: "copiar"
     cut: "cortar"
     paste: "pegar"
+    copy_over: "copiar al otro lado"
+    move_over: "mover al otro lado"
     rename: "cambiar el nombre"
     rename_many: "cambiar nombres…"
     pack: "comprimir…"
@@ -271,7 +273,7 @@ pub const SPANISH: Texts = Texts {
     no_fonts: "faltan las letras: la carpeta assets tiene que estar junto al programa"
 }
 
-pub const SPANISH_KEYS: [str; 46] = [
+pub const SPANISH_KEYS: [str; 49] = [
     "moverse"
     "intro = abrir"
     "alt ← = volver"
@@ -313,6 +315,9 @@ pub const SPANISH_KEYS: [str; 46] = [
     "ctrl a = todo"
     "la ventana"
     "ctrl g = en lista o en cuadrícula"
+    "ctrl p = uno o dos paneles"
+    "tab = el otro panel"
+    "mayús f5, f6 = copiar o mover allí"
     "f4 = un terminal aquí"
     "f5 = leer otra vez la carpeta"
     "f10 = el menú"

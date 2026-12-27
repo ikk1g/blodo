@@ -14,9 +14,6 @@ pub const TILE_H: f32 = 168.0
 priv const GRID_PAD: f32 = 10.0
 priv const THUMB_ROOM: f32 = 14.0
 
-/// How wide the list is.
-pub fn App.list_w(a: App) -> f32 { a.size.w - a.side() }
-
 pub fn App.plan(a: App) -> Plan {
     let w = a.list_w()
     if !a.settings.grid { return Plan { across: 1u64, left: 0.0, top: 0.0, w, h: ROW, gap: 0.0 } }
@@ -52,13 +49,16 @@ priv fn Plan.hits(p: Plan, x: f32, y: f64) -> bool {
 }
 
 /// The row under a point of the list, or `NONE`.
-pub fn App.row_at(a: App, x: f32, y: f32) -> u64 {
+pub fn App.row_at(a: App, x: f32, y: f32) -> u64 { a.row_in(a.pane, x, y) }
+
+/// The same in the list of a pane.
+fn App.row_in(a: App, of: Pane, x: f32, y: f32) -> u64 {
     let p = a.plan()
-    let down = a.pane.scroll + y.to_f64()
+    let down = of.scroll + y.to_f64()
     if y < 0.0 || !p.hits(x, down) { return NONE }
     let (line, col) = p.near(x, down)
     let row = line * p.across + col
-    if row < a.pane.rows.len() { row } else { NONE }
+    if row < of.rows.len() { row } else { NONE }
 }
 
 /// The row nearest to a point, which may be out of the list. There has to be some.
@@ -69,10 +69,13 @@ fn App.row_near(a: App, x: f32, y: f32) -> u64 {
 }
 
 /// The rows that show, at least in part: the first, and the one after the last.
-fn App.in_sight(a: App) -> (u64, u64) {
+fn App.in_sight(a: App) -> (u64, u64) { a.sight_of(a.pane) }
+
+/// The same in the list of a pane.
+fn App.sight_of(a: App, of: Pane) -> (u64, u64) {
     let p = a.plan()
-    let n = a.pane.rows.len()
-    let line = (std.num.max(a.pane.scroll - p.top.to_f64(), 0.0) / p.h.to_f64()).to_u64()
+    let n = of.rows.len()
+    let line = (std.num.max(of.scroll - p.top.to_f64(), 0.0) / p.h.to_f64()).to_u64()
     (std.num.min(line * p.across, n), std.num.min((line + (a.list_h() / p.h).to_u64() + 2u64) * p.across, n))
 }
 
@@ -83,13 +86,34 @@ pub fn App.show_as(mut a: App, grid: bool) {
     a.keep_place({ mut a => a.settings.grid = grid })
 }
 
-/// Changes how the entries are laid out without losing the place: the row where the user is stays
-/// where it was, or if it does not show the first one that does.
+/// Changes how the entries are laid out without losing the place in either pane.
 fn App.keep_place(mut a: App, change: (mut App) -> ()) {
+    let here = a.place_kept()
+    let there = here
+    if a.two() {
+        let stance = a.lean_over()
+        there = a.place_kept()
+        a.sit_back(move stance)
+    }
+    change(mut a)
+    a.keep(here)
+    if a.two() {
+        let stance = a.lean_over()
+        a.keep(there)
+        a.sit_back(move stance)
+    }
+}
+
+/// The row where the user is, or if it does not show the first one that does, and how far down it is.
+fn App.place_kept(a: App) -> (u64, f64) {
     let (first, last) = a.in_sight()
     let row = if a.pane.cursor != NONE && a.pane.cursor >= first && a.pane.cursor < last { a.pane.cursor } else { first }
-    let y = a.plan().down(row) - a.pane.scroll
-    change(mut a)
+    (row, a.plan().down(row) - a.pane.scroll)
+}
+
+/// Puts a row that far down again, now that they are laid out in another way.
+fn App.keep(mut a: App, place: (u64, f64)) {
+    let (row, y) = place
     a.pane.scroll = a.plan().down(row) - y
     a.pane.goal = a.pane.scroll
     a.clamp()
@@ -148,25 +172,24 @@ fn App.name_box(a: App, row: u64) -> ui.Rect {
     ui.Rect.new(std.num.max(std.num.min((b.x + (b.w - w) / 2.0).round(), a.list_w() - w - 8.0), 8.0), b.y + NAME_Y - 6.0, w, 28.0)
 }
 
-priv fn tiles(a: App, look: Look, mut v: ui.View<Msg>) {
+priv fn tiles(a: App, of: Pane, writing: u64, look: Look, mut v: ui.View<Msg>) {
     let p = a.plan()
-    let (first, last) = a.in_sight()
-    let words = Words.of(a.pane.query.value)
-    let writing = if a.mode is .Rename { entry } { entry } else { NONE }
-    let found = a.finds()
+    let (first, last) = a.sight_of(of)
+    let words = Words.of(of.query.value)
+    let found = of.finds()
     let room = ((p.w - NAME_PAD * 2.0) / ADVANCE_SMALL).to_u64()
     for r in first..last {
-        let e = a.pane.rows[r].to_u64()
-        let m = a.pane.page.list.meta[e]
-        let whole = a.pane.page.list.name(e)
+        let e = of.rows[r].to_u64()
+        let m = of.page.list.meta[e]
+        let whole = of.page.list.name(e)
         let raw = if found { last_part(whole) } else { whole }
-        let b = p.at(r, a.pane.scroll)
-        let on = a.pane.picked[e]
-        let faint = a.pane.faded[e] || (m.flags & IS_HIDDEN) != 0u8
-        if on || r == a.pane.over {
+        let b = p.at(r, of.scroll)
+        let on = of.picked[e]
+        let faint = of.faded[e] || (m.flags & IS_HIDDEN) != 0u8
+        if on || r == of.over {
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(b.x + p.gap / 2.0, b.y + p.gap / 2.0, b.w - p.gap, b.h - p.gap), fill: if on { look.wash } else { look.hover }, radius: 3.0 })
         }
-        if a.shot_of(e) is .None { shape(look, raw, m.flags, on, faint, ui.Rect.new(b.x, b.y + SHOT_Y, b.w, SHOT_H), mut v) }
+        if a.shot_of(of.page, e) is .None { shape(look, raw, m.flags, on, faint, ui.Rect.new(b.x, b.y + SHOT_Y, b.w, SHOT_H), mut v) }
         if e == writing { continue }
 
         // The folder of a result goes under its name.
@@ -179,8 +202,8 @@ priv fn tiles(a: App, look: Look, mut v: ui.View<Msg>) {
         let both = under.len > 0u64 && !sought
         let wide = if both { std.num.max(top_w, under_w) } else { top_w }
         let mark = ui.Rect.new((b.x + (b.w - wide) / 2.0).round() - 8.0, b.y + NAME_Y - 3.0, wide + 16.0, NAME_LINE * (if both { 2.0 } else { 1.0 }) + 6.0)
-        if on { paint_stamp(mut v, mark, look.blood, seed_of(raw)) }
-        else if r == a.pane.cursor { let _ = v.paint_rect(ui.PaintRect { at: mark, fill: ui.Color.clear(), border_w: 1.0, border_color: look.edge, radius: 2.0 }) }
+        if on { paint_stamp(mut v, mark, look.stamp, seed_of(raw)) }
+        else if r == of.cursor { let _ = v.paint_rect(ui.PaintRect { at: mark, fill: ui.Color.clear(), border_w: 1.0, border_color: look.edge, radius: 2.0 }) }
         for line in 0u64..2u64 {
             let text = if line == 0u64 { top.clone() } else { under.clone() }
             let w = if line == 0u64 { top_w } else { under_w }
@@ -202,27 +225,30 @@ priv fn tiles(a: App, look: Look, mut v: ui.View<Msg>) {
 
 /// The small pictures there are of what shows, each in the middle of its room. They are as large as
 /// they were made, dot by dot, unless the box is narrower.
-priv fn pictures(a: App, mut v: ui.View<Msg>) {
+priv fn pictures(a: App, of: Pane, right: bool, mut v: ui.View<Msg>) {
     let p = a.plan()
     let d = a.lens.density
-    let pale = v.style(ui.Style { opacity: 0.45 })
-    let (first, last) = a.in_sight()
+    let mine = right == a.right
+    let plain = if mine { ui.StyleId.none() } else { v.style(ui.Style { opacity: 0.7 }) }
+    let pale = v.style(ui.Style { opacity: if mine { 0.45 } else { 0.3 } })
+    let left = a.pane_x(right)
+    let (first, last) = a.sight_of(of)
     for r in first..last {
-        let e = a.pane.rows[r].to_u64()
-        let .Some(shot) = a.shot_of(e) else { continue }
-        let b = p.at(r, a.pane.scroll)
+        let e = of.rows[r].to_u64()
+        let .Some(shot) = a.shot_of(of.page, e) else { continue }
+        let b = p.at(r, of.scroll)
         let w = shot.w.to_f32() / d
         let h = shot.h.to_f32() / d
         let part = std.num.min((b.w - NAME_PAD * 2.0) / w, 1.0)
         w *= part
         h *= part
-        let x = on_dot(a.side() + b.x + (b.w - w) / 2.0, d) - a.side()
+        let x = on_dot(left + b.x + (b.w - w) / 2.0, d) - left
         let y = on_dot(a.list_y() + b.y + SHOT_Y + (SHOT_H - h) / 2.0, d) - a.list_y()
         if y + h <= 0.0 { continue }
-        let faint = !a.pane.picked[e] && (a.pane.faded[e] || (a.pane.page.list.meta[e].flags & IS_HIDDEN) != 0u8)
+        let faint = !of.picked[e] && (of.faded[e] || (of.page.list.meta[e].flags & IS_HIDDEN) != 0u8)
         // Held by its bottom edge, so that it can stick out at the top: no box starts above the list.
         v.col_at("shot", r, ui.Box { h: .Fixed { pt: y + h }, justify: .End, pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-            v.image_styled("picture", ui.Size { w, h }, shot.id, if faint { pale } else { ui.StyleId.none() })
+            v.image_styled("picture", ui.Size { w, h }, shot.id, if faint { pale } else { plain })
         }
     }
 }

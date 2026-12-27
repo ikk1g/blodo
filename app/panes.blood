@@ -1,0 +1,191 @@
+/// Two folders side by side, each with its own tabs. The one with the focus is the `pane` that the rest
+/// of the program works on. What has to be done to the other is done with the two changed over.
+namespace explorer
+
+pub fn App.two(a: App) -> bool { a.other is .Some(_) }
+
+/// Changes them over. Where each one is on screen stays the same.
+fn App.trade(mut a: App) {
+    let .Some(there) = a.other.take() else { return }
+    a.other = .Some(std.mem.replace(mut a.pane, move there))
+    a.right = !a.right
+}
+
+/// What the user is in the middle of, which belongs to the pane with the focus.
+struct Stance { mode: Mode, focus: Focus, drag: Drag, tap: u64 }
+
+/// Turns for a moment to the pane without the focus. `sit_back` ends it.
+fn App.lean_over(mut a: App) -> Stance {
+    let stance = Stance { mode: std.mem.replace(mut a.mode, .Browse), focus: a.focus, drag: a.drag, tap: a.tap }
+    a.drag = .None
+    a.tap = NONE
+    a.trade()
+    stance
+}
+
+fn App.sit_back(mut a: App, move stance: Stance) {
+    let Stance { mode, focus, drag, tap } = move stance
+    a.trade()
+    a.mode = move mode
+    a.focus = focus
+    a.drag = drag
+    a.tap = tap
+}
+
+/// Does something to each pane there is, the one with the focus first.
+fn App.in_both(mut a: App, act: (mut App) -> ()) {
+    act(mut a)
+    if !a.two() { return }
+    let stance = a.lean_over()
+    act(mut a)
+    a.sit_back(move stance)
+}
+
+/// The number of the newest question about a folder and of the newest search, for each of the two. Of one
+/// that was closed they say that nobody waits for its answers.
+pub fn App.numbers(a: App) -> [(u64, u64); 2] { [(a.pane.turn, a.pane.quest), if a.other is .Some(p) { (p.turn, p.quest) } else { (a.spare_turn, a.spare_quest) }] }
+
+/// Whether some folder that is to be shown is on its way.
+pub fn App.going(a: App) -> bool { a.pane.trip is .Some(_) || a.other is .Some(p) && p.trip is .Some(_) }
+
+// Opening, closing and going from one to the other
+
+/// A pane for some folder, which has asked for nothing yet.
+fn App.empty_pane(a: App, path: std.path.OsPath) -> Pane { Pane { turn: a.spare_turn, quest: a.spare_quest, ..Pane.at(path) } }
+
+/// Opens another pane on the right with the folder on screen, or with the one on its way, and goes to it.
+/// If there are two, closes the one without the focus.
+pub fn App.split(mut a: App) {
+    let _ = a.done_writing()
+    if a.two() {
+        a.close_other()
+        return
+    }
+    let path = if a.pane.trip is .Some(t) { t.path.clone() } else { a.pane.page.path.clone() }
+    let next = a.empty_pane(path)
+    let place = a.place_kept()
+    a.other = .Some(move next)
+    a.keep(place)
+    a.cross()
+    a.travel(Trip { path })
+}
+
+/// Closes the pane without the focus. Its tabs can be opened again in the one that stays.
+fn App.close_other(mut a: App) {
+    if !a.two() { return }
+    let stance = a.lean_over()
+    a.put_away()
+    a.sit_back(move stance)
+    let place = a.place_kept()
+    let .Some(gone) = a.other.take() else { return }
+    a.right = false
+    a.spare_turn = gone.turn + 1u64
+    a.spare_quest = gone.quest + 1u64
+    for t in gone.shut { a.shut_tab(t.clone()) }
+    // The one that was on screen is the first to come back.
+    for i in 0u64..gone.tabs.len() { if i != gone.tab { a.shut_tab(gone.tabs[i].clone()) } }
+    a.shut_tab(gone.tabs[gone.tab].clone())
+    a.keep(place)
+    a.drag = .None
+    a.focus = .List
+    a.retire(gone.watch)
+}
+
+/// Goes to the other pane, if there are two. Tells whether a name was being written, which is being done
+/// with it.
+pub fn App.cross(mut a: App) -> bool {
+    if !a.two() { return false }
+    let naming = a.done_writing()
+    a.drag = .None
+    a.tap = NONE
+    a.pane.over = NONE
+    // Who has left does not want to write the name of what was being made.
+    a.pane.rename_next = false
+    a.trade()
+    naming
+}
+
+/// Takes what happens in the pane on one side. Doing something there gives it the focus, and only
+/// looking does not.
+fn App.take_at(mut a: App, right: bool, move msg: Msg) {
+    if right == a.right {
+        a.take(move msg)
+        return
+    }
+    // It may have been closed just now.
+    if !a.two() { return }
+    match msg {
+        .Hover { .. } | .Wheel { .. } => {
+            let stance = a.lean_over()
+            a.take(move msg)
+            a.sit_back(move stance)
+        }
+        // The focus left while the button was held.
+        .DragTo { .. } | .Release { .. } => ()
+        _ => {
+            let naming = a.cross()
+            a.take(move msg)
+            // Who presses elsewhere to be done with a name does not want what is there.
+            if naming { a.tap = NONE }
+        }
+    }
+}
+
+// From one to the other
+
+/// The folder of the other pane, if what is selected here can go there.
+pub fn App.across(a: App) -> Option<std.path.OsPath> {
+    let .Some(p) = a.other else { return .None }
+    if a.in_bin() || p.in_bin() || !p.opened || p.trip is .Some(_) { return .None }
+    // What was found may be deeper in the same folder.
+    if p.page.path == a.pane.page.path && !a.finds() { .None } else { .Some(p.page.path.clone()) }
+}
+
+/// Copies or moves what is selected to the folder of the other pane.
+fn App.send_over(mut a: App, copy: bool) {
+    let .Some(into) = a.across() else { return }
+    if a.pane.count == 0u64 { return }
+    // What is put there shows in the folder, not among what was found in it.
+    let stance = a.lean_over()
+    a.stop_hunt(false)
+    a.sit_back(move stance)
+    a.start(.Put { from: a.pick_paths(), into, copy }, Errand {})
+}
+
+// Where they are
+
+/// How wide the list of each is. Between the two there is a line.
+pub fn App.list_w(a: App) -> f32 {
+    let w = a.size.w - a.side()
+    if a.two() { ((w - 1.0) / 2.0).floor() } else { w }
+}
+
+/// Where the one on some side starts in the window.
+fn App.pane_x(a: App, right: bool) -> f32 { if right { a.size.w - a.list_w() } else { a.side() } }
+
+/// Where the list with the focus starts in the window.
+pub fn App.list_x(a: App) -> f32 { a.pane_x(a.right) }
+
+/// Both of them, or the only one.
+priv fn halves(a: App, look: Look, mut v: ui.View<Msg>) {
+    let .Some(there) = a.other else {
+        v.col("main", ui.Box { h: .Fill }) { mut v => half(a, a.pane, false, look, mut v) }
+        return
+    }
+    let w = a.list_w()
+    let rest = a.look().at_rest()
+    v.col("main", ui.Box { w: .Fixed { pt: w }, h: .Fill }) { mut v => half(a, if a.right { there } else { a.pane }, false, if a.right { rest } else { look }, mut v) }
+    let line = a.pane_x(true) - a.side() - w
+    v.stack("line", ui.Box { w: .Fixed { pt: line }, h: .Fill }) { mut v => block(mut v, 0.0, 0.0, line, a.size.h, look.line) }
+    v.col("beside", ui.Box { w: .Fixed { pt: w }, h: .Fill }) { mut v => half(a, if a.right { a.pane } else { there }, true, if a.right { look } else { rest }, mut v) }
+}
+
+/// The pane on one side: its tabs, the names of the columns and the list.
+priv fn half(a: App, p: Pane, right: bool, look: Look, mut v: ui.View<Msg>) {
+    if a.strip() > 0.0 { tab_strip(a, p, right, look, mut v) }
+    heads(a, p, right, look, mut v)
+    v.stack("clip", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v => list(a, p, right, look, mut v) }
+}
+
+/// What the pane on some side sends. With two of them it says which one it was.
+fn App.from(a: App, right: bool, move msg: Msg) -> Msg { if a.two() { .At { right, msg: move msg } } else { move msg } }

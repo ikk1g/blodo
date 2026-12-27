@@ -2,7 +2,7 @@ namespace explorer
 
 /// The names of the tabs, with the one on screen in brackets.
 priv fn strip_of(a: App) -> str {
-    let names = a.tab_names()
+    let names = a.tab_names(a.pane)
     let out = ""
     for i in 0u64..names.len() {
         if i > 0u64 { out.push(", ") }
@@ -336,7 +336,7 @@ test "the tabs of last time open again" {
     let a = two_tabs()
     a.open_behind(path("/x y/%"))
     a.open_behind(std.path.OsPath.new())
-    let kept = with_value(with_value("", "tabs", a.tab_addresses()).view_of(), "folder", address_of(a.pane.page.path))
+    let kept = with_value(with_value("", "tabs", a.pane.tab_addresses()).view_of(), "folder", address_of(a.pane.page.path))
     assert shown_name(kept.view_of()) == "tabs = file:///casa file:///casa/docs file:///x%20y/%25\nfolder = file:///casa/docs\n"
     let b = start(shown_name(kept.view_of()))
     assert b.pane.tabs.len() == 3u64 && b.pane.tab == 1u64 && wishes(mut b) == "lee /casa/docs"

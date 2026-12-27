@@ -15,6 +15,9 @@ pub struct Settings {
     folder: std.path.OsPath = std.path.OsPath.new()
     /// The folders of all the tabs there were, with that one among them.
     tabs: Vec<std.path.OsPath> = []
+    /// The same of the pane on the right, if there was one.
+    beside: std.path.OsPath = std.path.OsPath.new()
+    beside_tabs: Vec<std.path.OsPath> = []
     /// The user's favourites, for the side bar.
     places: Vec<std.path.OsPath> = []
     /// One click opens, instead of two.
@@ -106,9 +109,18 @@ pub fn settings_in(text: [u8]) -> Settings {
     }
     if value_in(text, "", "view") is .Some(said) { s.grid = std.bytes.eq(said, view_word(true)) }
     if value_in(text, "", "folder") is .Some(said) && folder_at(said) is .Some(path) { s.folder = path }
-    for w in words_of(value_in(text, "", "tabs") ?? "") { if folder_at(w.view_of()) is .Some(path) { s.tabs.push(path) } }
-    for w in words_of(value_in(text, "", "places") ?? "") { if folder_at(w.view_of()) is .Some(path) { s.places.push(path) } }
+    if value_in(text, "", "beside") is .Some(said) && folder_at(said) is .Some(path) { s.beside = path }
+    s.tabs = folders_in(text, "tabs")
+    s.beside_tabs = folders_in(text, "beside_tabs")
+    s.places = folders_in(text, "places")
     s
+}
+
+/// The folders that a value lists.
+priv fn folders_in(text: [u8], key: str) -> Vec<std.path.OsPath> {
+    let out: Vec<std.path.OsPath> = []
+    for w in words_of(value_in(text, "", key) ?? "") { if folder_at(w.view_of()) is .Some(path) { out.push(path) } }
+    out
 }
 
 /// The words of a value, with spaces between them.
@@ -342,22 +354,22 @@ pub fn App.choose(mut a: App, k: Knob, to: u64) {
             if a.settings.theme is .System { a.wants.push(.Ask { what: .Colours }) } else { a.heed(-1) }
         }
         .Language => a.speak(TONGUES[to].tongue)
-        .Hidden => {
+        .Hidden => a.in_both({ mut a =>
             if a.pane.hunt.on { a.seek(false) }
             a.lay_out()
             a.reveal(a.pane.cursor)
-        }
+        })
         .Start | .Click => ()
     }
 }
 
-/// Orders the list by a column, or the other way round if it already was.
+/// Orders the lists by a column, or the other way round if they already were.
 pub fn App.sort_by(mut a: App, by: Column) {
     let was = a.settings.sort
     // Sizes and dates start with the largest and the latest, which is what people look for.
     a.settings.sort = if was.by == by { Sort { by, down: !was.down } } else { Sort { by, down: !(by is .Name) } }
     a.wants.push(.Keep { change: Change { key: "sort", value: a.settings.sort.word() } })
-    a.lay_out()
+    a.in_both({ mut a => a.lay_out() })
 }
 
 /// Another watch on the colours of the desktop takes the place of the one there was.

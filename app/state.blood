@@ -10,8 +10,9 @@ pub const BAR: f32 = 56.0
 pub const SIDE: f32 = 212.0
 pub const HEAD: f32 = 32.0
 pub const FOOT: f32 = 30.0
-/// A window narrower than this hides the side bar.
+/// A window narrower than this hides the side bar, and with two panes one narrower than that.
 priv const SIDE_FROM: f32 = 680.0
+priv const SIDE_FROM_TWO: f32 = 860.0
 
 pub const MS: u64 = 1_000_000u64
 /// A folder that takes longer than this says it is being read.
@@ -44,8 +45,8 @@ pub enum Want {
     Look { quest: u64, at: Vec<u32> }
     /// Small pictures of these files, and of no other.
     Print { models: Vec<Model> }
-    /// Nobody is searching any more.
-    Rest
+    /// Whoever asked before question `quest` is not searching any more.
+    Rest { quest: u64 }
     /// What is on the clipboard, for `App.pasted`.
     Read
     /// Stops a job under way.
@@ -225,6 +226,13 @@ pub struct App {
     weighing: bool = false
 
     pane: Pane
+    /// The one beside it, when there are two. `pane` is the one with the focus, and `right` says
+    /// whether it is the one on the right.
+    other: Option<Pane> = .None
+    right: bool = false
+    /// The numbers that another pane would go on from. Answers to the last one may still come.
+    spare_turn: u64 = OTHERS
+    spare_quest: u64 = OTHERS
     lens: Lens = Lens {}
     prints: Prints = Prints {}
 
@@ -294,18 +302,23 @@ pub fn Names.has(s: Names, name: [u8]) -> bool {
 
 // Where things are
 
-pub fn App.side(a: App) -> f32 { if a.size.w < SIDE_FROM { 0.0 } else { SIDE } }
+pub fn App.side(a: App) -> f32 { if a.size.w < (if a.two() { SIDE_FROM_TWO } else { SIDE_FROM }) { 0.0 } else { SIDE } }
 
 /// Where the list starts in the window.
 pub fn App.list_y(a: App) -> f32 { BAR + a.strip() + HEAD }
 
 pub fn App.list_h(a: App) -> f32 { std.num.max(a.size.h - a.list_y() - FOOT, 0.0) }
 
-pub fn App.in_bin(a: App) -> bool { a.pane.page.path.is_empty() }
+pub fn App.in_bin(a: App) -> bool { a.pane.in_bin() }
 
-fn App.furthest(a: App) -> f64 {
+pub fn Pane.in_bin(p: Pane) -> bool { p.page.path.is_empty() }
+
+fn App.furthest(a: App) -> f64 { a.furthest_in(a.pane) }
+
+/// How far down the list of a pane goes.
+fn App.furthest_in(a: App, of: Pane) -> f64 {
     let p = a.plan()
-    std.num.max(p.top.to_f64() + p.lines(a.pane.rows.len()).to_f64() * p.h.to_f64() + 12.0 - a.list_h().to_f64(), 0.0)
+    std.num.max(p.top.to_f64() + p.lines(of.rows.len()).to_f64() * p.h.to_f64() + 12.0 - a.list_h().to_f64(), 0.0)
 }
 
 /// The entry shown in `row`, or `NONE`.
@@ -328,7 +341,7 @@ pub fn App.resize(mut a: App, size: ui.Size) -> bool {
     // In the grid another width may put others in each line.
     if a.settings.grid { a.keep_place({ mut a => a.size = size }) } else {
         a.size = size
-        a.clamp()
+        a.in_both({ mut a => a.clamp() })
     }
     true
 }
@@ -493,7 +506,7 @@ pub fn App.travel(mut a: App, move trip: Trip) {
     let path = trip.path.clone()
     let name = if trip.picked is .None { trip.name.clone() } else { std.bytes.Bytes.new() }
     a.pane.trip = .Some(move trip)
-    if a.memory.try_remove(a.seen_at(path)) is .Some(page) {
+    if a.recall(path) is .Some(page) {
         a.arrive(move page)
         // What to select may be newer than what is remembered.
         if name.len() > 0u64 && a.pane.count == 0u64 && !a.pane.hunt.on { a.pane.expect.push(move name) }
@@ -546,6 +559,12 @@ fn App.read_again(mut a: App) {
 pub fn App.reread(mut a: App) {
     a.read_again()
     if a.pane.hunt.on && a.pane.trip is .None { a.seek(true) }
+}
+
+/// A folder as it is on the other side, or as it was seen lately.
+priv fn App.recall(mut a: App, path: std.path.OsPath) -> Option<Page> {
+    if a.other is .Some(p) && p.opened && p.page.whole && p.page.path == path && !p.finds() { return .Some(p.page.clone()) }
+    a.memory.try_remove(a.seen_at(path))
 }
 
 /// Where a folder seen lately is in `memory`, or `NONE`.
@@ -752,6 +771,20 @@ priv fn App.meet(mut a: App) {
 
 /// Takes an answer from the threads. True if the window has to be drawn again.
 pub fn App.hear(mut a: App, move s: Said) -> bool {
+    let number: u64 = match s {
+        .Names { turn, .. } | .Details { turn, .. } | .Folder { turn, .. } | .Failed { turn, .. } | .MoreBin { turn, .. } | .Linked { turn, .. } => turn
+        .Found { quest, .. } | .Looked { quest, .. } => quest
+        _ => a.pane.turn
+    }
+    if !a.two() || asker(number) == asker(a.pane.turn) { return a.told(move s) }
+    let stance = a.lean_over()
+    let dirty = a.told(move s)
+    a.sit_back(move stance)
+    dirty
+}
+
+/// The same once the pane that asked is the one with the focus.
+priv fn App.told(mut a: App, move s: Said) -> bool {
     match move s {
         .Names { turn, page } => {
             if turn != a.pane.turn || a.pane.trip is .None && a.finds() { return false }
@@ -891,16 +924,17 @@ pub fn App.hear(mut a: App, move s: Said) -> bool {
     }
 }
 
-/// A watch nobody needs. It is only let go once the newest question is answered: the same folder
-/// has the same watch, and a folder asked for twice would lose it.
-priv fn App.retire(mut a: App, watch: i32) {
+/// A watch nobody needs. It is only let go once the newest question of each pane is answered: the
+/// same folder has the same watch, and a folder asked for twice would lose it.
+fn App.retire(mut a: App, watch: i32) {
     if watch >= 0 { a.stale.push(watch) }
     a.settle()
 }
 
 fn App.settle(mut a: App) {
-    if a.pane.waiting { return }
-    for w in a.stale { if w != a.pane.watch { a.wants.push(.Forget { watch: w }) } }
+    if a.pane.waiting || a.other is .Some(p) && p.waiting { return }
+    let there = if a.other is .Some(p) { p.watch } else { -1 }
+    for w in a.stale { if w != a.pane.watch && w != there { a.wants.push(.Forget { watch: w }) } }
     a.stale.clear()
 }
 
@@ -919,7 +953,7 @@ priv fn App.turned_away(mut a: App, path: std.path.OsPath, code: i32) {
         if t.step is .Ahead { let _ = a.pane.ahead.try_pop() }
         // There has to be something to show at the start. The folder of last time may be in a disk that
         // is not here, and then nothing near it is of any use.
-        if !a.pane.opened { a.travel(Trip { path: if path == a.settings.folder && path != a.home { a.home.clone() } else if up { parent_of(path) } else { std.path.OsPath.from_str("/") } }) }
+        if !a.pane.opened { a.travel(Trip { path: if (path == a.settings.folder || path == a.settings.beside) && path != a.home { a.home.clone() } else if up { parent_of(path) } else { std.path.OsPath.from_str("/") } }) }
         return
     }
     a.tell("${shown_name(leaf(path))}: ${a.t.reason(code)}", true)
@@ -930,10 +964,12 @@ priv fn App.turned_away(mut a: App, path: std.path.OsPath, code: i32) {
 /// The disk says these watched folders changed. -1 means it lost count.
 pub fn App.changed(mut a: App, watches: Vec<i32>) {
     if a.day_watch >= 0 && (watches.contains(a.day_watch) || watches.contains(-1)) { a.wants.push(.Ask { what: .Colours }) }
-    if a.pane.waiting { for w in watches { if !a.pane.early.contains(w) { a.pane.early.push(w) } } }
-    if a.pane.watch < 0 || !(watches.contains(a.pane.watch) || watches.contains(-1)) { return }
-    // A folder slow to read is not read again and again.
-    if a.pane.reread_at == 0u64 { a.pane.reread_at = a.now + std.num.max(SETTLE, a.pane.page.took * 4u64) }
+    a.in_both({ mut a =>
+        if a.pane.waiting { for w in watches { if !a.pane.early.contains(w) { a.pane.early.push(w) } } }
+        let mine = a.pane.watch >= 0 && (watches.contains(a.pane.watch) || watches.contains(-1))
+        // A folder slow to read is not read again and again.
+        if mine && a.pane.reread_at == 0u64 { a.pane.reread_at = a.now + std.num.max(SETTLE, a.pane.page.took * 4u64) }
+    })
 }
 
 priv fn App.finished(mut a: App, id: u64, move o: Outcome) {
@@ -949,13 +985,17 @@ priv fn App.finished(mut a: App, id: u64, move o: Outcome) {
     }
     a.note = .Some(Note { text: move text, bad, undo: changed, until: a.now + NOTE_FOR })
     if changed { a.keep_undo(move undo) }
-    if names.len() > 0u64 && dir == a.pane.page.path && a.pane.trip is .None {
-        a.pane.expect = move names
-        a.pane.rename_next = errand.rename
-    } else if names.len() > 0u64 && a.finds() && a.pane.trip is .None && path_within(dir.view_of(), a.pane.page.path.view_of()) is .Some(way) {
-        a.pane.expect = Vec.from_fn<std.bytes.Bytes>(names.len(), { i => bytes_of(std.path.OsPath.from_bytes(way).join(names[i].view_of()).view_of()) })
-    }
-    a.reread()
+    // Its name is only written where the user is.
+    let side = a.right
+    a.in_both({ mut a =>
+        if names.len() > 0u64 && dir == a.pane.page.path && a.pane.trip is .None {
+            a.pane.expect = names.clone()
+            a.pane.rename_next = errand.rename && a.right == side
+        } else if names.len() > 0u64 && a.finds() && a.pane.trip is .None && path_within(dir.view_of(), a.pane.page.path.view_of()) is .Some(way) {
+            a.pane.expect = Vec.from_fn<std.bytes.Bytes>(names.len(), { i => bytes_of(std.path.OsPath.from_bytes(way).join(names[i].view_of()).view_of()) })
+        }
+        a.reread()
+    })
     a.weigh()
 }
 
@@ -977,7 +1017,7 @@ priv fn App.keep_undo(mut a: App, move undo: Undo) {
 pub fn App.let_go(mut a: App) {
     a.clip.clear()
     a.cut = false
-    a.fade()
+    a.in_both({ mut a => a.fade() })
 }
 
 /// Asks how full the disks are, and which there are.
@@ -1000,7 +1040,10 @@ pub fn App.start(mut a: App, move job: Job, errand: Errand) {
 priv fn App.server_of(a: App, paths: Vec<std.path.OsPath>) -> std.bytes.Bytes {
     for d in a.drives { if d.far { for p in paths { if is_under(p.view_of(), d.path.view_of()) { return bytes_of(d.path.view_of()) } } } }
     // The way here went through a link, so which one it is does not show in the path.
-    if a.pane.page.list.guard.far { bytes_of(b"?") } else { std.bytes.Bytes.new() }
+    if a.pane.page.list.guard.far { return bytes_of(b"?") }
+    // The same with the way to the other side, for what is put there.
+    if a.other is .Some(o) && o.page.list.guard.far { for p in paths { if is_under(p.view_of(), o.page.path.view_of()) { return bytes_of(b"?") } } }
+    std.bytes.Bytes.new()
 }
 
 /// The job the foot tells about, once it has taken long enough to say anything.
@@ -1034,19 +1077,19 @@ pub fn App.tick(mut a: App, dt: u64) -> bool {
         a.note = .None
         dirty = true
     }
-    if a.pane.reread_at != 0u64 && a.now >= a.pane.reread_at {
-        // What is being read now may have passed that point already, so it is read again after.
-        if a.pane.waiting { a.pane.reread_at = a.now + SETTLE } else { a.read_again() }
-    }
-    if a.pane.over != NONE && a.now >= a.pane.over_since + REST {
-        a.pane.over_since = std.u64.MAX - REST
-        a.peek(a.entry_at(a.pane.over), false)
-    }
-    if a.moving() {
+    if a.moving() { dirty = true }
+    a.in_both({ mut a =>
+        if a.pane.reread_at != 0u64 && a.now >= a.pane.reread_at {
+            // What is being read now may have passed that point already, so it is read again after.
+            if a.pane.waiting { a.pane.reread_at = a.now + SETTLE } else { a.read_again() }
+        }
+        if a.pane.over != NONE && a.now >= a.pane.over_since + REST {
+            a.pane.over_since = std.u64.MAX - REST
+            a.peek(a.entry_at(a.pane.over), false)
+        }
         a.pane.scroll = nearer(a.pane.scroll, a.pane.goal, dt)
-        a.lens.reel = nearer(a.lens.reel, a.lens.goal, dt)
-        dirty = true
-    }
+    })
+    a.lens.reel = nearer(a.lens.reel, a.lens.goal, dt)
     dirty
 }
 
@@ -1067,7 +1110,9 @@ priv fn App.unknown_here(a: App) -> Vec<u32> {
 fn App.missing_here(a: App) -> u64 { a.unknown_here().len() }
 
 /// Asks for the details of the rows on screen before the rest, while they are on their way.
-pub fn App.look_first(mut a: App) {
+pub fn App.look_first(mut a: App) { a.in_both({ mut a => a.look_first_here() }) }
+
+priv fn App.look_first_here(mut a: App) {
     let found = a.finds() && a.pane.hunt.answered && !a.pane.page.whole
     if !a.pane.partial && !found { return }
     let at = a.unknown_here()
@@ -1077,7 +1122,13 @@ pub fn App.look_first(mut a: App) {
 }
 
 /// Whether the next frame will differ from this one just because time passes.
-pub fn App.moving(a: App) -> bool { a.pane.scroll != a.pane.goal || a.lens.reel != a.lens.goal }
+pub fn App.moving(a: App) -> bool { a.pane.scroll != a.pane.goal || a.lens.reel != a.lens.goal || a.other is .Some(p) && p.scroll != p.goal }
+
+/// When something is to be done in it.
+priv fn Pane.next(p: Pane) -> u64 {
+    let at = if p.reread_at != 0u64 { p.reread_at } else { std.u64.MAX }
+    if p.over != NONE && p.over_since < std.u64.MAX - REST { std.num.min(at, p.over_since + REST) } else { at }
+}
 
 /// When what the window says changes just because time passes.
 priv fn App.moments(a: App) -> Vec<u64> {
@@ -1095,10 +1146,9 @@ priv fn App.moments(a: App) -> Vec<u64> {
 /// The nanoseconds until `tick` has something to do.
 pub fn App.due(a: App) -> u64 {
     if a.moving() { return 0u64 }
-    let at = std.u64.MAX
+    let at = a.pane.next()
+    if a.other is .Some(p) { at = std.num.min(at, p.next()) }
     if a.note is .Some(n) { at = std.num.min(at, n.until) }
-    if a.pane.reread_at != 0u64 { at = std.num.min(at, a.pane.reread_at) }
-    if a.pane.over != NONE && a.pane.over_since < std.u64.MAX - REST { at = std.num.min(at, a.pane.over_since + REST) }
     for m in a.moments() { if a.now < m { at = std.num.min(at, m) } }
     if a.errands.len() > 0u64 { at = std.num.min(at, a.now + 80u64 * MS) }
     if at == std.u64.MAX { at } else if at <= a.now { 0u64 } else { at - a.now }
@@ -1117,7 +1167,7 @@ pub fn App.peek(mut a: App, entry: u64, sure: bool) {
 fn App.read_ahead(mut a: App, path: std.path.OsPath) {
     if path == a.peeked || a.seen_at(path) != NONE { return }
     a.peeked = path.clone()
-    a.wants.push(.Ask { what: .Ahead { path: path.clone() } })
+    a.wants.push(.Ask { what: .Ahead { turn: a.pane.turn, path: path.clone() } })
 }
 
 priv fn holds_mounts(path: [u8]) -> bool {

@@ -214,8 +214,8 @@ priv fn find_said(l: Line, quest: u64) -> Said {
 }
 
 priv fn ask_find(l: Line, quest: u64, root: str, query: str, hidden: bool, fresh: bool) {
-    l.quest.store(quest, .Release)
-    let _ = l.finds.send(.Seek { seek: Seek { quest, root: std.path.OsPath.from_str(root), query: query.clone(), hidden, fresh } })
+    l.quest.set(quest)
+    l.tell_finder(asker(quest), .Seek { seek: Seek { quest, root: std.path.OsPath.from_str(root), query: query.clone(), hidden, fresh } })
 }
 
 priv fn found_text(s: Said) -> str {
@@ -234,7 +234,7 @@ test "the finder reads every folder once and answers from memory" {
         let l = Line.new(at(root, "Trash"))
         defer Line.release(move l)
         scope {
-            let one = fork { finder(l, false) }
+            let one = fork { finder(l, 0u64) }
             defer {
                 l.hang_up()
                 one.join_ok()
@@ -287,7 +287,7 @@ test "a very long folder comes in parts and nothing is lost" {
         let l = Line.new(at(root, "Trash"))
         defer Line.release(move l)
         scope {
-            let one = fork { finder(l, false) }
+            let one = fork { finder(l, 0u64) }
             defer {
                 l.hang_up()
                 one.join_ok()
@@ -312,7 +312,7 @@ test "a search in a folder that is not there finds nothing and does not wait" {
         let l = Line.new(std.path.OsPath.from_str("/tmp/papelera que no existe"))
         defer Line.release(move l)
         scope {
-            let one = fork { finder(l, false) }
+            let one = fork { finder(l, 0u64) }
             defer {
                 l.hang_up()
                 one.join_ok()
@@ -335,7 +335,7 @@ test "changing the question many times ends with the answer to the last one" {
         let l = Line.new(at(root, "Trash"))
         defer Line.release(move l)
         scope {
-            let one = fork { finder(l, false) }
+            let one = fork { finder(l, 0u64) }
             defer {
                 l.hang_up()
                 one.join_ok()
@@ -347,6 +347,54 @@ test "changing the question many times ends with the answer to the last one" {
                 assert total == 40u64
                 assert seen == 240u64
             } else { assert false }
+        }
+    }
+}
+
+test "each pane searches on its own, at the same time as the other" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, Wake, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        for side in ["uno", "dos"] {
+            std.sys.Fs.create_dir("$root/$side")?
+            for d in 0u64..20u64 {
+                std.sys.Fs.create_dir("$root/$side/d$d")?
+                std.sys.Fs.write("$root/$side/d$d/$side $d", b"")?
+            }
+        }
+        let l = Line.new(at(root, "Trash"))
+        defer Line.release(move l)
+        scope {
+            let one = fork { finder(l, 0u64) }
+            let two = fork { finder(l, 1u64) }
+            defer {
+                l.hang_up()
+                one.join_ok()
+                two.join_ok()
+            }
+            // Both change their mind many times, one after the other.
+            for k in 1u64..=20u64 {
+                ask_find(l, k, "$root/uno", if k == 20u64 { "uno 13" } else { "uno" }, false, k % 3u64 == 0u64)
+                ask_find(l, OTHERS + k, "$root/dos", if k == 20u64 { "dos 19" } else { "dos" }, false, k % 4u64 == 0u64)
+            }
+            let got: [str; 2] = ["", ""]
+            while got[0u64].len == 0u64 || got[1u64].len == 0u64 {
+                match move l.said.recv_timeout(5_000_000_000u64) {
+                    .Ok(s) => if s is .Found { quest, done, .. } && done && (quest == 20u64 || quest == OTHERS + 20u64) { got[asker(quest)] = found_text(s) }
+                    .Err(_) => {
+                        assert false
+                        break
+                    }
+                }
+            }
+            assert got[0u64] == "1: d13/uno 13"
+            assert got[1u64] == "1: d19/dos 19"
+            // One is told to rest while the other one is still reading.
+            ask_find(l, 21u64, "$root/uno", "uno", false, true)
+            l.quest.set(OTHERS + 21u64)
+            l.tell_finder(1u64, .Rest)
+            assert if move find_said(l, 21u64) is .Found { total, .. } { total == 20u64 } else { false }
         }
     }
 }

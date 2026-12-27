@@ -35,6 +35,8 @@ pub struct Prints {
 /// The most that is kept to come back to, in pictures and in bytes. The window can hold some more.
 priv const PRINTS_MOST: u64 = 640u64
 priv const PRINTS_BYTES: u64 = 64_000_000u64
+/// The most that are wanted at once, however large the screen is. The graphics card has room for 1024.
+priv const WANTED_MOST: u64 = 1_000u64
 
 /// Whether something can be seen of a file that is called so.
 fn has_looks(name: [u8]) -> bool {
@@ -55,10 +57,10 @@ fn App.model(a: App, e: u64) -> Option<Model> {
 @derive(Copy)
 struct Shot { id: ui.ImageId, w: u64, h: u64 }
 
-/// The one there is of an entry. That of how the file was before will do until the next comes.
-fn App.shot_of(a: App, e: u64) -> Option<Shot> {
-    if a.prints.made.is_empty() || !has_looks(last_part(a.pane.page.list.name(e))) { return .None }
-    let .Some(p) = a.prints.made.get_view(a.pane.page.entry(e)) else { return .None }
+/// The one there is of an entry of a folder. That of how the file was before will do until the next comes.
+fn App.shot_of(a: App, page: Page, e: u64) -> Option<Shot> {
+    if a.prints.made.is_empty() || !has_looks(last_part(page.list.name(e))) { return .None }
+    let .Some(p) = a.prints.made.get_view(page.entry(e)) else { return .None }
     if p.id.is_none() { .None } else { .Some(Shot { id: p.id, w: p.w, h: p.h }) }
 }
 
@@ -68,27 +70,39 @@ pub fn App.want_prints(mut a: App) {
     let due: Vec<Model> = []
     a.prints.looked = a.now
     if a.settings.grid {
-        let n = a.pane.rows.len()
-        let (first, last) = a.in_sight()
-        // The same that is not read ahead when the pointer rests on it.
-        let slow = a.pane.page.took > 40u64 * MS || holds_mounts(a.pane.page.path.view_of())
-        let more = if slow { 0u64 } else { (last - first) / 2u64 }
-        let rows: Vec<u64> = []
-        for r in first..std.num.min(last + more, n) { rows.push(r) }
-        for r in first.saturating_sub(more)..first { rows.push(r) }
-        for r in rows {
-            let .Some(m) = a.model(a.pane.rows[r].to_u64()) else { continue }
-            if a.prints.made.index_of_opt(m.path) is .Some(i) {
-                let made = a.prints.made.values_view_mut()
-                made[i].used = a.now
-                if made[i].model == m { continue }
-            }
-            due.push(move m)
+        // Half for each pane, so that neither takes the room of the other.
+        let most = if a.two() { WANTED_MOST / 2u64 } else { WANTED_MOST }
+        a.missing_prints(most, mut due)
+        if a.two() {
+            let stance = a.lean_over()
+            a.missing_prints(most, mut due)
+            a.sit_back(move stance)
         }
     }
     if due == a.prints.due { return }
     a.prints.due = due.clone()
     a.wants.push(.Print { models: move due })
+}
+
+/// Adds the ones of this pane to those that are `due`, looking at `most` rows.
+priv fn App.missing_prints(mut a: App, most: u64, mut due: Vec<Model>) {
+    let n = a.pane.rows.len()
+    let (first, last) = a.in_sight()
+    // The same that is not read ahead when the pointer rests on it.
+    let slow = a.pane.page.took > 40u64 * MS || holds_mounts(a.pane.page.path.view_of())
+    let more = if slow { 0u64 } else { (last - first) / 2u64 }
+    let rows: Vec<u64> = []
+    for r in first..std.num.min(last + more, n) { rows.push(r) }
+    for r in first.saturating_sub(more)..first { rows.push(r) }
+    for i in 0u64..std.num.min(rows.len(), most) {
+        let .Some(m) = a.model(a.pane.rows[rows[i]].to_u64()) else { continue }
+        if a.prints.made.index_of_opt(m.path) is .Some(at) {
+            let made = a.prints.made.values_view_mut()
+            made[at].used = a.now
+            if made[at].model == m { continue }
+        }
+        if !due.contains(m) { due.push(move m) }
+    }
 }
 
 /// Keeps a picture that has come, or that there is none. True if the window has to be drawn again.

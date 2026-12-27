@@ -2,7 +2,7 @@
 namespace explorer
 
 @derive(Copy, Eq, Show)
-pub enum Act { Open, OpenTab, Preview, Reveal, Copy, Cut, Paste, Rename, Pack, Unpack, CopyPath, Like, NewFolder, Terminal, Trash, Restore, Erase, EraseAll, Settings, Help }
+pub enum Act { Open, OpenTab, Preview, Reveal, Copy, Cut, Paste, CopyOver, MoveOver, Rename, Pack, Unpack, CopyPath, Like, NewFolder, Terminal, Trash, Restore, Erase, EraseAll, Settings, Help }
 
 /// An entry of the menu. `gap` leaves a space before it.
 pub struct Item { act: Act, label: str, keys: str, on: bool, gap: bool = false }
@@ -38,6 +38,8 @@ pub fn App.menu_items(a: App) -> Vec<Item> {
             Item { act: .Reveal, label: a.t.reveal.clone(), keys: "ctrl ${a.t.key_enter}", on: a.pane.count == 1u64 }
             Item { act: .Copy, label: a.t.copy.clone(), keys: "ctrl c", on: true, gap: true }
             Item { act: .Cut, label: a.t.cut.clone(), keys: "ctrl x", on: true }
+            a.over_item(true)
+            a.over_item(false)
             Item { act: .Rename, label: if a.pane.count > 1u64 { a.t.rename_many.clone() } else { a.t.rename.clone() }, keys: "f2", on: true, gap: true }
             Item { act: .Pack, label: a.t.pack.clone(), keys: "ctrl ${a.t.key_shift} e", on: true }
             Item { act: .CopyPath, label: a.t.copy_path.clone(), keys: "", on: true }
@@ -46,6 +48,7 @@ pub fn App.menu_items(a: App) -> Vec<Item> {
         ]
         if !a.all_packed() { out.retain({ it => !(it.act is .Unpack) }) }
         if !a.all_folders() { out.retain({ it => !(it.act is .OpenTab | .Like) }) }
+        if !a.two() { out.retain({ it => !(it.act is .CopyOver | .MoveOver) }) }
         return out
     }
     let paste = Item { act: .Paste, label: a.t.paste.clone(), keys: "ctrl v", on: true }
@@ -68,6 +71,8 @@ pub fn App.menu_items(a: App) -> Vec<Item> {
         Item { act: .Copy, label: a.t.copy.clone(), keys: "ctrl c", on: true, gap: true }
         Item { act: .Cut, label: a.t.cut.clone(), keys: "ctrl x", on: true }
         move paste
+        a.over_item(true)
+        a.over_item(false)
         Item { act: .Rename, label: if a.pane.count > 1u64 { a.t.rename_many.clone() } else { a.t.rename.clone() }, keys: "f2", on: true, gap: true }
         Item { act: .Pack, label: a.t.pack.clone(), keys: "ctrl ${a.t.key_shift} e", on: true }
         Item { act: .CopyPath, label: a.t.copy_path.clone(), keys: "", on: true }
@@ -76,7 +81,13 @@ pub fn App.menu_items(a: App) -> Vec<Item> {
     ]
     if !a.all_packed() { out.retain({ it => !(it.act is .Unpack) }) }
     if !a.all_folders() { out.retain({ it => !(it.act is .OpenTab | .Like) }) }
+    if !a.two() { out.retain({ it => !(it.act is .CopyOver | .MoveOver) }) }
     out
+}
+
+/// The entry that copies to the other pane, or the one that moves.
+priv fn App.over_item(a: App, copy: bool) -> Item {
+    Item { act: if copy { .CopyOver } else { .MoveOver }, label: if copy { a.t.copy_over.clone() } else { a.t.move_over.clone() }, keys: "${a.t.key_shift} ${if copy { "f5" } else { "f6" }}", on: a.across() is .Some(_) }
 }
 
 /// The entry that makes folders favourites, or the opposite.
@@ -121,6 +132,8 @@ pub fn App.act(mut a: App, what: Act) {
         .Copy => a.hold(false)
         .Cut => a.hold(true)
         .Paste => { if !bin { a.wants.push(.Read) } }
+        .CopyOver => a.send_over(true)
+        .MoveOver => a.send_over(false)
         .Rename => a.start_rename()
         .Pack => a.start_pack()
         .Unpack => a.unpack_picked()
@@ -176,7 +189,7 @@ priv fn App.hold(mut a: App, cut: bool) {
     a.held += 1u64
     a.clip_text = lines_of(a.clip)
     a.wants.push(.Hold { paths: a.clip.clone(), cut, text: a.clip_text.clone() })
-    a.fade()
+    a.in_both({ mut a => a.fade() })
     a.tell(fill(if cut { a.t.to_move } else { a.t.to_copy }, [a.t.count_of(a.clip.len(), a.t.item)]), false)
 }
 
@@ -380,7 +393,7 @@ pub fn uses_key(key: ui.KeyIn, mods: ui.Mods) -> bool {
     if mods.ctrl { return false }
     match key {
         .Char { ch } => mods.cmd && !mods.opt && (match letter(ch) { 'a' | 'c' | 'x' | 'v' | 'z' | 'n' | 'l' | 'f' | 'h' | 'r' | 'e' | 'd' | 'g' | ',' => true, _ => false })
-        .F { n } => n == 2u8 || n == 3u8 || n == 4u8 || n == 5u8 || n == 10u8
+        .F { n } => n == 2u8 || n == 3u8 || n == 4u8 || n == 5u8 || n == 6u8 && mods.shift || n == 10u8
         .Hotkey { .. } => false
         .Tab => false
         _ => true
@@ -440,7 +453,8 @@ pub fn App.key(mut a: App, key: ui.KeyIn, mods: ui.Mods) {
             if n == 2u8 { a.act(.Rename) }
             else if n == 3u8 { a.preview() }
             else if n == 4u8 { a.act(.Terminal) }
-            else if n == 5u8 { a.reread() }
+            else if n == 5u8 { if mods.shift && a.two() { a.act(.CopyOver) } else { a.reread() } }
+            else if n == 6u8 && mods.shift { a.act(.MoveOver) }
             else if n == 10u8 { a.menu_at_cursor() }
         }
         .Char { ch } => {
@@ -496,7 +510,7 @@ priv fn App.step_to(mut a: App, from: u64, n: u64, up: bool, mods: ui.Mods) {
 
 priv fn App.menu_at_cursor(mut a: App) {
     let b = if a.pane.cursor == NONE { ui.Rect.new(0.0, 0.0, 0.0, 0.0) } else { a.plan().at(a.pane.cursor, a.pane.scroll) }
-    a.open_menu(a.side() + b.x + 46.0, a.list_y() + std.num.max(std.num.min(b.y + b.h, a.list_h()), 0.0))
+    a.open_menu(a.list_x() + b.x + 46.0, a.list_y() + std.num.max(std.num.min(b.y + b.h, a.list_h()), 0.0))
     a.menu_key(.Down)
 }
 
@@ -583,7 +597,7 @@ pub fn App.press(mut a: App, x: f32, y: f32, button: ui.Button, clicks: u32, mod
         }
         .Right => {
             if row == NONE { a.pick_none() } else if !a.pane.picked[e] { a.pick_only(row) } else { a.pane.cursor = row }
-            a.open_menu(a.side() + x, a.list_y() + y)
+            a.open_menu(a.list_x() + x, a.list_y() + y)
         }
         // As in a web page, with no change to what is selected.
         .Middle => { if e != NONE && !a.in_bin() && a.pane.page.list.is_dir(e) { a.open_behind(a.pane.page.entry(e)) } }

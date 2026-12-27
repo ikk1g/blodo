@@ -101,6 +101,8 @@ pub const ENGLISH: Texts = Texts {
     copy: "copy"
     cut: "cut"
     paste: "paste"
+    copy_over: "copy to other pane"
+    move_over: "move to other pane"
     rename: "rename"
     rename_many: "rename…"
     pack: "compress…"
@@ -271,7 +273,7 @@ pub const ENGLISH: Texts = Texts {
     no_fonts: "the fonts are missing: the assets folder has to be beside the program"
 }
 
-pub const ENGLISH_KEYS: [str; 46] = [
+pub const ENGLISH_KEYS: [str; 49] = [
     "moving around"
     "enter = open"
     "alt ← = back"
@@ -313,6 +315,9 @@ pub const ENGLISH_KEYS: [str; 46] = [
     "ctrl a = everything"
     "the window"
     "ctrl g = as a list or as a grid"
+    "ctrl p = one pane or two"
+    "tab = the other pane"
+    "shift f5, f6 = copy or move there"
     "f4 = a terminal here"
     "f5 = read the folder again"
     "f10 = the menu"

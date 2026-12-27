@@ -1,0 +1,700 @@
+namespace explorer
+
+/// The folder of a pane and what is in it, with the selected ones in brackets.
+priv fn pane_text(p: Pane) -> str {
+    let out = "${p.page.path.to_str_lossy()}:"
+    for r in p.rows {
+        let e = r.to_u64()
+        let name = shown_name(p.page.list.name(e))
+        out.push(if p.picked[e] { " [$name]" } else { " $name" })
+    }
+    out
+}
+
+/// Both of them, from left to right, with a star on the one with the focus.
+priv fn sides(a: App) -> str {
+    let here = "*${pane_text(a.pane)}"
+    let .Some(p) = a.other else { return here }
+    if a.right { "${pane_text(p)} | $here" } else { "$here | ${pane_text(p)}" }
+}
+
+/// What a reader says to the newest question of the pane without the focus.
+priv fn answer_there(mut a: App, dir: str, names: Vec<str>, watch: i32) {
+    let turn = if a.other is .Some(p) { p.turn } else { 0u64 }
+    assert turn != 0u64
+    let _ = a.hear(.Folder { turn, page: page_of(dir, names), watch })
+}
+
+/// The window with `/casa` on the left and `/casa/docs`, which has the focus, on the right.
+priv fn two_panes() -> App {
+    let a = opened(["docs/", "fotos/", "nota"])
+    a.take(.Split)
+    answer(mut a, "/casa", ["docs/", "fotos/", "nota"], 1)
+    enter_in(mut a, "/casa/docs", ["a", "b"], 2)
+    let _ = wishes(mut a)
+    a.focus = .Keep
+    a
+}
+
+/// Lets the time go by, as the loop does.
+priv fn pass(mut a: App, ms: u64) {
+    a.now += ms * MS
+    let _ = a.tick(ms * MS)
+}
+
+priv const F5: ui.KeyIn = ui.KeyIn.F { n: 5u8 }
+priv const F6: ui.KeyIn = ui.KeyIn.F { n: 6u8 }
+priv const HELD_SHIFT: ui.Mods = ui.Mods { shift: true }
+
+test "another pane opens beside with the same folder and takes the focus" {
+    let a = opened(["docs/", "nota"])
+    a.pick_only(1u64)
+    assert a.strip() == 0.0 && !a.two()
+    a.take(.Split)
+    // It is there at once, and read again behind. What was selected stays where it was.
+    assert sides(a) == "/casa: docs [nota] | */casa: docs nota"
+    assert wishes(mut a) == "lee /casa"
+    assert a.right && a.focus is .List && a.strip() == STRIP
+    answer(mut a, "/casa", ["docs/", "nota"], 1)
+    enter_in(mut a, "/casa/docs", ["a", "b"], 2)
+    assert sides(a) == "/casa: docs [nota] | */casa/docs: a b"
+    // Neither has anything to do with the way back of the other.
+    assert a.pane.back.len() == 1u64
+    assert a.cross() == false
+    assert !a.right && a.pane.back.len() == 0u64
+    assert sides(a) == "*/casa: docs [nota] | /casa/docs: a b"
+    // What goes to the reader says whose it is.
+    let (own, _) = a.numbers()[0u64]
+    let (far, _) = a.numbers()[1u64]
+    assert asker(own) == 0u64 && asker(far) == 1u64
+
+    // With a folder on its way, that is the one.
+    let b = opened(["docs/", "nota"])
+    b.go(path("/casa/docs"))
+    let _ = wishes(mut b)
+    b.take(.Split)
+    assert wishes(mut b) == "lee /casa/docs"
+    answer(mut b, "/casa/docs", ["a"], 2)
+    assert sides(b) == "/casa: docs nota | */casa/docs: a"
+    answer_there(mut b, "/casa/docs", ["a"], 2)
+    assert sides(b) == "/casa/docs: a | */casa/docs: a"
+}
+
+test "closing the other pane leaves this one alone, and its tabs can come back" {
+    let a = two_panes()
+    a.pick_only(1u64)
+    let _ = a.cross()
+    a.open_behind(path("/casa/fotos"))
+    let _ = a.cross()
+    let _ = wishes(mut a)
+    a.take(.Split)
+    // It is the only one now, and what it had on the right is all over the window.
+    assert sides(a) == "*/casa/docs: a [b]"
+    assert !a.right && a.strip() == 0.0 && a.focus is .List
+    assert wishes(mut a) == "olvida 1"
+    // The first one to come back is the one that was on screen.
+    a.take(.ReopenTab)
+    assert strip_of(a) == "docs, [inicio]" && wishes(mut a) == "lee /casa"
+    a.take(.ReopenTab)
+    assert strip_of(a) == "docs, inicio, [fotos]"
+
+    // Closing does not depend on which one was opened first.
+    let b = two_panes()
+    let _ = b.cross()
+    b.take(.Split)
+    assert sides(b) == "*/casa: docs fotos nota" && wishes(mut b) == "olvida 2"
+    assert asker(b.pane.turn) == 0u64
+}
+
+test "answers to a pane that was closed are for nobody" {
+    for left in [false, true] {
+        let a = two_panes()
+        if !left { let _ = a.cross() }
+        // The other one had asked for something.
+        let stance = a.lean_over()
+        a.go(path("/casa/lenta"))
+        let old = a.pane.turn
+        a.dig()
+        a.sit_back(move stance)
+        let _ = wishes(mut a)
+        a.take(.Split)
+        let shown = sides(a)
+        let (one, _) = a.numbers()[0u64]
+        let (two, _) = a.numbers()[1u64]
+        // The readers can tell that nobody waits for it.
+        assert (if asker(one) == asker(old) { one } else { two }) > old
+        let _ = wishes(mut a)
+        assert !a.hear(.Names { turn: old, page: names_of_page("/casa/lenta", ["x"]) })
+        assert !a.hear(.Folder { turn: old, page: page_of("/casa/lenta", ["x"]), watch: 7 })
+        assert sides(a) == shown && wishes(mut a) == "olvida 7"
+        // Another one goes on from there, so it does not take what is not for it.
+        a.take(.Split)
+        assert asker(a.pane.turn) == asker(old) && a.pane.turn > old
+        assert !a.hear(.Folder { turn: old, page: page_of("/casa/lenta", ["x"]), watch: 7 })
+        assert !(a.pane.page.path == path("/casa/lenta"))
+    }
+}
+
+test "each answer goes to the pane that asked, whatever the user is doing" {
+    for doing in ["nombre", "menú", "ver", "ajustes", "dónde"] {
+        let a = two_panes()
+        let _ = a.cross()
+        a.reread()
+        a.go(path("/casa/fotos"))
+        let _ = a.cross()
+        a.pick_only(0u64)
+        if doing == "nombre" {
+            a.start_rename()
+            a.field.set("a medias")
+        } else if doing == "menú" { a.open_menu(300.0, 200.0) }
+        else if doing == "ver" { a.preview() }
+        else if doing == "ajustes" { a.open_settings() }
+        else { a.start_path() }
+        let _ = wishes(mut a)
+        a.focus = .Keep
+        a.drag = .Rows
+        assert a.hear(.Names { turn: if a.other is .Some(p) { p.turn } else { 0u64 }, page: names_of_page("/casa/fotos", ["f1", "f2"]) })
+        assert sides(a) == "/casa/fotos: f1 f2 | */casa/docs: [a] b"
+        // Its rows are asked for first, too.
+        a.look_first()
+        assert wishes(mut a) == "primero 2"
+        answer_there(mut a, "/casa/fotos", ["f1", "f2", "f3"], 3)
+        assert sides(a) == "/casa/fotos: f1 f2 f3 | */casa/docs: [a] b"
+        assert wishes(mut a) == "olvida 1"
+        // The user goes on as if nothing had happened.
+        assert a.focus is .Keep && a.drag is .Rows && a.right
+        assert match a.mode {
+            .Rename { entry } => doing == "nombre" && entry == 0u64 && a.field.value == "a medias"
+            .Menu { .. } => doing == "menú"
+            .Preview => doing == "ver"
+            .Settings { .. } => doing == "ajustes"
+            .Path => doing == "dónde"
+            _ => false
+        }
+    }
+}
+
+test "a folder that goes away on the other side only changes that side" {
+    let a = two_panes()
+    let _ = a.cross()
+    enter_in(mut a, "/casa/fotos", ["f"], 3)
+    let _ = a.cross()
+    a.pick_only(0u64)
+    a.start_rename()
+    let _ = wishes(mut a)
+    a.changed([3])
+    pass(mut a, 100u64)
+    assert wishes(mut a) == "lee /casa/fotos"
+    assert a.hear(.Failed { turn: if a.other is .Some(p) { p.turn } else { 0u64 }, path: path("/casa/fotos"), code: std.os.ENOENT, watch: -1 })
+    assert said(a) == "fotos: ${SPANISH.reason(std.os.ENOENT)}"
+    assert wishes(mut a) == "lee /casa"
+    answer_there(mut a, "/casa", ["docs/", "nota"], 1)
+    assert sides(a) == "/casa: docs nota | */casa/docs: [a] b"
+    assert a.mode is .Rename { .. } && wishes(mut a) == "olvida 3"
+}
+
+test "the same folder on both sides has one watch, which stays while either needs it" {
+    let a = opened(["docs/", "nota"])
+    a.take(.Split)
+    let _ = wishes(mut a)
+    answer(mut a, "/casa", ["docs/", "nota"], 1)
+    assert wishes(mut a) == ""
+    // One of them goes and comes back, and the other looks at it all the while.
+    enter_in(mut a, "/casa/docs", ["a"], 2)
+    assert wishes(mut a) == "lee /casa/docs"
+    enter_in(mut a, "/casa", ["docs/", "nota"], 1)
+    assert wishes(mut a) == "lee /casa, olvida 2"
+    // A change is for both.
+    a.changed([1])
+    pass(mut a, 100u64)
+    assert wishes(mut a) == "lee /casa, lee /casa"
+    // One of them leaves before the other has its answer.
+    a.go(path("/casa/docs"))
+    answer(mut a, "/casa/docs", ["a"], 2)
+    assert wishes(mut a) == "lee /casa/docs"
+    answer_there(mut a, "/casa", ["docs/", "nota", "otra"], 1)
+    // The left one still looks at it.
+    assert wishes(mut a) == ""
+    assert sides(a) == "/casa: docs nota otra | */casa/docs: a"
+    a.changed([1])
+    pass(mut a, 100u64)
+    assert wishes(mut a) == "lee /casa"
+    answer_there(mut a, "/casa", ["docs/", "nota", "otra"], 1)
+    // Now it leaves too, to where the right one is.
+    let _ = a.cross()
+    enter_in(mut a, "/casa/docs", ["a"], 2)
+    assert wishes(mut a) == "lee /casa/docs, olvida 1"
+    // And that one stays when either of them is closed.
+    a.take(.Split)
+    assert sides(a) == "*/casa/docs: a" && wishes(mut a) == ""
+
+    // One sets off for where the other is, and that one leaves before the answer, which says the same watch.
+    let b = two_panes()
+    let _ = b.cross()
+    b.go(path("/casa/docs"))
+    let _ = b.cross()
+    enter_in(mut b, "/casa/fotos", ["f"], 3)
+    assert wishes(mut b) == "lee /casa/docs, lee /casa/fotos"
+    answer_there(mut b, "/casa/docs", ["a", "b"], 2)
+    assert sides(b) == "/casa/docs: a b | */casa/fotos: f"
+    assert wishes(mut b) == "olvida 1"
+}
+
+test "what is made shows on both sides, and is only named where the user is" {
+    for crosses in [false, true] {
+        let a = opened(["docs/", "nota"])
+        a.take(.Split)
+        answer(mut a, "/casa", ["docs/", "nota"], 1)
+        a.act(.NewFolder)
+        assert wishes(mut a) == "lee /casa, crea en /casa"
+        let _ = a.hear(.Done { id: a.errands[0u64].id, outcome: Outcome { text: "carpeta creada", bad: false, undo: .NewFolder { path: path("/casa/nueva") }, dir: path("/casa"), names: [bytes_of(b"nueva")] } })
+        assert wishes(mut a) == "lee /casa, lee /casa, discos"
+        // Who goes to the other side meanwhile is not there to name it.
+        if crosses { let _ = a.cross() }
+        answer_there(mut a, "/casa", ["docs/", "nota", "nueva/"], 1)
+        assert a.mode is .Browse
+        answer(mut a, "/casa", ["docs/", "nota", "nueva/"], 1)
+        assert sides(a) == (if crosses { "*/casa: docs [nueva] nota | /casa: docs [nueva] nota" } else { "/casa: docs [nueva] nota | */casa: docs [nueva] nota" })
+        assert a.mode is .Rename { .. } == !crosses
+    }
+}
+
+test "what is selected goes to the folder of the other side" {
+    let a = two_panes()
+    // With nothing selected there is nothing to take.
+    a.key(F5, HELD_SHIFT)
+    a.key(F6, HELD_SHIFT)
+    assert wishes(mut a) == ""
+    a.pick_all()
+    a.key(F5, HELD_SHIFT)
+    assert wishes(mut a) == "copia /casa/docs/a+/casa/docs/b a /casa"
+    a.pick_only(1u64)
+    a.key(F6, HELD_SHIFT)
+    assert wishes(mut a) == "mueve /casa/docs/b a /casa"
+    // What has come is chosen there, and the user stays here.
+    let _ = a.hear(.Done { id: a.errands[1u64].id, outcome: Outcome { text: "movido", bad: false, undo: .Move { pairs: [Moved { from: path("/casa/docs/b"), to: path("/casa/b") }] }, dir: path("/casa"), names: [bytes_of(b"b")] } })
+    answer(mut a, "/casa/docs", ["a"], 2)
+    answer_there(mut a, "/casa", ["docs/", "fotos/", "nota", "b"], 1)
+    assert sides(a) == "/casa: docs fotos [b] nota | */casa/docs: a"
+    // Plain F5 reads this folder again, and with one pane it is all there is.
+    let _ = wishes(mut a)
+    a.key(F5, PLAIN_KEYS)
+    assert wishes(mut a) == "lee /casa/docs"
+    let b = opened(["nota"])
+    b.pick_only(0u64)
+    b.key(F5, HELD_SHIFT)
+    b.key(F6, HELD_SHIFT)
+    assert wishes(mut b) == "lee /casa" && b.across() is .None
+    assert uses_key(F6, HELD_SHIFT) && !uses_key(F6, PLAIN_KEYS)
+}
+
+test "nothing goes to where it cannot go" {
+    let off: fn(mut App) -> bool = { mut a =>
+        let _ = wishes(mut a)
+        a.key(F5, HELD_SHIFT)
+        a.key(F6, HELD_SHIFT)
+        a.open_menu(300.0, 200.0)
+        let on = false
+        if a.mode is .Menu { items, .. } { for it in items { if it.act is .CopyOver | .MoveOver && it.on { on = true } } }
+        a.mode = .Browse
+        a.across() is .None && !on && wishes(mut a) == ""
+    }
+    // The same folder.
+    let a = opened(["docs/", "nota"])
+    a.take(.Split)
+    answer(mut a, "/casa", ["docs/", "nota"], 1)
+    a.pick_only(1u64)
+    assert off(mut a)
+    // One that is being left.
+    let b = two_panes()
+    b.pick_only(0u64)
+    assert !off(mut b)
+    let _ = b.cross()
+    b.go(path("/casa/fotos"))
+    let _ = b.cross()
+    assert off(mut b)
+    // The trash, either way.
+    let c = two_panes()
+    let _ = c.cross()
+    c.go(std.path.OsPath.new())
+    answer(mut c, "", ["tirado"], 4)
+    c.pick_only(0u64)
+    assert off(mut c)
+    let _ = c.cross()
+    c.pick_only(0u64)
+    assert off(mut c)
+    // One that has not been read yet.
+    let d = opened(["docs/", "nota"])
+    d.go(path("/casa/lenta"))
+    d.take(.Split)
+    assert d.across() is .None
+}
+
+test "the menu says where things can go only when there are two" {
+    let labels: fn(App) -> str = { a =>
+        let out = ""
+        for it in a.menu_items() { if it.act is .CopyOver | .MoveOver { out.push("${it.label} (${it.keys})${if it.on { "" } else { " no" }}; ") } }
+        out
+    }
+    let a = opened(["docs/", "nota"])
+    a.pick_only(1u64)
+    assert labels(a) == ""
+    a.take(.Split)
+    answer(mut a, "/casa", ["docs/", "nota"], 1)
+    a.pick_only(1u64)
+    assert labels(a) == "copiar al otro lado (mayús f5) no; mover al otro lado (mayús f6) no; "
+    enter_in(mut a, "/casa/docs", ["a"], 2)
+    // With nothing selected it is about the folder, which goes nowhere.
+    assert labels(a) == ""
+    a.pick_only(0u64)
+    assert labels(a) == "copiar al otro lado (mayús f5); mover al otro lado (mayús f6); "
+}
+
+test "what was found can go to the other side, and what comes shows in the folder" {
+    // Even when it is the folder that is being searched.
+    let a = opened(["docs/", "nota"])
+    a.take(.Split)
+    answer(mut a, "/casa", ["docs/", "nota"], 1)
+    a.type_in("nota")
+    a.dig()
+    let _ = found_now(mut a, ["nota", "docs/nota 1"], true)
+    a.pick_only(1u64)
+    let _ = wishes(mut a)
+    a.key(F5, HELD_SHIFT)
+    assert wishes(mut a) == "copia /casa/docs/nota 1 a /casa"
+    // The other way: a search there would hide what is put in its folder.
+    let b = two_panes()
+    let _ = b.cross()
+    b.type_in("nota")
+    b.dig()
+    let _ = found_now(mut b, ["nota", "docs/nota 1"], true)
+    let _ = b.cross()
+    b.pick_only(0u64)
+    let _ = wishes(mut b)
+    b.key(F6, HELD_SHIFT)
+    assert wishes(mut b) == "deja de buscar, mueve /casa/docs/a a /casa"
+    // It is as it was left when the search began.
+    assert sides(b) == "/casa: docs fotos [nota] | */casa/docs: [a] b"
+}
+
+test "pressing in the other pane goes there, and looking at it does not" {
+    let a = two_panes()
+    a.pick_only(0u64)
+    a.take(.At { right: false, msg: .Hover { row: 2u64 } })
+    assert a.right && (if a.other is .Some(p) { p.over } else { NONE }) == 2u64
+    a.take(.At { right: true, msg: .Hover { row: 1u64 } })
+    assert a.pane.over == 1u64
+    // The button was pressed in another place.
+    a.take(.At { right: false, msg: .DragTo { x: 60.0, y: 60.0 } })
+    a.take(.At { right: false, msg: .Release { done: true } })
+    assert sides(a) == "/casa: docs fotos nota | */casa/docs: [a] b"
+    a.focus = .Keep
+    a.take(.At { right: false, msg: .Press { x: 100.0, y: row_top(1u64), button: .Left, clicks: 1u32, mods: PLAIN_KEYS } })
+    assert sides(a) == "*/casa: docs [fotos] nota | /casa/docs: [a] b"
+    assert a.focus is .List && a.drag is .Rows && (if a.other is .Some(p) { p.over } else { 0u64 }) == NONE
+    a.take(.At { right: false, msg: .DragTo { x: 100.0, y: row_top(2u64) } })
+    a.take(.At { right: false, msg: .Release { done: true } })
+    assert sides(a) == "*/casa: docs [fotos] [nota] | /casa/docs: [a] b" && a.drag is .None
+    // Twice opens, there.
+    a.take(.At { right: true, msg: .Press { x: 100.0, y: row_top(0u64), button: .Left, clicks: 1u32, mods: PLAIN_KEYS } })
+    a.take(.At { right: true, msg: .Release { done: true } })
+    let _ = wishes(mut a)
+    a.take(.At { right: true, msg: .Press { x: 100.0, y: row_top(0u64), button: .Left, clicks: 2u32, mods: PLAIN_KEYS } })
+    assert a.right && wishes(mut a) == "abre /casa/docs/a"
+    // Tab goes from one to the other, and with one pane it goes nowhere.
+    a.take(.Cross)
+    assert !a.right
+    a.take(.Split)
+    a.take(.Cross)
+    assert sides(a) == "*/casa: docs [fotos] [nota]"
+    // What was sent to a pane that is not there any more.
+    a.take(.At { right: true, msg: .Press { x: 100.0, y: row_top(0u64), button: .Left, clicks: 1u32, mods: PLAIN_KEYS } })
+    a.take(.At { right: true, msg: .CloseTab { ix: 0u64 } })
+    assert sides(a) == "*/casa: docs [fotos] [nota]" && !a.quit
+}
+
+test "the wheel turns the list that is under the pointer" {
+    let a = opened(many(200u64))
+    a.take(.Split)
+    answer(mut a, "/casa", many(200u64), 1)
+    a.take(.At { right: false, msg: .Wheel { dy: 24.0, precise: false } })
+    assert a.right && a.pane.goal == 0.0 && a.moving() && a.due() == 0u64
+    for _i in 0u64..400u64 { if a.moving() { let _ = a.tick(5u64 * MS) } }
+    let .Some(p) = a.other else { return }
+    assert p.scroll == 96.0 && p.goal == 96.0 && a.pane.scroll == 0.0
+    // Its end is that of its own list.
+    a.take(.At { right: false, msg: .Wheel { dy: 90_000.0, precise: true } })
+    let .Some(q) = a.other else { return }
+    assert q.scroll == a.furthest_in(q) && q.scroll > 5_000.0
+}
+
+test "going to the other pane is being done with the name that was being written" {
+    let a = two_panes()
+    a.settings.single = true
+    a.pick_only(0u64)
+    a.start_rename()
+    a.field.set("otro")
+    a.take(.At { right: false, msg: .Press { x: 100.0, y: row_top(0u64), button: .Left, clicks: 1u32, mods: PLAIN_KEYS } })
+    assert std.bytes.starts_with(wishes(mut a), "renombra /casa/docs/a a otro")
+    assert !a.right && a.mode is .Browse
+    // Who clicks to be done with it does not want to go in.
+    a.take(.At { right: false, msg: .Release { done: true } })
+    assert a.pane.trip is .None && sides(a) == "*/casa: [docs] fotos nota | /casa/docs: [a] b"
+    // The next click does, and what the other side shows is there at once.
+    a.take(.At { right: false, msg: .Press { x: 100.0, y: row_top(0u64), button: .Left, clicks: 1u32, mods: PLAIN_KEYS } })
+    a.take(.At { right: false, msg: .Release { done: true } })
+    assert sides(a) == "*/casa/docs: a b | /casa/docs: [a] b"
+    // Where to go is only dropped, and a name that cannot be too, once it has been said.
+    let b = two_panes()
+    b.start_path()
+    b.field.set("/otra")
+    b.take(.Cross)
+    assert b.mode is .Browse && wishes(mut b) == "" && !b.right
+    b.pick_only(0u64)
+    b.start_rename()
+    b.field.set("a/b")
+    b.take(.Cross)
+    assert b.right && b.mode is .Browse && wishes(mut b) == "" && b.note is .Some(_)
+}
+
+test "without its last tab a pane closes, and the window with the last pane" {
+    let a = two_panes()
+    a.take(.NewTab)
+    answer(mut a, "/casa/docs", ["a", "b"], 2)
+    a.take(.CloseTab { ix: NONE })
+    answer(mut a, "/casa/docs", ["a", "b"], 2)
+    assert a.two() && sides(a) == "/casa: docs fotos nota | */casa/docs: a b"
+    let _ = wishes(mut a)
+    a.take(.CloseTab { ix: NONE })
+    assert sides(a) == "*/casa: docs fotos nota" && !a.quit && !a.right
+    assert wishes(mut a) == "olvida 2"
+    // The cross of the tab does the same from the other side.
+    let b = two_panes()
+    b.take(.At { right: false, msg: .CloseTab { ix: 0u64 } })
+    assert sides(b) == "*/casa/docs: a b" && !b.quit && !b.right
+    b.take(.ReopenTab)
+    assert strip_of(b) == "docs, [inicio]"
+    b.take(.CloseTab { ix: NONE })
+    assert !b.quit
+    b.take(.CloseTab { ix: NONE })
+    assert b.quit
+}
+
+/// What the file would say, and the window that would open with it.
+priv fn next_time(mut a: App) -> (str, App) {
+    let kept: std.bytes.Bytes = std.bytes.Bytes.new()
+    for c in a.farewell() { kept = with_value(kept.view_of(), c.key, c.value) }
+    let text = shown_name(kept.view_of())
+    let b = App.new(path("/casa"), path("/casa/Trash"))
+    b.adopt(settings_in(text), .Spanish)
+    b.resume()
+    (text, move b)
+}
+
+test "the two of last time open again, each with its tabs" {
+    let a = two_panes()
+    a.open_behind(path("/x y/%"))
+    let (text, b) = next_time(mut a)
+    assert text == "folder = file:///casa\ntabs = file:///casa\nbeside = file:///casa/docs\nbeside_tabs = file:///casa/docs file:///x%20y/%25\n"
+    // The left one has the focus, as it is where people start reading.
+    assert !b.right && wishes(mut b) == "lee /casa, lee /casa/docs"
+    answer_there(mut b, "/casa/docs", ["a", "b"], 2)
+    answer(mut b, "/casa", ["docs/"], 1)
+    assert sides(b) == "*/casa: docs | /casa/docs: a b" && strip_of(b) == "[inicio]"
+    let _ = b.cross()
+    assert strip_of(b) == "[docs], %"
+
+    // Once there is only one, the file does not go on saying the other.
+    b.take(.Split)
+    let (one, c) = next_time(mut b)
+    assert !c.two() && wishes(mut c) == "lee /casa/docs"
+    assert one == "folder = file:///casa/docs\ntabs = file:///casa/docs file:///x%20y/%25\nbeside = \nbeside_tabs = \n"
+    // Who has never had two finds nothing about them.
+    let d = opened(["docs/"])
+    let (none, _) = next_time(mut d)
+    assert none == "folder = file:///casa\ntabs = file:///casa\n"
+}
+
+test "a pane without an address, or whose folder is gone, does not spoil the start" {
+    // The trash has none, so there is one pane.
+    let a = two_panes()
+    a.go(std.path.OsPath.new())
+    answer(mut a, "", ["tirado"], 4)
+    let (_, b) = next_time(mut a)
+    assert !b.two() && wishes(mut b) == "lee /casa"
+    // With another tab, that one.
+    let _ = a.cross()
+    a.open_behind(path("/casa/docs"))
+    let (_, c) = next_time(mut a)
+    assert c.two() && wishes(mut c) == "lee /casa, lee /casa/docs"
+    // A disk that is not here: that side goes home, and the other one stays where it was.
+    let d = two_panes()
+    enter_in(mut d, "/disco/x", ["f"], 5)
+    let (_, e) = next_time(mut d)
+    answer(mut e, "/casa", ["docs/"], 1)
+    let _ = wishes(mut e)
+    let _ = e.hear(.Failed { turn: if e.other is .Some(p) { p.turn } else { 0u64 }, path: path("/disco/x"), code: std.os.ENOENT, watch: -1 })
+    assert wishes(mut e) == "lee /casa"
+    answer_there(mut e, "/casa", ["docs/"], 1)
+    assert sides(e) == "*/casa: docs | /casa: docs"
+}
+
+test "the order, what is hidden and the grid are the same on both sides" {
+    let a = opened(["ab", "c", ".d"])
+    a.take(.Split)
+    answer(mut a, "/casa", ["ab", "c", ".d"], 1)
+    assert sides(a) == "/casa: ab c | */casa: ab c"
+    a.take(.SortBy { by: .Name })
+    assert sides(a) == "/casa: c ab | */casa: c ab"
+    a.take(.At { right: false, msg: .SortBy { by: .Name } })
+    assert sides(a) == "*/casa: ab c | /casa: ab c"
+    a.choose(.Hidden, 1u64)
+    assert sides(a) == "*/casa: .d ab c | /casa: .d ab c"
+    // What is not shown any more is not selected on either side.
+    a.pick_all()
+    let _ = a.cross()
+    a.pick_all()
+    a.choose(.Hidden, 0u64)
+    assert sides(a) == "/casa: [ab] [c] | */casa: [ab] [c]" && a.pane.count == 2u64
+    // What was cut is pale on both.
+    a.act(.Cut)
+    let pale: fn(Pane) -> u64 = { p =>
+        let n: u64 = 0u64
+        for f in p.faded { if f { n += 1u64 } }
+        n
+    }
+    assert pale(a.pane) == 2u64 && (if a.other is .Some(p) { pale(p) } else { 0u64 }) == 2u64
+    a.let_go()
+    assert pale(a.pane) == 0u64 && (if a.other is .Some(p) { pale(p) } else { 1u64 }) == 0u64
+}
+
+test "going to the grid and back, or to another width, keeps the place on both sides" {
+    let a = opened(many(400u64))
+    a.take(.Split)
+    answer(mut a, "/casa", many(400u64), 1)
+    a.pick_only(300u64)
+    a.reveal(300u64)
+    let _ = a.cross()
+    a.pick_only(150u64)
+    a.reveal(150u64)
+    let shows: fn(mut App) -> bool = { mut a =>
+        let ok = is_whole(a, a.pane.cursor)
+        let stance = a.lean_over()
+        ok = ok && is_whole(a, a.pane.cursor)
+        a.sit_back(move stance)
+        ok
+    }
+    assert shows(mut a)
+    a.show_as(true)
+    assert a.settings.grid && shows(mut a)
+    for w in [1_600.0f32, 870.0, 1_000.0, 480.0, 1_180.0] {
+        assert a.resize(ui.Size { w, h: 760.0 })
+        assert shows(mut a)
+    }
+    a.show_as(false)
+    assert shows(mut a)
+    // Opening and closing one changes the width too.
+    a.show_as(true)
+    a.take(.Split)
+    assert is_whole(a, a.pane.cursor)
+    a.take(.Split)
+    assert (if a.other is .Some(p) { a.sight_of(p).0 <= 150u64 && a.sight_of(p).1 > 150u64 } else { false })
+}
+
+test "the two fit side by side, and each point belongs to who is drawn there" {
+    let a = two_panes()
+    for w in [480.0f32, 481.0, 859.0, 860.0, 1_000.0, 1_180.0, 1_181.0, 3_840.0] {
+        let _ = a.resize(ui.Size { w, h: 760.0 })
+        let line = a.pane_x(true) - a.pane_x(false) - a.list_w()
+        assert a.pane_x(false) == a.side() && a.pane_x(true) + a.list_w() == w
+        assert line >= 1.0 && line <= 2.0 && a.list_w() == a.list_w().floor()
+        // With the side bar the lists would be too narrow for a name.
+        assert (a.side() > 0.0) == (w >= 860.0) && a.list_w() >= 238.0
+        // The menu opens under the pointer on either side.
+        for right in [false, true] {
+            a.take(.At { right, msg: .Press { x: 60.0, y: row_top(0u64), button: .Right, clicks: 1u32, mods: PLAIN_KEYS } })
+            assert a.right == right && a.list_x() == a.pane_x(right)
+            assert if a.mode is .Menu { x, y, .. } { x == std.num.min(a.pane_x(right) + 60.0, w - MENU_W - 8.0) && y == a.list_y() + row_top(0u64) } else { false }
+            a.mode = .Browse
+        }
+    }
+    // One alone has all the room.
+    a.take(.Split)
+    let _ = a.resize(ui.Size { w: 700.0, h: 760.0 })
+    assert a.side() == SIDE && a.list_w() == 700.0 - SIDE
+}
+
+test "each side searches on its own" {
+    let a = two_panes()
+    a.type_in("x")
+    a.dig()
+    let mine = a.pane.quest
+    let _ = a.cross()
+    a.type_in("nota")
+    a.dig()
+    assert wishes(mut a) == "busca 'x' en /casa/docs, busca 'nota' en /casa"
+    assert asker(mine) == 1u64 && asker(a.pane.quest) == 0u64
+    // Each one takes its own answers, in whatever order they come.
+    let page = page_of("/casa/docs", ["hondo/x"])
+    assert a.hear(.Found { quest: mine, page: move page, total: 1u64, seen: 10u64, done: true })
+    assert found_now(mut a, ["nota", "docs/nota 1"], true)
+    assert sides(a) == "*/casa: [nota] docs/nota 1 | /casa/docs: [hondo/x]"
+    assert a.tab_names(a.pane)[0u64] == "nota en inicio"
+    // Closing the other only stops the other's.
+    a.take(.Split)
+    assert wishes(mut a) == "deja de buscar, olvida 2"
+    assert sides(a) == "*/casa: [nota] docs/nota 1" && a.pane.hunt.on
+    // The search can be opened again.
+    a.take(.ReopenTab)
+    assert wishes(mut a) == "deja de buscar, busca 'x' en /casa/docs otra vez, lee /casa/docs"
+}
+
+test "time goes by for both sides" {
+    let a = two_panes()
+    // The pointer rests on a folder of the other one.
+    a.take(.At { right: false, msg: .Hover { row: 1u64 } })
+    assert a.due() == 60u64 * MS
+    pass(mut a, 60u64)
+    assert wishes(mut a) == "adelanta /casa/fotos"
+    assert a.due() == std.u64.MAX
+    // It may be entered from either.
+    let _ = a.hear(.Ahead { page: page_of("/casa/fotos", ["f"]) })
+    a.go(path("/casa/fotos"))
+    assert sides(a) == "/casa: docs fotos nota | */casa/fotos: f"
+    answer(mut a, "/casa/fotos", ["f"], 3)
+    let _ = wishes(mut a)
+    // Something changes there.
+    a.changed([1])
+    assert a.due() == 80u64 * MS
+    pass(mut a, 80u64)
+    assert wishes(mut a) == "lee /casa"
+    // And again while it is being read, which has to be seen too.
+    a.changed([1])
+    answer_there(mut a, "/casa", ["docs/"], 1)
+    pass(mut a, 80u64)
+    assert wishes(mut a) == "lee /casa"
+    answer_there(mut a, "/casa", ["docs/"], 1)
+    assert a.due() == std.u64.MAX
+    // Who loses count reads everything again.
+    a.changed([-1])
+    pass(mut a, 100u64)
+    assert wishes(mut a) == "lee /casa/fotos, lee /casa"
+}
+
+test "the pictures of both sides are wanted, those with the focus first" {
+    let a = laid(["a.png", "b.txt", "c.png"])
+    a.take(.Split)
+    answer(mut a, "/casa", ["a.png", "b.txt", "c.png"], 1)
+    enter_in(mut a, "/casa/docs", ["d.png", "a.png"], 2)
+    a.want_prints()
+    assert due(a) == "a.png d.png a.png c.png"
+    // The same file on both is made once.
+    enter_in(mut a, "/casa", ["a.png", "b.txt", "c.png"], 1)
+    a.want_prints()
+    assert due(a) == "a.png c.png"
+    assert deliver(mut a, 172u32, 100u32) == "a.png"
+    uploaded(mut a)
+    let .Some(p) = a.other else { return }
+    let shot: fn(App, Pane) -> bool = { a, p => a.shot_of(p.page, p.rows[0u64].to_u64()) is .Some(_) }
+    assert shot(a, a.pane) && shot(a, p)
+}

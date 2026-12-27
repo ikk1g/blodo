@@ -178,6 +178,9 @@ pub struct Texts {
     copy: str
     cut: str
     paste: str
+    /// To the folder of the other pane.
+    copy_over: str
+    move_over: str
     rename: str
     rename_many: str
     pack: str

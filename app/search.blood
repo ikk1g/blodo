@@ -367,8 +367,8 @@ priv fn Block.shelf_of(b: Block, i: u64) -> Shelf {
 /// What the walkers of one search share.
 struct Walk {
     id: u64
-    /// For the finder that searches in servers.
-    far: bool
+    /// The finder that sent them out.
+    desk: u64
     hidden: bool
     stop: std.sync.Atomic<bool>
     /// Where other disks begin, as paths from the root.
@@ -384,7 +384,7 @@ struct Lane {
     left: std.sync.Atomic<u64>
 }
 
-fn Walk.new(id: u64, far: bool, hidden: bool, edges: Edges) -> Walk {
+fn Walk.new(id: u64, desk: u64, hidden: bool, edges: Edges) -> Walk {
     let lanes = Vec.new_linear<Lane>()
     let starts: Vec<std.bytes.Bytes> = [std.bytes.Bytes.new()]
     for d in edges.disks { starts.push(d.clone()) }
@@ -395,7 +395,7 @@ fn Walk.new(id: u64, far: bool, hidden: bool, edges: Edges) -> Walk {
         let _ = todo.send(s.clone())
         lanes.push_linear(Lane { todo, left: std.sync.Atomic.new(1u64) })
     }
-    Walk { id, far, hidden, stop: std.sync.Atomic.new(false), edges: edges.all.clone(), lanes }
+    Walk { id, desk, hidden, stop: std.sync.Atomic.new(false), edges: edges.all.clone(), lanes }
 }
 
 priv fn has_hidden(path: [u8]) -> bool {
@@ -491,29 +491,28 @@ fn walker(l: Line, w: Walk, lane: Lane, top: std.os.DirFd) needs { std.os.Libc }
             since = now
         }
     }
-    l.tell_finder(w.far, .Part { walk: w.id, block: move block, last: true })
+    l.tell_finder(w.desk, .Part { walk: w.id, block: move block, last: true })
 }
 
 priv fn Walk.hand_in(w: Walk, l: Line, mut block: Block) {
-    l.tell_finder(w.far, .Part { walk: w.id, block: std.mem.replace(mut block, Block {}), last: false })
+    l.tell_finder(w.desk, .Part { walk: w.id, block: std.mem.replace(mut block, Block {}), last: false })
 }
 
 // The finder
 
-/// Sends something to one of the two finders.
-fn Line.tell_finder(l: Line, far: bool, move what: Find) { let _ = if far { l.far_finds.send(move what) } else { l.finds.send(move what) } }
+/// Sends something to finder number `desk`.
+fn Line.tell_finder(l: Line, desk: u64, move what: Find) { let _ = l.finds[desk].send(move what) }
 
 /// The next thing for a finder, or nothing if it does not come in `wait` nanoseconds.
-priv fn Line.for_finder(l: Line, far: bool, wait: u64) -> Option<Find> {
-    if wait == 0u64 { return if far { l.far_finds.try_recv().ok() } else { l.finds.try_recv().ok() } }
-    if far { l.far_finds.recv_timeout(wait).ok() } else { l.finds.recv_timeout(wait).ok() }
+priv fn Line.for_finder(l: Line, desk: u64, wait: u64) -> Option<Find> {
+    if wait == 0u64 { l.finds[desk].try_recv().ok() } else { l.finds[desk].recv_timeout(wait).ok() }
 }
 
-/// What the thread that searches keeps from one question to the next.
+/// What a thread that searches keeps from one question to the next.
 struct Finder {
-    /// It searches in servers.
-    far: bool = false
-    /// The other finder has the last question, because it was about a server.
+    /// Which one it is. Those from `PANES` on search in servers.
+    desk: u64 = 0u64
+    /// The one for servers has the last question, because it was about one.
     away: bool = false
     seek: Seek = Seek {}
     /// The names under `seek.root`, as they were last read to the end.
@@ -541,12 +540,14 @@ struct Finder {
     open: bool = true
 }
 
-/// Answers searches until the line is hung up. There is one for this computer, which hears every
+/// Answers searches until the line is hung up. Each pane has one for this computer, which hears every
 /// question, and another for servers.
-pub fn finder(l: Line, far: bool) needs { Sys, Wake, std.os.Libc, std.tasks.Tasks } {
-    let f = Finder { far }
+pub fn finder(l: Line, desk: u64) needs { Sys, Wake, std.os.Libc, std.tasks.Tasks } {
+    let f = Finder { desk }
     while f.open { if f.wanted { f.send_out(l) } else { f.attend(l) } }
 }
+
+priv fn Finder.far(f: Finder) -> bool { f.desk >= PANES }
 
 /// Sends out the walkers and attends to the window until they are all back, or nobody needs them.
 fn Finder.send_out(mut f: Finder, l: Line) needs { Sys, Wake, std.os.Libc, std.tasks.Tasks } {
@@ -558,7 +559,7 @@ fn Finder.send_out(mut f: Finder, l: Line) needs { Sys, Wake, std.os.Libc, std.t
     let there = try {
         let top = std.os.DirFd.open_dir_bytes(f.seek.root.view_of())?
         defer std.os.DirFd.close_quiet(move top)
-        let w = Walk.new(f.walk, f.far, f.seek.hidden, edges(table.view_of(), f.seek.root.view_of()))
+        let w = Walk.new(f.walk, f.desk, f.seek.hidden, edges(table.view_of(), f.seek.root.view_of()))
         defer Walk.release(move w)
         let each = if w.lanes.len() == 1u64 { WALKERS } else { WALKERS / 2u64 }
         scope {
@@ -593,16 +594,16 @@ fn Finder.attend(mut f: Finder, l: Line) needs { Sys, Wake, std.os.Libc, std.tas
         match move what {
             .Seek { seek } => {
                 f.let_go(l)
-                if f.far || far_net(seek.root, l.net_list()) is .None { f.start(l, move seek) } else {
+                if f.far() || far_net(seek.root, l.net_list()) is .None { f.start(l, move seek) } else {
                     f.away = true
-                    l.tell_finder(true, .Seek { seek })
+                    l.tell_finder(f.desk + PANES, .Seek { seek })
                     // In case it is still asleep.
                     let _ = l.bell.send(true)
                     f.rest_now()
                     if walking { return }
                 }
             }
-            .Look { quest, at } => { if quest == f.seek.quest { f.look(l, at) } else if f.away { l.tell_finder(true, .Look { quest, at }) } }
+            .Look { quest, at } => { if quest == f.seek.quest { f.look(l, at) } else if f.away { l.tell_finder(f.desk + PANES, .Look { quest, at }) } }
             .Part { walk, block, last } => { if walk == f.walk && f.out > 0u64 { f.take_in(l, move block, last) } }
             .Rest => {
                 f.let_go(l)
@@ -613,9 +614,9 @@ fn Finder.attend(mut f: Finder, l: Line) needs { Sys, Wake, std.os.Libc, std.tas
     }
 }
 
-/// The question the other finder has is over.
+/// The question the one for servers has is over.
 priv fn Finder.let_go(mut f: Finder, l: Line) {
-    if f.away { l.tell_finder(true, .Rest) }
+    if f.away { l.tell_finder(f.desk + PANES, .Rest) }
     f.away = false
 }
 
@@ -628,7 +629,7 @@ priv fn Finder.rest_now(mut f: Finder) {
 
 /// The next message, or nothing if there was something else to do first.
 fn Finder.next(mut f: Finder, l: Line) -> Option<Find> needs { Sys, Wake, std.os.Libc, std.tasks.Tasks } {
-    if l.for_finder(f.far, 0u64) is .Some(m) { return .Some(m) }
+    if l.for_finder(f.desk, 0u64) is .Some(m) { return .Some(m) }
     let wait: u64 = KEEP_FOR
     if f.tell_at != 0u64 {
         let now = std.perf.now_ns()
@@ -641,8 +642,8 @@ fn Finder.next(mut f: Finder, l: Line) -> Option<Find> needs { Sys, Wake, std.os
         f.read_on(l)
         return .None
     }
-    if l.for_finder(f.far, wait) is .Some(m) { return .Some(m) }
-    if (if f.far { l.far_finds.is_closed() } else { l.finds.is_closed() }) { f.open = false }
+    if l.for_finder(f.desk, wait) is .Some(m) { return .Some(m) }
+    if l.finds[f.desk].is_closed() { f.open = false }
     else if wait == KEEP_FOR && f.out == 0u64 && f.seek.quest == 0u64 {
         // Nobody came back to the search.
         f.index = Index {}
@@ -683,7 +684,7 @@ fn Finder.take_in(mut f: Finder, l: Line, move block: Block, last: bool) needs {
 fn Finder.answer(mut f: Finder, l: Line) needs { Sys, Wake, std.os.Libc, std.tasks.Tasks } {
     f.tell_at = 0u64
     // A newer question is already on its way.
-    if l.quest.load(.Relaxed) > f.seek.quest || f.seek.quest == 0u64 { return }
+    if l.quest.past(f.seek.quest) || f.seek.quest == 0u64 { return }
     let began = std.perf.now_ns()
     let words = Words.of(f.seek.query)
     let whole = f.index.whole
@@ -713,7 +714,7 @@ priv fn Finder.first_look(mut f: Finder, l: Line) -> u64 needs { Sys, std.os.Lib
     let _ = try {
         let top = std.os.DirFd.open_dir_bytes(f.seek.root.view_of())?
         defer std.os.DirFd.close_quiet(move top)
-        f.list.guard = l.guard(top, f.far)
+        f.list.guard = l.guard(top, f.far())
         f.list.look_first(top, l.pace)
         true
     } catch { _ => false }
@@ -728,7 +729,7 @@ priv fn Finder.look(mut f: Finder, l: Line, at: Vec<u32>) needs { Sys, Wake, std
     for i in at { if i.to_u64() < f.list.len() && !f.list.meta[i.to_u64()].known { left.push(i) } }
     left.sort_by({ a, b => f.list.spot[a.to_u64()].cmp(f.list.spot[b.to_u64()]) })
     let i: u64 = 0u64
-    while i < left.len() && l.quest.load(.Relaxed) <= f.seek.quest {
+    while i < left.len() && !l.quest.past(f.seek.quest) {
         let to = std.num.min(i + 8u64, left.len())
         f.read_these(l, left[i..to].to_vec(), false)
         i = to

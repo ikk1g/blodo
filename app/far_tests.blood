@@ -76,7 +76,7 @@ test "links into a server are told apart, and what they are comes when it answer
                 one.join_ok()
                 two.join_ok()
             }
-            l.turn.store(1u64, .Relaxed)
+            l.turn.set(1u64)
             l.ask(.Folder { turn: 1u64, path: at(root, "casa") })
             let list = Listing {}
             if hear(l) is .Folder { page, .. } { list = page.list.clone() }
@@ -97,8 +97,8 @@ test "links into a server are told apart, and what they are comes when it answer
             assert list.meta[list.find(b"a nada") ?? 0u64].flags == (IS_LINK | IS_BROKEN)
 
             // Reading there is for the threads kept for it, also through a link.
-            l.turn.store(2u64, .Relaxed)
-            l.ask(.Ahead { path: at(root, "casa/z") })
+            l.turn.set(2u64)
+            l.ask(.Ahead { turn: 2u64, path: at(root, "casa/z") })
             l.ask(.Folder { turn: 2u64, path: at(root, "casa/z") })
             match move hear(l) {
                 .Folder { page, .. } => {
@@ -113,9 +113,9 @@ test "links into a server are told apart, and what they are comes when it answer
                 _ => { assert false }
             }
             // A search in the server is for the other finder.
-            let near = fork { finder(l, false) }
+            let near = fork { finder(l, 0u64) }
             defer near.join_ok()
-            l.tell_finder(false, .Seek { seek: Seek { quest: 1u64, root: at(root, "casa/z"), query: "lis" } })
+            l.tell_finder(0u64, .Seek { seek: Seek { quest: 1u64, root: at(root, "casa/z"), query: "lis" } })
             match move hear(l) {
                 .Found { page, .. } => { assert names_of(page.list) == "lista" }
                 _ => { assert false }
@@ -131,7 +131,7 @@ test "a server gets one question at a time, and the others do not wait for it" {
     provide { Sys, std.os.Libc } {
         let l = Line.new(std.path.OsPath.from_str("/casa/Trash"))
         defer Line.release(move l)
-        l.turn.store(1u64, .Relaxed)
+        l.turn.set(1u64)
         l.write_to(b"/uno", folder(1u64))
         l.write_to(b"/uno", .Weigh { path: std.path.OsPath.from_str("/uno") })
         l.write_to(b"/uno", .Weigh { path: std.path.OsPath.from_str("/uno") })
@@ -143,7 +143,7 @@ test "a server gets one question at a time, and the others do not wait for it" {
         assert l.next_letter() is .None
         // A newer question about a folder takes the place of those that wait, and how full it is
         // is only asked once.
-        l.turn.store(3u64, .Relaxed)
+        l.turn.set(3u64)
         l.write_to(b"/uno", folder(2u64))
         l.write_to(b"/uno", folder(3u64))
         assert l.post.with({ mut p => p.todo.len() }) == 2u64

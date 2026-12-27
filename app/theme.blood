@@ -20,7 +20,8 @@ pub struct Look {
     /// A shape whose dots are not lit.
     unlit: ui.Color
     blood: ui.Color
-    /// The text on a stamp.
+    /// The stamp on what is selected, and the text on it.
+    stamp: ui.Color
     ink: ui.Color
     /// Red for letters and thin lines.
     bright: ui.Color
@@ -47,6 +48,7 @@ pub const DARK: Look = Look {
     dim: ui.Color.from_rgb(0x74716du32, 1.0)
     unlit: ui.Color.from_rgb(0x6e6a66u32, 1.0)
     blood: ui.Color.from_rgb(0xdc1f3au32, 1.0)
+    stamp: ui.Color.from_rgb(0xdc1f3au32, 1.0)
     ink: ui.Color.from_rgb(0x0a0a0au32, 1.0)
     bright: ui.Color.from_rgb(0xff4258u32, 1.0)
     pale: ui.Color.from_rgb(0xe8a0a8u32, 1.0)
@@ -68,6 +70,7 @@ pub const LIGHT: Look = Look {
     dim: ui.Color.from_rgb(0x77716bu32, 1.0)
     unlit: ui.Color.from_rgb(0x8b857fu32, 1.0)
     blood: ui.Color.from_rgb(0xc8102eu32, 1.0)
+    stamp: ui.Color.from_rgb(0xc8102eu32, 1.0)
     ink: ui.Color.from_rgb(0xffffffu32, 1.0)
     bright: ui.Color.from_rgb(0xc8102eu32, 1.0)
     pale: ui.Color.from_rgb(0x9a4a55u32, 1.0)
@@ -77,6 +80,20 @@ pub const LIGHT: Look = Look {
     hover: ui.Color.from_rgb(0xf7f5f3u32, 1.0)
     veil: ui.Color.from_rgb(0x171412u32, 0.4)
 }
+
+/// The colours of a pane without the focus. What is selected there loses the red, which says where the
+/// user is, and the rest sinks a little into the paper.
+pub fn Look.at_rest(move l: Look) -> Look {
+    let text = l.sunk(l.text, 0.25)
+    Look {
+        text, soft: l.sunk(l.soft, 0.15), unlit: l.sunk(l.unlit, 0.2)
+        blood: l.sunk(l.blood, 0.4), shine: l.sunk(l.shine, 0.4)
+        stamp: l.edge, ink: text, bright: l.soft, wash: l.raised
+        ..l
+    }
+}
+
+priv fn Look.sunk(l: Look, c: ui.Color, part: f32) -> ui.Color { ui.Color.mix_srgb(c, l.paper, part) }
 
 /// OpenMono Kinky advances exactly 0.6 em, so a width is a count of letters.
 pub const TEXT: f32 = 15.0
