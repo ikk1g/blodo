@@ -179,6 +179,7 @@ pub struct Texts {
     cut: str
     paste: str
     rename: str
+    rename_many: str
     pack: str
     copy_path: str
     /// To make a folder a favourite, which is always in the side bar, and the opposite.
@@ -213,6 +214,26 @@ pub struct Texts {
     pack_again: str
     not_packed: str
     not_all_packed: str
+
+    // Bulk rename
+
+    /// 0: how many `item`.
+    batch_title: str
+    batch_replace: str
+    batch_add: str
+    batch_number: str
+    batch_find: str
+    batch_with: str
+    batch_before: str
+    batch_after: str
+    batch_base: str
+    batch_start: str
+    batch_yes: str
+    batch_none: str
+    batch_count: Noun
+    /// 0: the clashing name.
+    batch_same: str
+    batch_bad_start: str
 
     // The settings
 
@@ -290,6 +311,8 @@ pub struct Texts {
     cannot_terminal: str
     /// 0: why.
     cannot_rename: str
+    /// 0: the name, 1: why.
+    cannot_rename_one: str
     cannot_make: str
     cannot_undo: str
     cannot_pack: str
@@ -338,6 +361,7 @@ pub struct Texts {
     stopped: str
     /// 0: the name.
     renamed: str
+    renamed_many: Noun
     folder_made: str
     /// How a new folder is called.
     folder_name: str

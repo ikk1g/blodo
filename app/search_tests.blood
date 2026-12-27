@@ -350,3 +350,16 @@ test "changing the question many times ends with the answer to the last one" {
         }
     }
 }
+
+test "recursive filters work alone, with a name, and with a parent folder" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+        let ix = index_of([":Fotos/ notas.pdf notas.pdf.bak", "Fotos:Viaje.JPG viaje.png viaje.jpg/ imagen.pdf", "Fotos/viaje.jpg:otra.png"])
+        assert hunted(ix, "EXT:PDF") == "notas.pdf Fotos/imagen.pdf"
+        assert hunted(ix, "fotos ext:jpg,png") == "Fotos/Viaje.JPG Fotos/viaje.png Fotos/viaje.jpg/otra.png"
+        assert hunted(ix, "viaje *.jpg") == "Fotos/Viaje.JPG"
+        assert hunted(ix, "type:folder") == "Fotos Fotos/viaje.jpg"
+        assert hunted(ix, "viaje tipo:carpeta") == "Fotos/viaje.jpg"
+        assert hunted(ix, "tipo:archivo type:folder") == ""
+        assert hunted(ix, "type:file notas") == "notas.pdf notas.pdf.bak"
+    }
+}

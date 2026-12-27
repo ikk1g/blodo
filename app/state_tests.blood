@@ -66,6 +66,7 @@ priv fn wishes(mut a: App) -> str {
             }
             .Do { task } => match task.job {
                 .Rename { dir, from, to } => "renombra ${dir.to_str_lossy()}/${shown_name(from.view_of())} a ${shown_name(to.view_of())}"
+                .RenameMany { items } => "renombra ${items.len()}"
                 .NewFolder { dir } => "crea en ${dir.to_str_lossy()}"
                 .Put { from, into, copy } => "${if copy { "copia" } else { "mueve" }} ${paths_text(from)} a ${into.to_str_lossy()}"
                 .Trash { paths } => "tira ${paths_text(paths)}"
@@ -776,17 +777,28 @@ test "the menu goes round with the arrows and skips what is off" {
     let a = opened(["a", "b"])
     a.pick_all()
     a.open_menu(100.0, 100.0)
-    // With two selected there is no renaming.
+    // With two selected, bulk rename is available too.
     let steps = ""
-    for _i in 0u64..9u64 {
+    for _i in 0u64..10u64 {
         a.key(.Down, PLAIN_KEYS)
         if a.mode is .Menu { items, at, .. } { steps.push("${items[at].label}, ") }
     }
-    assert steps == "abrir, vista previa, copiar, cortar, pegar, comprimir…, copiar la ruta, tirar a la papelera, abrir, "
+    assert steps == "abrir, vista previa, copiar, cortar, pegar, cambiar nombres…, comprimir…, copiar la ruta, tirar a la papelera, abrir, "
     a.key(.Up, PLAIN_KEYS)
     a.key(.Enter, PLAIN_KEYS)
     assert wishes(mut a) == "tira /casa/a+/casa/b"
     assert a.mode is .Browse
+    // In a search with two selected, "go to its folder" is off and arrows skip it.
+    let found = opened(["x/a", "x/b"])
+    found.hunt = Hunt { on: true, done: true, answered: true, total: 2u64, seen: 2u64 }
+    found.pick_all()
+    found.open_menu(100.0, 100.0)
+    let skip = ""
+    for _i in 0u64..4u64 {
+        found.key(.Down, PLAIN_KEYS)
+        if found.mode is .Menu { items, at, .. } { skip.push("${items[at].label}, ") }
+    }
+    assert skip == "abrir, vista previa, copiar, cortar, "
     // It stays inside the window.
     a.open_menu(5_000.0, 5_000.0)
     if a.mode is .Menu { x, y, items, .. } {

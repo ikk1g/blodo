@@ -1,0 +1,319 @@
+namespace explorer
+
+/// Writes into the active field of the bulk rename card.
+priv fn batch_type(mut a: App, second: bool, text: str) {
+    if !(a.mode is .Batch { .. }) { return }
+    let .Batch { batch } = std.mem.replace(mut a.mode, .Browse) else { return }
+    let b = move batch
+    b.at_second = second
+    if second { b.second.set(text) } else { b.first.set(text) }
+    a.mode = .Batch { batch: move b }
+}
+
+priv fn batch_plan(a: App) -> BatchPlan {
+    let .Batch { batch } = a.mode else { return BatchPlan { rows: [], changed: 0u64, problem: .None, ready: false } }
+    batch.plan(a.t)
+}
+
+priv fn batch_result_text(p: BatchPlan) -> str {
+    let out = ""
+    for i in 0u64..p.rows.len() {
+        if i > 0u64 { out.push(", ") }
+        out.push("${p.rows[i].from}->${p.rows[i].to}")
+        if p.rows[i].bad is .Some(_) { out.push("!") }
+    }
+    out
+}
+
+test "F2 opens inline rename for one item and bulk rename for two or more" {
+    let a = opened(["a.jpg", "b.jpg", "c.jpg"])
+    a.act(.Rename)
+    assert a.mode is .Browse
+    a.pick_only(0u64)
+    a.key(.F { n: 2u8 }, ui.Mods {})
+    assert a.mode is .Rename { .. }
+    a.cancel()
+
+    a.pick_all()
+    a.key(.F { n: 2u8 }, ui.Mods {})
+    assert a.mode is .Batch { .. }
+    assert a.focus is .Field
+    a.cancel()
+    assert a.mode is .Browse
+
+    // Never in the trash.
+    let bin = App.new(path("/casa"), path("/casa/Trash"))
+    bin.speak(.Spanish)
+    bin.go(std.path.OsPath.new())
+    answer(mut bin, "", ["a", "b"], 1)
+    bin.pick_all()
+    bin.act(.Rename)
+    assert bin.mode is .Browse
+}
+
+test "bulk rename replaces text across names including extensions" {
+    let a = opened(["IMG_01.JPG", "IMG_02.JPG", "notas.txt"])
+    a.pick_all()
+    a.act(.Rename)
+    let p0 = batch_plan(a)
+    assert !p0.ready
+    assert p0.changed == 0u64
+
+    batch_type(mut a, false, "IMG_")
+    batch_type(mut a, true, "viaje_")
+    let p1 = batch_plan(a)
+    assert p1.ready
+    assert p1.changed == 2u64
+    assert batch_result_text(p1) == "IMG_01.JPG->viaje_01.JPG, IMG_02.JPG->viaje_02.JPG, notas.txt->notas.txt"
+
+    // Changing only the extension works too.
+    batch_type(mut a, false, ".JPG")
+    batch_type(mut a, true, ".jpg")
+    let p2 = batch_plan(a)
+    assert p2.ready
+    assert batch_result_text(p2) == "IMG_01.JPG->IMG_01.jpg, IMG_02.JPG->IMG_02.jpg, notas.txt->notas.txt"
+
+    a.accept()
+    assert a.mode is .Browse
+    assert wishes(mut a) == "renombra 2"
+}
+
+test "bulk rename add mode keeps file extensions and compound tar extensions" {
+    let a = opened(["carpeta.v1/", "foto.jpg", "copia.tar.gz", ".oculto"])
+    a.settings.hidden = true
+    a.lay_out()
+    a.pick_all()
+    a.act(.Rename)
+    a.batch_as(.Add)
+    batch_type(mut a, false, "2026-")
+    batch_type(mut a, true, "-ok")
+    let p = batch_plan(a)
+    assert p.ready
+    assert p.changed == 4u64
+    assert batch_result_text(p) == "carpeta.v1->2026-carpeta.v1-ok, .oculto->2026-.oculto-ok, copia.tar.gz->2026-copia-ok.tar.gz, foto.jpg->2026-foto-ok.jpg"
+}
+
+test "bulk rename number mode pads automatically and supports # placeholders" {
+    let a = opened(["uno.jpg", "dos.png", "carpeta/"])
+    a.pick_all()
+    a.act(.Rename)
+    a.batch_as(.Number)
+    // Default base is the folder name ("casa") and start is "1".
+    let p0 = batch_plan(a)
+    assert p0.ready
+    assert batch_result_text(p0) == "carpeta->casa 01, dos.png->casa 02.png, uno.jpg->casa 03.jpg"
+
+    // Trailing dash avoids an extra space.
+    batch_type(mut a, false, "viaje-")
+    batch_type(mut a, true, "005")
+    assert batch_result_text(batch_plan(a)) == "carpeta->viaje-005, dos.png->viaje-006.png, uno.jpg->viaje-007.jpg"
+
+    // Explicit # run controls placement and minimum width.
+    batch_type(mut a, false, "dia-###-ok")
+    batch_type(mut a, true, "9")
+    assert batch_result_text(batch_plan(a)) == "carpeta->dia-009-ok, dos.png->dia-010-ok.png, uno.jpg->dia-011-ok.jpg"
+
+    // Invalid start blocks acceptance.
+    batch_type(mut a, true, "abc")
+    let bad = batch_plan(a)
+    assert !bad.ready
+    assert bad.problem == .Some("escribe un número para empezar")
+    a.accept()
+    assert a.mode is .Batch { .. }
+    assert a.focus is .Field
+}
+
+test "bulk rename catches invalid names, duplicate targets and sibling clashes, while allowing chains and swaps" {
+    let a = opened(["a.txt", "b.txt", "c.txt", "ocupado.txt"])
+    a.pick_only(0u64)
+    a.pick_toggle(1u64)
+    a.act(.Rename)
+
+    // Slash in name is rejected.
+    batch_type(mut a, false, ".txt")
+    batch_type(mut a, true, "/mal")
+    let p_slash = batch_plan(a)
+    assert !p_slash.ready
+    assert p_slash.problem == .Some("el nombre no puede llevar /")
+
+    // Duplicate target: b.txt -> a.txt while a.txt stays a.txt.
+    batch_type(mut a, false, "b")
+    batch_type(mut a, true, "a")
+    let p_dup = batch_plan(a)
+    assert !p_dup.ready
+    assert p_dup.problem == .Some("dos se llamarían a.txt")
+
+    // Sibling clash: a.txt -> ocupado.txt (not in selection).
+    batch_type(mut a, false, "a")
+    batch_type(mut a, true, "ocupado")
+    let p_taken = batch_plan(a)
+    assert !p_taken.ready
+    assert p_taken.problem == .Some("ya hay algo llamado ocupado.txt")
+
+    // Chain: select a.txt, b.txt -> number starting at 2? Or rename 1.txt->2.txt, 2.txt->3.txt.
+    let chain = opened(["1.txt", "2.txt", "9.txt"])
+    chain.pick_only(0u64)
+    chain.pick_toggle(1u64)
+    chain.act(.Rename)
+    chain.batch_as(.Number)
+    batch_type(mut chain, false, "#")
+    batch_type(mut chain, true, "2")
+    let p_chain = batch_plan(chain)
+    assert p_chain.ready
+    assert batch_result_text(p_chain) == "1.txt->2.txt, 2.txt->3.txt"
+}
+
+test "bulk rename card tab, cycling and spot hit-testing" {
+    let a = opened(["a.txt", "b.txt"])
+    a.pick_all()
+    a.act(.Rename)
+    assert a.mode is .Batch { batch } && batch.way is .Replace && !batch.at_second
+    a.batch_tab()
+    assert a.mode is .Batch { batch } && batch.at_second
+    a.batch_next(false)
+    assert a.mode is .Batch { batch } && batch.way is .Add && !batch.at_second
+    a.batch_next(false)
+    assert a.mode is .Batch { batch } && batch.way is .Number && !batch.at_second
+    a.batch_next(true)
+    assert a.mode is .Batch { batch } && batch.way is .Add
+
+    let w = batch_w(1_180.0)
+    let h = batch_h(760.0)
+    let ways = ""
+    let x: f32 = 0.0
+    while x < w {
+        let s = batch_spot(SPANISH, w, h, x, 65.0)
+        let one = if s is .Way { ix } { "$ix" } else { "-" }
+        if !std.text.ends_with(ways, one) { ways.push(one) }
+        x += 1.0
+    }
+    assert ways == "-0-1-2-"
+    assert batch_spot(SPANISH, w, h, w - 60.0, h - 36.0) is .Accept
+    assert batch_spot(SPANISH, w, h, w - 200.0, h - 36.0) is .Cancel
+    assert batch_spot(SPANISH, w, h, 20.0, 20.0) is .Blank
+    assert batch_spot(SPANISH, w, h, -1.0, 20.0) is .Outside
+    assert batch_spot(SPANISH, w, h, 20.0, h + 1.0) is .Outside
+}
+
+test "disk bulk rename handles swaps, chains, rollback and undo cleanly" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("explorer-batch")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let dir = std.path.OsPath.from_str(root)
+        let own = dir.join(b"Trash")
+        let p = Progress {}
+
+        std.sys.Fs.write("$root/a.txt", b"alfa")?
+        std.sys.Fs.write("$root/b.txt", b"beta")?
+        std.sys.Fs.write("$root/c.txt", b"gamma")?
+
+        // Swap a.txt <-> b.txt and shift c.txt -> d.txt in one batch.
+        let swap = perform(.RenameMany { items: [
+            RenameOne { dir: dir.clone(), from: bytes_of("a.txt"), to: bytes_of("b.txt") }
+            RenameOne { dir: dir.clone(), from: bytes_of("b.txt"), to: bytes_of("a.txt") }
+            RenameOne { dir: dir.clone(), from: bytes_of("c.txt"), to: bytes_of("d.txt") }
+        ] }, own, SPANISH, p)
+        assert !swap.bad
+        assert swap.text == "3 elementos renombrados"
+        assert swap.names.len() == 3u64
+        assert std.sys.Fs.read_text("$root/a.txt")? == "beta"
+        assert std.sys.Fs.read_text("$root/b.txt")? == "alfa"
+        assert std.sys.Fs.read_text("$root/d.txt")? == "gamma"
+        assert list_text(root) == "a.txt | b.txt | d.txt"
+
+        // Undo restores original contents and names.
+        let back = perform(.Undo { what: swap.undo }, own, SPANISH, p)
+        assert !back.bad
+        assert back.text == "deshecho"
+        assert std.sys.Fs.read_text("$root/a.txt")? == "alfa"
+        assert std.sys.Fs.read_text("$root/b.txt")? == "beta"
+        assert std.sys.Fs.read_text("$root/c.txt")? == "gamma"
+        assert list_text(root) == "a.txt | b.txt | c.txt"
+
+        // Chain: a->b, b->c, c->d.
+        let chain = perform(.RenameMany { items: [
+            RenameOne { dir: dir.clone(), from: bytes_of("a.txt"), to: bytes_of("b.txt") }
+            RenameOne { dir: dir.clone(), from: bytes_of("b.txt"), to: bytes_of("c.txt") }
+            RenameOne { dir: dir.clone(), from: bytes_of("c.txt"), to: bytes_of("d.txt") }
+        ] }, own, ENGLISH, p)
+        assert !chain.bad
+        assert chain.text == "3 items renamed"
+        assert std.sys.Fs.read_text("$root/b.txt")? == "alfa"
+        assert std.sys.Fs.read_text("$root/c.txt")? == "beta"
+        assert std.sys.Fs.read_text("$root/d.txt")? == "gamma"
+        assert list_text(root) == "b.txt | c.txt | d.txt"
+
+        // Undo blocked by a newly created a.txt rolls back cleanly and keeps Undo for retry.
+        std.sys.Fs.write("$root/a.txt", b"bloqueo")?
+        let blocked = perform(.Undo { what: chain.undo }, own, ENGLISH, p)
+        assert blocked.bad
+        assert blocked.undo is .Rename { .. }
+        assert std.sys.Fs.read_text("$root/b.txt")? == "alfa"
+        assert std.sys.Fs.read_text("$root/c.txt")? == "beta"
+        assert std.sys.Fs.read_text("$root/d.txt")? == "gamma"
+        assert list_text(root) == "a.txt | b.txt | c.txt | d.txt"
+
+        // Remove the blocker and undo again: succeeds completely.
+        let _ = Sys.unlink(c_path(dir.join(b"a.txt").view_of()).view_of())?
+        let retry = perform(.Undo { what: blocked.undo }, own, ENGLISH, p)
+        assert !retry.bad
+        assert std.sys.Fs.read_text("$root/a.txt")? == "alfa"
+        assert std.sys.Fs.read_text("$root/b.txt")? == "beta"
+        assert std.sys.Fs.read_text("$root/c.txt")? == "gamma"
+        assert list_text(root) == "a.txt | b.txt | c.txt"
+
+        // Mid-batch collision rolls back everything (including staged temp files).
+        std.sys.Fs.write("$root/ocupado.txt", b"quieto")?
+        let fail_batch = perform(.RenameMany { items: [
+            RenameOne { dir: dir.clone(), from: bytes_of("a.txt"), to: bytes_of("b.txt") }
+            RenameOne { dir: dir.clone(), from: bytes_of("b.txt"), to: bytes_of("ocupado.txt") }
+        ] }, own, SPANISH, p)
+        assert fail_batch.bad
+        assert fail_batch.text == "ya hay algo llamado ocupado.txt"
+        assert std.sys.Fs.read_text("$root/a.txt")? == "alfa"
+        assert std.sys.Fs.read_text("$root/b.txt")? == "beta"
+        assert std.sys.Fs.read_text("$root/ocupado.txt")? == "quieto"
+        // Zero stray temporary files remain.
+        assert list_text(root) == "a.txt | b.txt | c.txt | ocupado.txt"
+    }
+}
+
+test "disk bulk rename orders children before parents and undoes parents before children" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("explorer-nested-batch")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root_str = tmp.path().clone()
+        let root = std.path.OsPath.from_str(root_str)
+        let own = root.join(b"Trash")
+        let sub = root.join(b"sub")
+        let _ = Sys.mkdir(c_path(sub.view_of()).view_of(), 0o755u32)?
+        std.sys.Fs.write("$root_str/sub/old.txt", b"dentro")?
+        let p = Progress {}
+
+        // Parent is listed BEFORE child to ensure sorting handles any input order.
+        let done = perform(.RenameMany { items: [
+            RenameOne { dir: root.clone(), from: bytes_of("sub"), to: bytes_of("sub2") }
+            RenameOne { dir: sub.clone(), from: bytes_of("old.txt"), to: bytes_of("new.txt") }
+        ] }, own, ENGLISH, p)
+        assert !done.bad
+        assert std.sys.Fs.read_text("$root_str/sub2/new.txt")? == "dentro"
+        assert look(sub.view_of(), false) is .None
+
+        let back = perform(.Undo { what: done.undo }, own, ENGLISH, p)
+        assert !back.bad
+        assert std.sys.Fs.read_text("$root_str/sub/old.txt")? == "dentro"
+        assert look(root.join(b"sub2").view_of(), false) is .None
+    }
+}
+
+test "work scheduler reserves all sources and targets of a bulk rename" {
+    let a = Task.new(1u64, std.bytes.Bytes.new(), .RenameMany { items: [
+        RenameOne { dir: way("/d"), from: bytes_of("a"), to: bytes_of("x") }
+        RenameOne { dir: way("/d"), from: bytes_of("b"), to: bytes_of("y") }
+    ] })
+    let b = Task.new(2u64, std.bytes.Bytes.new(), .Rename { dir: way("/d"), from: bytes_of("y"), to: bytes_of("z") })
+    let c = Task.new(3u64, std.bytes.Bytes.new(), .Rename { dir: way("/d"), from: bytes_of("other"), to: bytes_of("other2") })
+    assert clash(a.claim, b.claim)
+    assert !clash(a.claim, c.claim)
+}

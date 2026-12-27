@@ -130,6 +130,8 @@ pub fn Words.rank(w: Words, name: [u8], near: u32) -> u32 {
         }
         if best == 8u32 { best = rank_at(name, at, len) }
     }
+    // With a filter, the name itself already matches the requested type or suffix.
+    if best == 8u32 && w.filtered() { return if lacks { 4u32 } else { 0u32 } }
     if best < 8u32 && lacks { best + 4u32 } else { best }
 }
 
@@ -166,7 +168,7 @@ priv fn push_rank(mut out: std.bytes.Bytes, rank: u32, depth: u32, name: [u8]) {
 fn Block.search(b: Block, number: u64, words: Words) -> Vec<Hit1> {
     let out: Vec<Hit1> = []
     let key = std.bytes.Bytes.with_capacity(256u64)
-    if words.ends.len() == 1u64 {
+    if words.ends.len() == 1u64 && !words.filtered() {
         b.search_one(number, words.text.view_of(), mut key, mut out)
         return out
     }
@@ -177,7 +179,9 @@ fn Block.search(b: Block, number: u64, words: Words) -> Vec<Hit1> {
         push_fold(mut way, b.path(shelf))
         let near = words.bits_in(way.view_of())
         for i in shelf.first.to_u64()..b.shelf_end(s) {
-            let rank = words.rank(b.folded.view_range(b.fold_at[i].to_u64(), b.fold_end(i)), near)
+            let name = b.folded.view_range(b.fold_at[i].to_u64(), b.fold_end(i))
+            if words.filtered() && !words.allows(b.flags[i], name) { continue }
+            let rank = words.rank(name, near)
             if rank < 8u32 { out.push(b.hit(number, i, rank, shelf.depth, mut key)) }
         }
     }

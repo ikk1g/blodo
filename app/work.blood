@@ -37,6 +37,14 @@ pub fn Task.new(id: u64, net: std.bytes.Bytes, move job: Job) -> Task {
 pub fn Job.touches(j: Job) -> Vec<std.path.OsPath> {
     match j {
         .Rename { dir, from, to } => [dir.join(from.view_of()), dir.join(to.view_of())]
+        .RenameMany { items } => {
+            let out: Vec<std.path.OsPath> = []
+            for it in items {
+                out.push(it.dir.join(it.from.view_of()))
+                out.push(it.dir.join(it.to.view_of()))
+            }
+            out
+        }
         // Its name is not known yet.
         .NewFolder { dir } => [dir.join(b"\n")]
         .Put { from, into, .. } => {
@@ -74,6 +82,14 @@ pub fn Job.touches(j: Job) -> Vec<std.path.OsPath> {
                 for m in pairs {
                     out.push(m.from.clone())
                     out.push(m.to.clone())
+                }
+                out
+            }
+            .Rename { items } => {
+                let out: Vec<std.path.OsPath> = []
+                for it in items {
+                    out.push(it.dir.join(it.from.view_of()))
+                    out.push(it.dir.join(it.to.view_of()))
                 }
                 out
             }

@@ -38,7 +38,7 @@ pub fn App.menu_items(a: App) -> Vec<Item> {
             Item { act: .Reveal, label: a.t.reveal.clone(), keys: "ctrl ${a.t.key_enter}", on: a.count == 1u64 }
             Item { act: .Copy, label: a.t.copy.clone(), keys: "ctrl c", on: true, gap: true }
             Item { act: .Cut, label: a.t.cut.clone(), keys: "ctrl x", on: true }
-            Item { act: .Rename, label: a.t.rename.clone(), keys: "f2", on: a.count == 1u64, gap: true }
+            Item { act: .Rename, label: if a.count > 1u64 { a.t.rename_many.clone() } else { a.t.rename.clone() }, keys: "f2", on: true, gap: true }
             Item { act: .Pack, label: a.t.pack.clone(), keys: "ctrl ${a.t.key_shift} e", on: true }
             Item { act: .CopyPath, label: a.t.copy_path.clone(), keys: "", on: true }
             a.like_item()
@@ -68,7 +68,7 @@ pub fn App.menu_items(a: App) -> Vec<Item> {
         Item { act: .Copy, label: a.t.copy.clone(), keys: "ctrl c", on: true, gap: true }
         Item { act: .Cut, label: a.t.cut.clone(), keys: "ctrl x", on: true }
         move paste
-        Item { act: .Rename, label: a.t.rename.clone(), keys: "f2", on: a.count == 1u64, gap: true }
+        Item { act: .Rename, label: if a.count > 1u64 { a.t.rename_many.clone() } else { a.t.rename.clone() }, keys: "f2", on: true, gap: true }
         Item { act: .Pack, label: a.t.pack.clone(), keys: "ctrl ${a.t.key_shift} e", on: true }
         Item { act: .CopyPath, label: a.t.copy_path.clone(), keys: "", on: true }
         a.like_item()
@@ -238,7 +238,11 @@ pub fn held_in(text: str) -> Held {
 // Names
 
 pub fn App.start_rename(mut a: App) {
-    if a.in_bin() || a.count != 1u64 { return }
+    if a.in_bin() || a.count == 0u64 { return }
+    if a.count > 1u64 {
+        a.start_batch_rename()
+        return
+    }
     let e = a.picks()[0u64]
     let name = last_part(a.page.list.name(e))
     a.reveal(a.row_of(e))
@@ -263,6 +267,10 @@ pub fn App.start_path(mut a: App) {
 pub fn App.accept(mut a: App) {
     if a.mode is .Pack { .. } {
         a.pack_accept()
+        return
+    }
+    if a.mode is .Batch { .. } {
+        a.batch_accept()
         return
     }
     let text = a.field.value.clone()

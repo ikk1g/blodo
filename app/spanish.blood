@@ -102,6 +102,7 @@ pub const SPANISH: Texts = Texts {
     cut: "cortar"
     paste: "pegar"
     rename: "cambiar el nombre"
+    rename_many: "cambiar nombres…"
     pack: "comprimir…"
     copy_path: "copiar la ruta"
     like: "añadir a favoritos"
@@ -129,6 +130,22 @@ pub const SPANISH: Texts = Texts {
     pack_again: "ya hay uno que se llama así: este llevará un número"
     not_packed: "eso no es un archivo comprimido"
     not_all_packed: "no todos son archivos comprimidos"
+
+    batch_title: "cambiar el nombre a {0}"
+    batch_replace: "reemplazar"
+    batch_add: "añadir"
+    batch_number: "numerar"
+    batch_find: "buscar"
+    batch_with: "reemplazar por"
+    batch_before: "delante"
+    batch_after: "detrás"
+    batch_base: "nombre, o # para el número"
+    batch_start: "desde"
+    batch_yes: "renombrar"
+    batch_none: "aún no cambia ningún nombre"
+    batch_count: Noun { one: "nombre cambia", many: "nombres cambian" }
+    batch_same: "dos se llamarían {0}"
+    batch_bad_start: "escribe un número para empezar"
 
     settings: "ajustes"
     theme: "tema"
@@ -187,6 +204,7 @@ pub const SPANISH: Texts = Texts {
     cannot_start: "no se pudo abrir {0}"
     cannot_terminal: "no se pudo abrir una terminal aquí"
     cannot_rename: "no se pudo cambiar el nombre: {0}"
+    cannot_rename_one: "no se pudo cambiar el nombre a {0}: {1}"
     cannot_make: "no se pudo crear la carpeta: {0}"
     cannot_undo: "no se pudo deshacer: {0}"
     cannot_pack: "no se pudo comprimir: {0}"
@@ -221,6 +239,7 @@ pub const SPANISH: Texts = Texts {
     stopped_after: "parado: {0}"
     stopped: "parado"
     renamed: "ahora se llama {0}"
+    renamed_many: Noun { one: "elemento renombrado", many: "elementos renombrados" }
     folder_made: "carpeta creada"
     folder_name: "carpeta nueva"
     item_copied: Noun { one: "elemento copiado", many: "elementos copiados" }
@@ -249,7 +268,7 @@ pub const SPANISH: Texts = Texts {
     no_fonts: "faltan las letras: la carpeta assets tiene que estar junto al programa"
 }
 
-pub const SPANISH_KEYS: [str; 41] = [
+pub const SPANISH_KEYS: [str; 45] = [
     "moverse"
     "intro = abrir"
     "alt ← = volver"
@@ -268,6 +287,10 @@ pub const SPANISH_KEYS: [str; 41] = [
     "una letra = filtrar esta carpeta"
     "ctrl f = buscar en las subcarpetas"
     "ctrl intro = ir adonde está"
+    "*.pdf = solo archivos PDF"
+    "ext:jpg,png = ambas extensiones"
+    "tipo:carpeta = solo carpetas"
+    "tipo:archivo = solo archivos"
     "ctrl h = ver los ocultos"
     "esc = volver a verlo todo"
     "archivos"
@@ -275,7 +298,7 @@ pub const SPANISH_KEYS: [str; 41] = [
     "ctrl c = copiar"
     "ctrl x = cortar"
     "ctrl v = pegar"
-    "f2 = cambiar el nombre"
+    "f2 = renombrar, uno o varios"
     "supr = tirar a la papelera"
     "ctrl z = deshacer"
     "ctrl mayús n = una carpeta nueva"

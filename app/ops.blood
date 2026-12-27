@@ -3,9 +3,13 @@
 /// already in the trash can be erased.
 namespace explorer
 
+/// One entry to give a new name, inside its own folder.
+pub struct RenameOne { dir: std.path.OsPath, from: std.bytes.Bytes, to: std.bytes.Bytes }
+
 /// What the window asks of the thread that changes the disk.
 pub enum Job {
     Rename { dir: std.path.OsPath, from: std.bytes.Bytes, to: std.bytes.Bytes }
+    RenameMany { items: Vec<RenameOne> }
     NewFolder { dir: std.path.OsPath }
     Put { from: Vec<std.path.OsPath>, into: std.path.OsPath, copy: bool }
     Trash { paths: Vec<std.path.OsPath> }
@@ -26,6 +30,8 @@ pub enum Undo {
     Nothing
     /// Each entry goes back from `to` to `from`.
     Move { pairs: Vec<Moved> }
+    /// A batch rename undone in reverse, handling swaps and chains safely.
+    Rename { items: Vec<RenameOne> }
     /// A new folder is removed, if it is still empty.
     NewFolder { path: std.path.OsPath }
     /// The copies go to the trash.
@@ -39,6 +45,7 @@ pub fn Undo.len(u: Undo) -> u64 {
         .Nothing => 0u64
         .NewFolder { .. } => 1u64
         .Move { pairs } => pairs.len()
+        .Rename { items } => items.len()
         .Copy { paths } => paths.len()
         .Trash { items } => items.len()
     }
@@ -98,6 +105,7 @@ pub fn perform(job: Job, trash: std.path.OsPath, t: Texts, p: Progress) -> Outco
 {
     match job {
         .Rename { dir, from, to } => rename(dir, from.view_of(), to.view_of(), t)
+        .RenameMany { items } => rename_many(items, t)
         .NewFolder { dir } => new_folder(dir, t)
         .Put { from, into, copy } => if tops(from) is .Some(few) { put(few, into, copy, t, p) } else { put(from, into, copy, t, p) }
         .Trash { paths } => if tops(paths) is .Some(few) { throw_away(few, trash, t, p) } else { throw_away(paths, trash, t, p) }
@@ -201,6 +209,162 @@ priv fn rename(dir: std.path.OsPath, from: [u8], to: [u8], t: Texts) -> Outcome 
         undo: .Move { pairs: [Moved { from: move old, to: move new }] }
         dir: dir.clone()
         names: [bytes_of(to)]
+    }
+}
+
+/// Renames many entries at once without ever overwriting another file. Chains and swaps in the same
+/// folder go through temporary names, and any failure rolls the whole batch back cleanly.
+priv fn rename_many(items: Vec<RenameOne>, t: Texts) -> Outcome needs { Sys } {
+    let active: Vec<RenameOne> = []
+    for it in items { if !std.bytes.eq(it.from.view_of(), it.to.view_of()) { active.push(it.clone()) } }
+    if active.len() == 0u64 { return Outcome { text: t.batch_none.clone() } }
+    for it in active {
+        if t.name_problem(it.to.view_of()) is .Some(why) { return bad(fill(t.cannot_rename_one, [shown_name(it.from.view_of()), why])) }
+    }
+    // Deepest folders first so a child is renamed before its parent, and items in the same folder
+    // sit together.
+    let order = Vec.from_fn<u64>(active.len(), { i => i })
+    order.sort_by({ a, b =>
+        let by_len = active[b].dir.view_of().len.cmp(active[a].dir.view_of().len)
+        if !(by_len is .Equal) { return by_len }
+        let by_dir = std.bytes.cmp(active[a].dir.view_of(), active[b].dir.view_of())
+        if !(by_dir is .Equal) { by_dir } else { a.cmp(b) }
+    })
+    let ordered = Vec.from_fn<RenameOne>(order.len(), { i => active[order[i]].clone() })
+    // No two items in the same folder may share a target name.
+    let g: u64 = 0u64
+    while g < ordered.len() {
+        let end = g + 1u64
+        while end < ordered.len() && ordered[end].dir == ordered[g].dir { end += 1u64 }
+        let targets = Vec.from_fn<std.bytes.Bytes>(end - g, { i => ordered[g + i].to.clone() })
+        targets.sort_by({ a, b => std.bytes.cmp(a.view_of(), b.view_of()) })
+        for i in 1u64..targets.len() {
+            if std.bytes.eq(targets[i - 1u64].view_of(), targets[i].view_of()) {
+                return bad(fill(t.batch_same, [shown_name(targets[i].view_of())]))
+            }
+        }
+        g = end
+    }
+    run_renames(move ordered, false, t)
+}
+
+/// Undoes a batch rename by reversing the folder groups (parents before children) and swapping each
+/// pair's source and destination.
+priv fn undo_rename(items: Vec<RenameOne>, t: Texts) -> Outcome needs { Sys } {
+    if items.len() == 0u64 { return Outcome { text: t.undone.clone() } }
+    // Reverse the directory groups so any parent folder is restored before files inside it.
+    let ranges: Vec<(u64, u64)> = []
+    let g: u64 = 0u64
+    while g < items.len() {
+        let end = g + 1u64
+        while end < items.len() && items[end].dir == items[g].dir { end += 1u64 }
+        ranges.push((g, end))
+        g = end
+    }
+    let rev: Vec<RenameOne> = []
+    let r = ranges.len()
+    while r > 0u64 {
+        r -= 1u64
+        let (from, to) = ranges[r]
+        for i in from..to { rev.push(RenameOne { dir: items[i].dir.clone(), from: items[i].to.clone(), to: items[i].from.clone() }) }
+    }
+    let o = run_renames(move rev, true, t)
+    // If undo rolled back completely, keep the original batch on the undo stack to try again later.
+    if o.bad && o.undo is .Nothing { return Outcome { undo: .Rename { items: items.clone() }, ..o } }
+    o
+}
+
+priv fn run_renames(move ordered: Vec<RenameOne>, undoing: bool, t: Texts) -> Outcome needs { Sys } {
+    let done: Vec<Moved> = []
+    let err_code: i32 = 0
+    let err_from = std.bytes.Bytes.new()
+    let err_to = std.bytes.Bytes.new()
+    let stamp = std.perf.now_ns()
+    let seq: u64 = 0u64
+
+    let g: u64 = 0u64
+    while g < ordered.len() && err_code == 0 {
+        let end = g + 1u64
+        while end < ordered.len() && ordered[end].dir == ordered[g].dir { end += 1u64 }
+        let dir = ordered[g].dir
+        let len = end - g
+        let targets = Names.of(Vec.from_fn<std.bytes.Bytes>(len, { i => ordered[g + i].to.clone() }))
+        let staged = Vec.filled<std.path.OsPath>(len, std.path.OsPath.new())
+
+        // Phase 1: move aside any source whose current name is someone else's target in this folder.
+        for i in 0u64..len {
+            let it = ordered[g + i]
+            if !targets.has(it.from.view_of()) { continue }
+            let src = dir.join(it.from.view_of())
+            let placed = false
+            for _try in 0u64..10_000u64 {
+                seq += 1u64
+                let tmp = dir.join(".explorer-rename-$stamp-$seq")
+                let code = try { move_entry(src.view_of(), tmp.view_of())?; 0 } catch { e => e.code }
+                if code == std.os.EEXIST { continue }
+                if code != 0 {
+                    err_code = code
+                    err_from = it.from.clone()
+                    err_to = it.to.clone()
+                    break
+                }
+                done.push(Moved { from: move src, to: tmp.clone() })
+                staged[i] = move tmp
+                placed = true
+                break
+            }
+            if !placed && err_code == 0 {
+                err_code = std.os.EEXIST
+                err_from = it.from.clone()
+                err_to = it.to.clone()
+            }
+            if err_code != 0 { break }
+        }
+
+        // Phase 2: move every entry (from its original or temporary path) to its final name.
+        if err_code == 0 {
+            for i in 0u64..len {
+                let it = ordered[g + i]
+                let src = if staged[i].is_empty() { dir.join(it.from.view_of()) } else { staged[i].clone() }
+                let dst = dir.join(it.to.view_of())
+                let code = try { move_entry(src.view_of(), dst.view_of())?; 0 } catch { e => e.code }
+                if code != 0 {
+                    err_code = code
+                    err_from = it.from.clone()
+                    err_to = it.to.clone()
+                    break
+                }
+                done.push(Moved { from: move src, to: move dst })
+            }
+        }
+        g = end
+    }
+
+    if err_code != 0 {
+        // Roll back every move in reverse so no half-renamed batch or temporary name is left behind.
+        let left = done.len()
+        while left > 0u64 {
+            let m = done[left - 1u64]
+            let rb = try { move_entry(m.to.view_of(), m.from.view_of())?; 0 } catch { e => e.code }
+            if rb != 0 { break }
+            left -= 1u64
+        }
+        let msg = if err_code == std.os.EEXIST { fill(t.name_taken, [shown_name(err_to.view_of())]) }
+            else if undoing { fill(t.cannot_undo_with, [shown_name(err_from.view_of()), t.reason(err_code)]) }
+            else { fill(t.cannot_rename_one, [shown_name(err_from.view_of()), t.reason(err_code)]) }
+        let undo: Undo = if left == 0u64 { .Nothing } else { .Move { pairs: done[0u64..left].to_vec() } }
+        return Outcome { text: move msg, bad: true, undo: move undo }
+    }
+
+    let one_dir = for i in 1u64..ordered.len() { if ordered[i].dir != ordered[0u64].dir { break false } } else { true }
+    let out_dir = if one_dir { ordered[0u64].dir.clone() } else { std.path.OsPath.new() }
+    let out_names: Vec<std.bytes.Bytes> = if one_dir { Vec.from_fn<std.bytes.Bytes>(ordered.len(), { i => ordered[i].to.clone() }) } else { [] }
+    if undoing { return Outcome { text: t.undone.clone(), dir: move out_dir, names: move out_names } }
+    Outcome {
+        text: t.count_of(ordered.len(), t.renamed_many)
+        undo: .Rename { items: move ordered }
+        dir: move out_dir
+        names: move out_names
     }
 }
 
@@ -1775,6 +1939,7 @@ priv fn take_back(what: Undo, own: std.path.OsPath, t: Texts, p: Progress) -> Ou
     match what {
         .Nothing => Outcome { text: t.nothing_to_undo.clone() }
         .Move { pairs } => move_back(pairs, t, p)
+        .Rename { items } => undo_rename(items, t)
         .NewFolder { path } => {
             let code = try { let _ = Sys.rmdir(c_path(path.view_of()).view_of())?; 0 } catch { e => e.code }
             if code != 0 { return bad(fill(t.cannot_undo, [t.reason(code)])) }

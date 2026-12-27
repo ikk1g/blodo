@@ -102,6 +102,7 @@ pub const ENGLISH: Texts = Texts {
     cut: "cut"
     paste: "paste"
     rename: "rename"
+    rename_many: "rename…"
     pack: "compress…"
     copy_path: "copy the path"
     like: "add to favorites"
@@ -129,6 +130,22 @@ pub const ENGLISH: Texts = Texts {
     pack_again: "that name is taken: this one gets a number"
     not_packed: "that is not an archive"
     not_all_packed: "some of them are not archives"
+
+    batch_title: "rename {0}"
+    batch_replace: "replace"
+    batch_add: "add"
+    batch_number: "number"
+    batch_find: "find"
+    batch_with: "replace with"
+    batch_before: "before"
+    batch_after: "after"
+    batch_base: "name, or # for the number"
+    batch_start: "start at"
+    batch_yes: "rename"
+    batch_none: "no names change yet"
+    batch_count: Noun { one: "name changes", many: "names change" }
+    batch_same: "two would be called {0}"
+    batch_bad_start: "start has to be a number"
 
     settings: "settings"
     theme: "theme"
@@ -187,6 +204,7 @@ pub const ENGLISH: Texts = Texts {
     cannot_start: "could not open {0}"
     cannot_terminal: "could not open a terminal here"
     cannot_rename: "could not rename it: {0}"
+    cannot_rename_one: "could not rename {0}: {1}"
     cannot_make: "could not make the folder: {0}"
     cannot_undo: "could not undo it: {0}"
     cannot_pack: "could not compress it: {0}"
@@ -221,6 +239,7 @@ pub const ENGLISH: Texts = Texts {
     stopped_after: "stopped: {0}"
     stopped: "stopped"
     renamed: "it is now called {0}"
+    renamed_many: Noun { one: "item renamed", many: "items renamed" }
     folder_made: "folder made"
     folder_name: "new folder"
     item_copied: Noun { one: "item copied", many: "items copied" }
@@ -249,7 +268,7 @@ pub const ENGLISH: Texts = Texts {
     no_fonts: "the fonts are missing: the assets folder has to be beside the program"
 }
 
-pub const ENGLISH_KEYS: [str; 41] = [
+pub const ENGLISH_KEYS: [str; 45] = [
     "moving around"
     "enter = open"
     "alt ← = back"
@@ -268,6 +287,10 @@ pub const ENGLISH_KEYS: [str; 41] = [
     "a letter = filter this folder"
     "ctrl f = search the subfolders"
     "ctrl enter = go to where a result is"
+    "*.pdf = only PDF files"
+    "ext:jpg,png = either extension"
+    "type:folder = folders only"
+    "type:file = files only"
     "ctrl h = show hidden files"
     "esc = back to everything"
     "files"
@@ -275,7 +298,7 @@ pub const ENGLISH_KEYS: [str; 41] = [
     "ctrl c = copy"
     "ctrl x = cut"
     "ctrl v = paste"
-    "f2 = rename"
+    "f2 = rename, one or several"
     "del = move to the trash"
     "ctrl z = undo"
     "ctrl shift n = a new folder"

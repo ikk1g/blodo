@@ -111,6 +111,8 @@ pub enum Mode {
     /// Writing where to go.
     Path
     Rename { entry: u64 }
+    /// Renaming several entries at once in a card with a live preview.
+    Batch { batch: Batch }
     /// Naming a new archive with what `ways` lead to, all of it in `base`.
     Pack { base: std.path.OsPath, ways: Vec<std.bytes.Bytes> }
     /// What can be done with what is selected, or with `of`, a folder of the side bar.

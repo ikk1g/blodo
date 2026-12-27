@@ -294,3 +294,23 @@ test "parallel sort matches sequential sort on shared prefixes, unicode and ties
         for i in 0u64..c.by_name.len() { assert c.by_name[i] == d.by_name[i] }
     }
 }
+
+test "filters apply to whole suffixes and distinguish folders from files" {
+    let l = listed(["foto.JPG", "foto.png", "foto.jpg.bak", "foto.jpg/", "copia.tar.gz", ".jpg", ".otra.jpg", "ext:", "tipo:raro", "ext:pdf"])
+    for (q, want) in [("foto ext:jpg,png", "foto.JPG foto.png"), ("*.JPG", "foto.JPG"), ("*.tar.gz", "copia.tar.gz"), ("tipo:carpeta", "foto.jpg"), ("type:file foto", "foto.JPG foto.jpg.bak foto.png"), ("tipo:archivo *.jpg", "foto.JPG"), ("type:folder ext:jpg", ""), ("tipo:raro", "tipo:raro"), ("ext:", "ext: ext:pdf"), ("\\ext:pdf", "ext:pdf")] {
+        assert shown(l, view_order(l, Sort {}, false, q)) == want
+    }
+    assert shown(l, view_order(l, Sort {}, true, "ext:jpg")) == ".otra.jpg foto.JPG"
+}
+
+test "incomplete filters stay literal and a link keeps its type as details arrive" {
+    let l = listed(["ext:pdf,", "x.pdf", "ext:jpg,,png", "link/"])
+    for q in ["ext:pdf,", "ext:jpg,,png"] {
+        assert shown(l, view_order(l, Sort {}, false, q)) == q
+    }
+    for flags in [IS_LINK, IS_LINK | IS_DIR, IS_LINK | IS_BROKEN] {
+        assert Words.of("type:file").allows(flags, b"link")
+        assert !Words.of("tipo:carpeta").allows(flags, b"link")
+    }
+    assert Words.of("\u{301}").is_empty()
+}

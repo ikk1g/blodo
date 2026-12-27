@@ -718,7 +718,15 @@ pub fn view_order(l: Listing, sort: Sort, hidden: bool, query: str) -> Vec<u32> 
         let scratch = std.bytes.Bytes.new()
         let all = l.names.view_of()
         fits.reserve(l.len())
-        for i in 0u64..l.len() { fits.push(words.fit(all, l.start[i].to_u64(), l.width[i].to_u64(), mut scratch)) }
+        for i in 0u64..l.len() {
+            if words.filtered() {
+                scratch.clear()
+                if words.suffixes.len() > 0u64 { push_fold(mut scratch, l.name(i)) }
+                if !words.allows(l.meta[i].flags, scratch.view_of()) { fits.push(false); continue }
+                if words.suffixes.len() > 0u64 { fits.push(words.in_folded(scratch.view_of())); continue }
+            }
+            fits.push(words.fit(all, l.start[i].to_u64(), l.width[i].to_u64(), mut scratch))
+        }
     }
     let dirs: u64 = 0u64
     for k in 0u64..l.by_name.len() {
@@ -788,6 +796,9 @@ pub fn extension(name: [u8]) -> [u8] {
 pub struct Words {
     text: std.bytes.Bytes = std.bytes.Bytes.new()
     ends: Vec<u32> = []
+    files: bool = true
+    folders: bool = true
+    suffixes: Vec<std.bytes.Bytes> = []
 }
 
 /// A slash parts words like a space does: "app/view" asks for "app" and "view".
@@ -798,21 +809,73 @@ pub fn Words.of(query: str) -> Words {
     for i in 0u64..=bytes.len {
         if i < bytes.len && bytes[i] != ' ' && bytes[i] != '/' { continue }
         if i > from {
-            push_fold(mut w.text, bytes[from..i])
-            w.ends.push(w.text.len().to_u32())
+            let token = bytes[from..i]
+            if !w.filter_token(token) {
+                let start = if token.len > 1u64 && token[0u64] == '\\' && Words.recognizes(token[1u64..token.len]) { from + 1u64 } else { from }
+                let before = w.text.len()
+                push_fold(mut w.text, bytes[start..i])
+                if w.text.len() > before { w.ends.push(w.text.len().to_u32()) }
+            }
         }
         from = i + 1u64
     }
     w
 }
 
-pub fn Words.is_empty(w: Words) -> bool { w.ends.len() == 0u64 }
+/// Only complete filters are special. A backslash keeps a literal name searchable.
+priv fn Words.recognizes(token: [u8]) -> bool {
+    let probe = Words {}
+    probe.filter_token(token)
+}
+
+priv fn Words.filter_token(mut w: Words, token: [u8]) -> bool {
+    if token.len < 3u64 || token[0u64] != '*' && std.bytes.find_byte(token, 0u64, token.len, ':') == token.len { return false }
+    let folded = std.bytes.Bytes.new()
+    push_fold(mut folded, token)
+    let part = folded.view_of()
+    if std.bytes.eq(part, b"type:folder") || std.bytes.eq(part, b"tipo:carpeta") { w.files = false; return true }
+    if std.bytes.eq(part, b"type:file") || std.bytes.eq(part, b"tipo:archivo") { w.folders = false; return true }
+    let start = if std.bytes.starts_with(part, b"ext:") { 4u64 } else if std.bytes.starts_with(part, b"*.") { 2u64 } else { return false }
+    if start == part.len { return false }
+    let suffixes: Vec<std.bytes.Bytes> = []
+    let from = start
+    for i in start..=part.len {
+        if i < part.len && part[i] != ',' { continue }
+        if i == from || part[from] == '.' || part[i - 1u64] == '.' { return false }
+        let suffix = bytes_of(b".")
+        suffix.push_bytes(part[from..i])
+        suffixes.push(move suffix)
+        from = i + 1u64
+    }
+    for suffix in move suffixes { w.suffixes.push(move suffix) }
+    w.folders = false
+    true
+}
+
+fn Words.filtered(w: Words) -> bool { !w.files || !w.folders }
+
+pub fn Words.is_empty(w: Words) -> bool { w.ends.len() == 0u64 && !w.filtered() }
+
+/// Use the same entry type before and after the target of a link becomes known.
+fn Words.allows(w: Words, flags: u8, folded: [u8]) -> bool {
+    if (flags & (IS_DIR | IS_LINK)) == IS_DIR { return w.folders }
+    if !w.files { return false }
+    if w.suffixes.len() == 0u64 { return true }
+    for suffix in w.suffixes {
+        let n = suffix.len()
+        if folded.len > n && std.bytes.eq(folded[folded.len - n..folded.len], suffix.view_of()) { return true }
+    }
+    false
+}
 
 /// Whether every word is somewhere in `name`. `scratch` is reused from one name to the next.
 pub fn Words.all_in(w: Words, name: [u8], mut scratch: std.bytes.Bytes) -> bool {
     scratch.clear()
     push_fold(mut scratch, name)
-    let folded = scratch.view_of()
+    w.in_folded(scratch.view_of())
+}
+
+priv fn Words.in_folded(w: Words, folded: [u8]) -> bool {
     let from: u64 = 0u64
     for i in 0u64..w.ends.len() {
         let to = w.ends[i].to_u64()

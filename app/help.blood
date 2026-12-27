@@ -1,10 +1,10 @@
 /// The sheet that says what each key does.
 namespace explorer
 
-pub fn Tongue.keys(t: Tongue) -> [str; 41] { match t { .English => ENGLISH_KEYS, .Spanish => SPANISH_KEYS } }
+pub fn Tongue.keys(t: Tongue) -> [str; 45] { match t { .English => ENGLISH_KEYS, .Spanish => SPANISH_KEYS } }
 
 /// The entry that starts the second column, when there is room for two.
-pub const KEYS_SPLIT: u64 = 20u64
+pub const KEYS_SPLIT: u64 = 24u64
 pub const KEYS_COL: f32 = 380.0
 /// How much of it is for what to press.
 pub const KEYS_CHORD: f32 = 126.0

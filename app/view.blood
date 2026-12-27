@@ -34,6 +34,11 @@ pub enum Msg {
     /// The format of the archive that is being named: a certain one, or the next.
     PackAs { form: Form }
     NextFormat { back: bool }
+    /// The bulk rename card: writing in one of its fields, switching mode or moving between fields.
+    BatchWrite { second: bool, change: ui.FieldChange }
+    BatchAs { way: RenameWay }
+    BatchNext { back: bool }
+    BatchTab
     /// The keyboard goes back to the field.
     KeepWriting
     /// Search in the subfolders too, or in this folder alone.
@@ -136,6 +141,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
             .Menu { x, y, items, at, .. } => menu(look, x, y, items, at, mut v)
             .Confirm { paths, yes } => confirm(a, look, paths, yes, mut v)
             .Pack { ways, .. } => crate_card(a, look, ways, mut v)
+            .Batch { batch } => batch_card(a, look, batch, mut v)
             .Settings { at } => sheet(a, look, at, mut v)
             .Help => help(a, look, mut v)
             .Preview => glass(a, look, mut v)
@@ -783,6 +789,10 @@ pub fn App.take(mut a: App, move msg: Msg) {
         }
         .PackAs { form } => a.pack_as(form)
         .NextFormat { back } => a.pack_next(back)
+        .BatchWrite { second, change } => a.batch_write(second, move change)
+        .BatchAs { way } => a.batch_as(way)
+        .BatchNext { back } => a.batch_next(back)
+        .BatchTab => a.batch_tab()
         .KeepWriting => { a.focus = .Field }
         .Query { change } => {
             let before = a.query.value.clone()

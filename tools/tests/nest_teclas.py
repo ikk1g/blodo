@@ -26,7 +26,7 @@ try:
             assert snap("esc") == before
             p.key(59)
             time.sleep(0.15)
-            p.click(1000, 172)
+            p.click(1000, 136)
             assert snap("cruz") == before
             p.key(59)
             time.sleep(0.15)

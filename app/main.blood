@@ -12,7 +12,7 @@ impl ui.App<Msg> for App {
             .Keep => ()
             .List => cmds.focus(list_id())
             .Query => cmds.focus(query_id())
-            .Field => cmds.focus(if a.mode is .Path { path_id() } else if a.mode is .Pack { .. } { crate_field_id() } else { name_id() })
+            .Field => cmds.focus(if a.mode is .Path { path_id() } else if a.mode is .Pack { .. } { crate_field_id() } else if a.mode is .Batch { batch } { batch_field_id(batch.at_second) } else { name_id() })
             .Over => cmds.focus(over_id(a))
         }
         a.focus = .Keep
