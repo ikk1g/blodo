@@ -331,8 +331,8 @@ test "one click opens when it is let go, and a drag or a second one does not" {
     assert wishes(mut a) == ""
     // A drag selects, also when it comes back to where it started.
     a.press(200.0, mid(1u64), .Left, 1u32, ui.Mods {})
-    a.drag_to(mid(2u64))
-    a.drag_to(mid(1u64))
+    a.drag_to(100.0, mid(2u64))
+    a.drag_to(100.0, mid(1u64))
     a.release(true)
     assert wishes(mut a) == "" && screen(a) == "carpeta [a.txt] b.txt"
     // The pointer went to another window.
@@ -359,7 +359,7 @@ test "one click takes nothing out of the trash" {
     let a = opened(["uno"])
     a.choose(.Click, 1u64)
     a.go(std.path.OsPath.new())
-    let _ = a.hear(.Folder { turn: a.turn, page: Page { path: std.path.OsPath.new(), roots: [path("/casa/Trash/files")], list: page_of("/x", ["viejo"]).list, whole: true }, watch: -1 })
+    let _ = a.hear(.Folder { turn: a.pane.turn, page: Page { path: std.path.OsPath.new(), roots: [path("/casa/Trash/files")], list: page_of("/x", ["viejo"]).list, whole: true }, watch: -1 })
     a.wants.clear()
     a.press(200.0, 5.0, .Left, 1u32, ui.Mods {})
     a.release(true)
@@ -372,13 +372,13 @@ test "when the folder of last time is gone it starts at home" {
     let a = App.new(path("/casa"), path("/casa/Trash"))
     a.adopt(settings_in("start = last\nfolder = file:///media/usb/fotos"), .Spanish)
     a.go(a.settings.folder)
-    let _ = a.hear(.Failed { turn: a.turn, path: path("/media/usb/fotos"), code: std.os.ENOENT, watch: -1 })
+    let _ = a.hear(.Failed { turn: a.pane.turn, path: path("/media/usb/fotos"), code: std.os.ENOENT, watch: -1 })
     assert wishes(mut a) == "lee /media/usb/fotos, lee /casa"
     // If home is what is gone, whatever is above it.
     let b = App.new(path("/casa"), path("/casa/Trash"))
     b.adopt(settings_in("folder = file:///casa"), .Spanish)
     b.go(path("/casa"))
-    let _ = b.hear(.Failed { turn: b.turn, path: path("/casa"), code: std.os.ENOENT, watch: -1 })
+    let _ = b.hear(.Failed { turn: b.pane.turn, path: path("/casa"), code: std.os.ENOENT, watch: -1 })
     assert wishes(mut b) == "lee /casa, lee /"
 }
 

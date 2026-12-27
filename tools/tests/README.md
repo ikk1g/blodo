@@ -32,6 +32,7 @@ T=40 tools/tests/nest.sh tools/tests/nest_use.py
 | `nest_teclas.py` | Opening/closing F1 shortcuts sheet, footer button, and narrow-window scrolling |
 | `nest_ajustes.py` | Settings: live updates including titlebar recolor, persistence, and system theme tracking |
 | `nest_ver.py [SCALE]` | Quick Look preview timing, crisp 1x/1.5x/2x image rendering, and bounded memory |
+| `nest_cuadricula.py [SCALE]` | Grid view: thumbnails drawn dot for dot, keyboard and mouse, bounded memory over thousands of photos, and the view surviving a restart |
 | `nest_fuera.py [SCALE]` | External previewers (PDF, video, audio covers, archives) and zero orphan processes on fast navigation/close (requires `gs`, `ffmpeg`, `7z`) |
 | `nest_pestanas.py` | Tabs: shortcuts, mouse, per-tab state, switching speed on huge folders, session restore |
 | `nest_favoritos.py` | Sidebar favorites: add, open, remove, multi-window concurrency, and sidebar scrolling |

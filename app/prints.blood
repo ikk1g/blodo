@@ -1,0 +1,199 @@
+/// The small pictures of the grid: which are wanted, who makes them and what is kept. Only what is on
+/// screen, or about to be, is looked at, and nothing of it goes to the disk.
+namespace explorer
+
+/// A file to make one of, as the list says it is. With another date or size it is another picture.
+@derive(Eq)
+pub struct Model { path: std.path.OsPath, mtime: i64, size: u64, room: (u64, u64) }
+
+/// What came of it.
+pub struct Print {
+    model: Model
+    /// Its points, until the graphics card has them.
+    points: Vec<u8> = []
+    /// How large it is, in dots of the screen. Nothing when there is nothing to show.
+    w: u64 = 0u64
+    h: u64 = 0u64
+    id: ui.ImageId = ui.ImageId.none()
+    /// When it was last wanted.
+    used: u64 = 0u64
+}
+
+pub struct Prints {
+    made: std.Map<std.path.OsPath, Print> = std.Map.new<std.path.OsPath, Print>()
+    /// Those that were asked for and have not come, the ones that matter most first.
+    due: Vec<Model> = []
+    /// When it was last seen which are wanted.
+    looked: u64 = 0u64
+    /// What the graphics card can let go of, and how many it lacks.
+    gone: Vec<ui.ImageId> = []
+    fresh: u64 = 0u64
+    /// How much they take together, in bytes.
+    held: u64 = 0u64
+}
+
+/// The most that is kept to come back to, in pictures and in bytes. The window can hold some more.
+priv const PRINTS_MOST: u64 = 640u64
+priv const PRINTS_BYTES: u64 = 64_000_000u64
+
+/// Whether something can be seen of a file that is called so.
+fn has_looks(name: [u8]) -> bool {
+    let icon = file_icon(name, 0u8)
+    icon == ICON_PHOTO || icon == ICON_VIDEO || icon == ICON_SONG || ends_like(name, ".pdf")
+}
+
+/// What the picture of an entry is made of, if it can have one. What is in a server stays there.
+fn App.model(a: App, e: u64) -> Option<Model> {
+    let m = a.pane.page.list.meta[e]
+    if !m.known || m.size == 0u64 || (m.flags & (IS_DIR | IS_BROKEN | IS_SPECIAL | IS_FAR)) != 0u8 { return .None }
+    if a.pane.page.list.guard.far || !has_looks(last_part(a.pane.page.list.name(e))) { return .None }
+    let room = ((SHOT_W * a.lens.density).to_u64(), (SHOT_H * a.lens.density).to_u64())
+    .Some(Model { path: a.pane.page.entry(e), mtime: m.mtime, size: m.size, room })
+}
+
+/// A picture that the graphics card has.
+@derive(Copy)
+struct Shot { id: ui.ImageId, w: u64, h: u64 }
+
+/// The one there is of an entry. That of how the file was before will do until the next comes.
+fn App.shot_of(a: App, e: u64) -> Option<Shot> {
+    if a.prints.made.is_empty() || !has_looks(last_part(a.pane.page.list.name(e))) { return .None }
+    let .Some(p) = a.prints.made.get_view(a.pane.page.entry(e)) else { return .None }
+    if p.id.is_none() { .None } else { .Some(Shot { id: p.id, w: p.w, h: p.h }) }
+}
+
+/// Asks for the pictures that are missing on screen, and for those a little further on. What is not
+/// in the grid any more stops being wanted.
+pub fn App.want_prints(mut a: App) {
+    let due: Vec<Model> = []
+    a.prints.looked = a.now
+    if a.settings.grid {
+        let n = a.pane.rows.len()
+        let (first, last) = a.in_sight()
+        // The same that is not read ahead when the pointer rests on it.
+        let slow = a.pane.page.took > 40u64 * MS || holds_mounts(a.pane.page.path.view_of())
+        let more = if slow { 0u64 } else { (last - first) / 2u64 }
+        let rows: Vec<u64> = []
+        for r in first..std.num.min(last + more, n) { rows.push(r) }
+        for r in first.saturating_sub(more)..first { rows.push(r) }
+        for r in rows {
+            let .Some(m) = a.model(a.pane.rows[r].to_u64()) else { continue }
+            if a.prints.made.index_of_opt(m.path) is .Some(i) {
+                let made = a.prints.made.values_view_mut()
+                made[i].used = a.now
+                if made[i].model == m { continue }
+            }
+            due.push(move m)
+        }
+    }
+    if due == a.prints.due { return }
+    a.prints.due = due.clone()
+    a.wants.push(.Print { models: move due })
+}
+
+/// Keeps a picture that has come, or that there is none. True if the window has to be drawn again.
+fn App.printed(mut a: App, move model: Model, move made: Option<image.Image>) -> bool {
+    a.prints.due.retain({ d => d != model })
+    let path = model.path.clone()
+    a.prints.drop(path)
+    let p = Print { model: move model, used: a.now }
+    if move made is .Some(im) {
+        p.w = im.w.to_u64()
+        p.h = im.h.to_u64()
+        p.points = move im.pixels
+        a.prints.fresh += 1u64
+        a.prints.held += p.w * p.h * 4u64
+    }
+    a.prints.made.insert(move path, move p)
+    a.prints.trim()
+    a.settings.grid
+}
+
+/// Lets go of the picture of a file, if there is one.
+priv fn Prints.drop(mut p: Prints, path: std.path.OsPath) {
+    let .Some(old) = p.made.remove(path) else { return }
+    p.held -= old.w * old.h * 4u64
+    if !old.id.is_none() { p.gone.push(old.id) }
+}
+
+/// Lets go of a quarter of them, the ones that were wanted longest ago, once there are too many.
+/// Those that are wanted now stay, however many they are: they would be asked for again.
+priv fn Prints.trim(mut p: Prints) {
+    if p.made.len() <= PRINTS_MOST && p.held <= PRINTS_BYTES { return }
+    let order: Vec<(u64, std.path.OsPath)> = []
+    p.made.for_each({ path, one => order.push((one.used, path.clone())) })
+    order.sort_by({ a, b => a.0.cmp(b.0) })
+    for i in 0u64..order.len() / 4u64 { if order[i].0 < p.looked { p.drop(order[i].1) } }
+}
+
+/// Takes to the graphics card what has come, and out of it what nobody keeps.
+fn hang_prints(mut sh: ui.Window, mut a: App) needs { ui.WindowHost } {
+    for id in std.mem.replace(mut a.prints.gone, []) { sh.release_image(id) }
+    if a.prints.fresh == 0u64 { return }
+    a.prints.fresh = 0u64
+    a.prints.made.for_each_mut({ _path, mut p =>
+        if p.points.len() > 0u64 {
+            p.id = sh.upload_image(p.points, p.w, p.h)
+            p.points = []
+        }
+    })
+}
+
+// Making them
+
+/// How many are made at once.
+pub const PRINTERS: u64 = 3u64
+
+/// What the window wants now, and what is being made of it.
+struct Wall { wanted: Vec<Model> = [], making: Vec<Model> = [] }
+
+/// Takes what is wanted from now on. What was wanted and no longer is stops, even if it had begun.
+fn Line.want(l: Line, move models: Vec<Model>) {
+    let n = std.num.min(models.len(), PRINTERS)
+    l.wall.with({ mut w => w.wanted = models.clone() })
+    for _i in 0u64..n { let _ = l.rings.send(true) }
+}
+
+/// The next one that nobody is making.
+fn Line.take_model(l: Line) -> Option<Model> {
+    l.wall.with({ mut w =>
+        for i in 0u64..w.wanted.len() {
+            if w.making.contains(w.wanted[i]) { continue }
+            w.making.push(w.wanted[i].clone())
+            return .Some(w.wanted[i].clone())
+        }
+        .None
+    })
+}
+
+/// Leaves one that was being made. One that was not `done`, because nobody wanted it, may be wanted
+/// again by now.
+fn Line.leave_model(l: Line, m: Model, done: bool) {
+    l.wall.with({ mut w =>
+        w.making.retain({ o => o != m })
+        if done { w.wanted.retain({ o => o != m }) }
+    })
+}
+
+/// Makes small pictures until the line is hung up. Several of these run.
+pub fn printer(l: Line) needs { Sys, Wake, std.os.Libc, std.tasks.Tasks, std.sys.Process } {
+    while true {
+        let _ = try { l.rings.recv()? } catch { _ => return }
+        while l.take_model() is .Some(m) {
+            // In this order, so that `look_away` never misses one that has just begun.
+            let _ = l.looking.fetch_add(1u64, .SeqCst)
+            let nets = l.net_list()
+            // The way there may go through a link to a server.
+            let got: Option<Sight> = if far_net(m.path, nets) is .Some(_) { .Some(.Nothing { code: 0 }) }
+                else { see(m.path, 0u64, m.room, nets, false, { => l.wall.with({ mut w => w.wanted.contains(m) }) }) }
+            let _ = l.looking.fetch_sub(1u64, .SeqCst)
+            let done = got is .Some(_)
+            if move got is .Some(sight) {
+                let made: Option<image.Image> = .None
+                if move sight is .Picture { pic } { made = .Some(move pic.image) }
+                l.say(.Printed { model: m.clone(), made: move made })
+            }
+            l.leave_model(m, done)
+        }
+    }
+}

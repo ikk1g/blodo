@@ -26,7 +26,7 @@ priv fn settle(l: Line, mut g: Rig, mut sh: ui.Window, mut w: ui.Scene<Msg>, mut
             std.sys.Stdio.eprintln("la ventana se cerró sola")
             return
         }
-        if a.waiting || a.moving() || a.awaited() is .Some(_) || a.errands.len() > 0u64 || a.hunt.on && !(a.hunt.answered && a.hunt.done) { quiet = 0u64 } else { quiet += 1u64 }
+        if a.pane.waiting || a.moving() || a.prints.due.len() > 0u64 || a.awaited() is .Some(_) || a.errands.len() > 0u64 || a.pane.hunt.on && !(a.pane.hunt.answered && a.pane.hunt.done) { quiet = 0u64 } else { quiet += 1u64 }
     }
 }
 
@@ -78,12 +78,14 @@ fn take_shots() -> u8
         let two = fork { movers(l) }
         let three = fork { finder(l, false) }
         let four = fork { viewer(l) }
+        let five = fork { printer(l) }
         defer {
             l.hang_up()
             one.join_ok()
             two.join_ok()
             three.join_ok()
             four.join_ok()
+            five.join_ok()
         }
         let sh = ui.Window.open(a.size.w, a.size.h, "explorer", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: .Scale1x })
         if !sh.is_open() || !load_fonts(mut sh, assets() ?? std.path.OsPath.from_str("assets")) {
@@ -224,6 +226,46 @@ fn take_shots() -> u8
         }
         send(sh, ui.engine.EV_KEY, 0u32, 27, 0)
         settle(l, mut g, mut sh, mut w, mut a)
+        // The same folder as a grid, with the small pictures of what is in it.
+        send(sh, ui.engine.EV_KEY, CTRL, 103, 0)
+        snap(l, mut g, mut sh, mut w, mut a, "cuadricula-fuera")
+        send(sh, ui.engine.EV_KEY, CTRL, 108, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        write(sh, "~/Pictures/acuarelas")
+        send(sh, ui.engine.EV_KEY, 0u32, 13, 0)
+        snap(l, mut g, mut sh, mut w, mut a, "cuadricula")
+        click(sh, SIDE + 250.0, BAR + HEAD + 80.0, 0u32)
+        click(sh, SIDE + 560.0, BAR + HEAD + 80.0, CTRL)
+        click(sh, SIDE + 250.0, BAR + HEAD + 250.0, CTRL)
+        point(sh, SIDE + 400.0, BAR + HEAD + 250.0)
+        snap(l, mut g, mut sh, mut w, mut a, "cuadricula-varias")
+        click(sh, SIDE + 250.0, BAR + HEAD + 250.0, RIGHT_BUTTON)
+        snap(l, mut g, mut sh, mut w, mut a, "cuadricula-menu")
+        send(sh, ui.engine.EV_KEY, 0u32, 27, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        send(sh, ui.engine.EV_KEY, 0u32, DOWN, 0)
+        send(sh, ui.engine.EV_KEY, 0u32, 0xF705, 0)
+        snap(l, mut g, mut sh, mut w, mut a, "cuadricula-nombre")
+        send(sh, ui.engine.EV_KEY, 0u32, 27, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        send(sh, ui.engine.EV_KEY, 0u32, PAGE_DOWN, 0)
+        send(sh, ui.engine.EV_KEY, CTRL, 104, 0)
+        snap(l, mut g, mut sh, mut w, mut a, "cuadricula-final")
+        send(sh, ui.engine.EV_KEY, CTRL, 104, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        write(sh, "la")
+        snap(l, mut g, mut sh, mut w, mut a, "cuadricula-filtro")
+        send(sh, ui.engine.EV_KEY, 0u32, 27, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        click(sh, 60.0, BAR + 26.0, 0u32)
+        snap(l, mut g, mut sh, mut w, mut a, "cuadricula-inicio")
+        send(sh, ui.engine.EV_KEY, CTRL, 102, 0)
+        write(sh, "sol")
+        snap(l, mut g, mut sh, mut w, mut a, "cuadricula-busqueda")
+        send(sh, ui.engine.EV_KEY, 0u32, 27, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        send(sh, ui.engine.EV_KEY, CTRL, 103, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
         // Several folders at once: from the side bar, from the list and with the keyboard.
         click(sh, 60.0, BAR + 26.0, 0u32)
         settle(l, mut g, mut sh, mut w, mut a)
@@ -308,6 +350,12 @@ fn take_shots() -> u8
         write(sh, "zz")
         snap(l, mut g, mut sh, mut w, mut a, "blanco-nada")
         send(sh, ui.engine.EV_KEY, 0u32, 27, 0)
+        settle(l, mut g, mut sh, mut w, mut a)
+        // From the foot, with another word there now.
+        click(sh, a.size.w - 160.0, a.size.h - 15.0, 0u32)
+        send(sh, ui.engine.EV_KEY, 0u32, DOWN, 0)
+        snap(l, mut g, mut sh, mut w, mut a, "blanco-cuadricula")
+        send(sh, ui.engine.EV_KEY, CTRL, 103, 0)
         settle(l, mut g, mut sh, mut w, mut a)
         send(sh, ui.engine.EV_KEY, CTRL, 108, 0)
         settle(l, mut g, mut sh, mut w, mut a)

@@ -268,24 +268,24 @@ priv fn Batch.rename_items(b: Batch, t: Texts) -> Option<Vec<RenameOne>> {
 
 /// Opens the bulk rename card for the selected entries.
 pub fn App.start_batch_rename(mut a: App) {
-    if a.in_bin() || a.count < 2u64 { return }
+    if a.in_bin() || a.pane.count < 2u64 { return }
     let list = a.picks()
     let items: Vec<BatchItem> = []
     for e in list {
         items.push(BatchItem {
-            dir: parent_of(a.page.entry(e))
-            from: bytes_of(last_part(a.page.list.name(e)))
-            is_dir: a.page.list.is_dir(e)
+            dir: parent_of(a.pane.page.entry(e))
+            from: bytes_of(last_part(a.pane.page.list.name(e)))
+            is_dir: a.pane.page.list.is_dir(e)
         })
     }
     let same_dir = !a.finds()
     let taken = if same_dir {
-        Names.of(Vec.from_fn<std.bytes.Bytes>(a.page.list.len(), { i => bytes_of(a.page.list.name(i)) }))
+        Names.of(Vec.from_fn<std.bytes.Bytes>(a.pane.page.list.len(), { i => bytes_of(a.pane.page.list.name(i)) }))
     } else { Names.of([]) }
-    let own = leaf(a.page.path)
+    let own = leaf(a.pane.page.path)
     let base_default = if own.len == 0u64 || std.bytes.eq(own, b"/") { "" } else { line_of(own) }
     a.mode = .Batch { batch: Batch { items: move items, taken: move taken, same_dir, base_default } }
-    a.over = NONE
+    a.pane.over = NONE
     a.focus = .Field
 }
 

@@ -20,16 +20,16 @@ priv fn Form.how(f: Form, t: Texts) -> str {
 
 /// Whether everything selected is an archive that can be taken apart.
 fn App.all_packed(a: App) -> bool {
-    if a.in_bin() || a.count == 0u64 { return false }
-    for e in a.picks() { if a.page.list.is_dir(e) || !is_packed(a.page.list.name(e)) { return false } }
+    if a.in_bin() || a.pane.count == 0u64 { return false }
+    for e in a.picks() { if a.pane.page.list.is_dir(e) || !is_packed(a.pane.page.list.name(e)) { return false } }
     true
 }
 
 /// Takes apart the archives that are selected, each beside itself.
 pub fn App.unpack_picked(mut a: App) {
-    if a.in_bin() || a.count == 0u64 { return }
+    if a.in_bin() || a.pane.count == 0u64 { return }
     if !a.all_packed() {
-        a.tell(if a.count == 1u64 { a.t.not_packed } else { a.t.not_all_packed }, true)
+        a.tell(if a.pane.count == 1u64 { a.t.not_packed } else { a.t.not_all_packed }, true)
         return
     }
     for p in a.pick_paths() { a.start(.Unpack { from: p.clone() }, Errand {}) }
@@ -37,14 +37,14 @@ pub fn App.unpack_picked(mut a: App) {
 
 /// Asks for the name of an archive with what is selected.
 pub fn App.start_pack(mut a: App) {
-    if a.in_bin() || a.count == 0u64 { return }
+    if a.in_bin() || a.pane.count == 0u64 { return }
     let list = a.picks()
-    let ways = Vec.from_fn<std.bytes.Bytes>(list.len(), { i => bytes_of(a.page.list.name(list[i])) })
+    let ways = Vec.from_fn<std.bytes.Bytes>(list.len(), { i => bytes_of(a.pane.page.list.name(list[i])) })
     // One thing gives it its name, and several that of the folder they are in.
-    let one = last_part(a.page.list.name(list[0u64]))
-    let own: [u8] = if list.len() > 1u64 { leaf(a.page.path) } else if a.page.list.is_dir(list[0u64]) { one } else { stem_of(one) }
+    let one = last_part(a.pane.page.list.name(list[0u64]))
+    let own: [u8] = if list.len() > 1u64 { leaf(a.pane.page.path) } else if a.pane.page.list.is_dir(list[0u64]) { one } else { stem_of(one) }
     let stem = if own.len == 0u64 { a.t.pack_name.clone() } else { shown_name(fitted(own, 0u64, true, LONGEST - 8u64).view_of()) }
-    a.mode = .Pack { base: a.page.path.clone(), ways: move ways }
+    a.mode = .Pack { base: a.pane.page.path.clone(), ways: move ways }
     a.field.set("$stem${a.form.ending()}")
     // The ending is left out of what typing replaces.
     a.field.select(0u64, a.field.value.len - a.form.ending().len)
@@ -88,7 +88,7 @@ priv fn App.pack_problem(a: App) -> Option<str> {
 /// What the card says under the formats.
 pub fn App.pack_hint(a: App) -> str {
     if a.pack_problem() is .Some(why) { return why.clone() }
-    if !a.finds() && a.page.list.find(a.pack_name()) is .Some(_) { return a.t.pack_again.clone() }
+    if !a.finds() && a.pane.page.list.find(a.pack_name()) is .Some(_) { return a.t.pack_again.clone() }
     a.form.how(a.t)
 }
 

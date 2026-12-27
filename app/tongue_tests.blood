@@ -137,12 +137,12 @@ test "the keys fit and the same headings start each group in every language" {
 
 test "closing the keys leaves the filter alone" {
     let a = App.new(std.path.OsPath.from_str("/home"), std.path.OsPath.from_str("/trash"))
-    a.query.set("abc")
+    a.pane.query.set("abc")
     a.act(.Help)
     assert a.mode is .Help
     assert a.focus is .Over
     a.take(.Cancel)
     assert a.mode is .Browse
     assert a.focus is .List
-    assert a.query.value == "abc"
+    assert a.pane.query.value == "abc"
 }

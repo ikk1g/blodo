@@ -7,7 +7,7 @@ pub enum Msg {
     Key { key: ui.KeyIn, mods: ui.Mods }
     Type { text: str }
     Press { x: f32, y: f32, button: ui.Button, clicks: u32, mods: ui.Mods }
-    DragTo { y: f32 }
+    DragTo { x: f32, y: f32 }
     /// `done` unless the pointer was taken away.
     Release { done: bool }
     Hover { row: u64 }
@@ -46,6 +46,8 @@ pub enum Msg {
     /// Opens the card of the settings.
     Settings
     Help
+    /// The entries as a grid, or as a list.
+    ShowAs { grid: bool }
     /// Makes the setting in some row of the card the one number `to`.
     Set { row: u64, to: u64 }
     /// The preview goes to the next one, or to the one before.
@@ -103,7 +105,8 @@ priv fn block(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, fill: ui.Colo
 priv fn fit_label(mut v: ui.View<Msg>, name: str, room: u64, face: ui.Font) -> (str, f32) {
     let text = fit(name, room)
     let bytes: [u8] = name
-    let limit = room.to_f32() * ADVANCE
+    let step = face.size_pt * 0.6
+    let limit = room.to_f32() * step
     for b in bytes {
         if b < 0xCDu8 { continue }
         let wide = v.measure_text(text, face)
@@ -115,7 +118,7 @@ priv fn fit_label(mut v: ui.View<Msg>, name: str, room: u64, face: ui.Font) -> (
         }
         return (move text, std.num.min(wide, limit))
     }
-    let wide = letters(text).to_f32() * ADVANCE
+    let wide = letters(text).to_f32() * step
     (move text, wide)
 }
 
@@ -156,7 +159,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 108u32 }, ui.Mods { cmd: true }, .WritePath)
     v.key(.Char { ch: 44u32 }, ui.Mods { cmd: true }, .Settings)
     v.key(.F { n: 1u8 }, ui.Mods {}, .Help)
-    v.key(.Char { ch: 102u32 }, ui.Mods { cmd: true }, .Key { key: .Char { ch: 102u32 }, mods: ui.Mods { cmd: true } })
+    for ch in [102u32, 103u32] { v.key(.Char { ch }, ui.Mods { cmd: true }, .Key { key: .Char { ch }, mods: ui.Mods { cmd: true } }) }
     v.key(.Left, ui.Mods { opt: true }, .Back)
     v.key(.Right, ui.Mods { opt: true }, .Ahead)
     v.key(.Up, ui.Mods { opt: true }, .Up)
@@ -166,7 +169,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
     v.key(.Tab, ui.Mods { cmd: true }, .TurnTab { back: false })
     v.key(.Tab, ui.Mods { cmd: true, shift: true }, .TurnTab { back: true })
     // As in a browser, nine is the last one.
-    for n in 0u64..9u64 { v.key(.Char { ch: 49u32 + n.to_u32() }, ui.Mods { cmd: true }, .ShowTab { ix: if n == 8u64 { a.tabs.len() - 1u64 } else { n } }) }
+    for n in 0u64..9u64 { v.key(.Char { ch: 49u32 + n.to_u32() }, ui.Mods { cmd: true }, .ShowTab { ix: if n == 8u64 { a.pane.tabs.len() - 1u64 } else { n } }) }
 }
 
 /// The middle button opens in a tab behind this one what the left one opens here. In the side bar the
@@ -185,8 +188,8 @@ priv fn bar(a: App, look: Look, mut v: ui.View<Msg>) {
     let ground = v.style(ui.Style { bg: .Some(look.panel) })
     v.row("bar", ui.Box { h: .Fixed { pt: BAR }, align: .Center, gap: 4.0, pad: ui.Insets.xy(12.0, 0.0), style: ground }) { mut v =>
         block(mut v, 0.0, BAR - 1.0, a.size.w, 1.0, look.line)
-        arrow(look, "back", "‹", 30.0, a.back.len() > 0u64, .Back, mut v)
-        arrow(look, "ahead", "›", 30.0, a.ahead.len() > 0u64, .Ahead, mut v)
+        arrow(look, "back", "‹", 30.0, a.pane.back.len() > 0u64, .Back, mut v)
+        arrow(look, "ahead", "›", 30.0, a.pane.ahead.len() > 0u64, .Ahead, mut v)
         arrow(look, "up", "↑", 17.0, a.can_go_up(), .Up, mut v)
         v.spacer("s1", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
         if a.mode is .Path {
@@ -195,8 +198,8 @@ priv fn bar(a: App, look: Look, mut v: ui.View<Msg>) {
         } else { crumbs_row(a, look, mut v) }
         v.spacer("s2", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
         let wide = if a.size.w < 760.0 { 150.0 } else { 230.0 }
-        let edge = if a.query.value.len > 0u64 || a.hunt.on { look.blood } else { look.line }
-        v.text_field("query", if a.hunt.on { a.t.deep_hint } else { a.t.filter_hint }, a.query, field_look(look, .Fixed { pt: wide }, edge, a.query.value.len == 0u64, mut v), { move c => .Query { change: move c } })
+        let edge = if a.pane.query.value.len > 0u64 || a.pane.hunt.on { look.blood } else { look.line }
+        v.text_field("query", if a.pane.hunt.on { a.t.deep_hint } else { a.t.filter_hint }, a.pane.query, field_look(look, .Fixed { pt: wide }, edge, a.pane.query.value.len == 0u64, mut v), { move c => .Query { change: move c } })
         v.on_input { move e => match e.kind {
             .Key { key, .. } => match key { .Enter | .Down | .Up | .Escape | .PageUp | .PageDown | .F { n: 3u8 } => .Send(.Key { key, mods: e.mods }), _ => .Pass }
             _ => .Pass
@@ -227,7 +230,7 @@ pub struct Crumb { label: str, path: std.path.OsPath }
 /// The way to the folder on screen, from the closest place that has a name.
 pub fn App.crumbs(a: App) -> Vec<Crumb> {
     if a.in_bin() { return [Crumb { label: a.t.bin.clone(), path: std.path.OsPath.new() }] }
-    let path = a.page.path.view_of()
+    let path = a.pane.page.path.view_of()
     let root = Crumb { label: a.t.system.clone(), path: std.path.OsPath.from_str("/") }
     for d in a.drives {
         if d.path.len() > root.path.len() && is_under(path, d.path.view_of()) { root = Crumb { label: d.label(a.t), path: d.path.clone() } }
@@ -319,7 +322,7 @@ priv fn side(a: App, look: Look, mut v: ui.View<Msg>) {
         block(mut v, SIDE - 1.0, 0.0, 1.0, a.size.h, look.line)
         v.scroll("rows", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 8.0 } }) { mut v =>
             let hot = v.style(ui.Style { hover_bg: .Some(look.hover) })
-            let here = a.page.path.view_of()
+            let here = a.pane.page.path.view_of()
             // The deepest place this folder is in.
             let inside = NONE
             for i in 0u64..a.places.len() {
@@ -394,7 +397,7 @@ priv fn columns(w: f32) -> Columns {
 }
 
 priv fn heads(a: App, look: Look, mut v: ui.View<Msg>) {
-    let c = columns(a.size.w - a.side())
+    let c = columns(a.list_w())
     let hot = v.style(ui.Style { hover_color: .Some(look.text) })
     v.row("heads", ui.Box { h: .Fixed { pt: HEAD } }) { mut v =>
         block(mut v, 0.0, HEAD - 1.0, a.size.w, 1.0, look.line)
@@ -418,16 +421,21 @@ priv fn head(a: App, look: Look, key: str, label: str, by: Column, lead: f32, w:
 // The list
 
 priv fn list(a: App, look: Look, mut v: ui.View<Msg>) {
-    let w = a.size.w - a.side()
+    let w = a.list_w()
     let h = a.list_h()
     v.stack("list", ui.Box { h: .Fill }) { mut v =>
-        if a.rows.len() == 0u64 { nothing(a, look, w, h, mut v) } else { rows(a, look, w, h, mut v) }
+        if a.pane.rows.len() == 0u64 { nothing(a, look, w, h, mut v) } else if a.settings.grid { tiles(a, look, mut v) } else { rows(a, look, w, mut v) }
+        if a.thumb() is .Some(t) {
+            let held = a.drag is .Thumb { .. }
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(w - 9.0, t.y + 2.0, 5.0, t.h - 4.0), fill: if held { look.blood } else { look.edge }, radius: 2.5 })
+        }
+        // Nothing can be painted here after the first of these.
+        if a.settings.grid { pictures(a, mut v) }
         if a.mode is .Rename { entry } {
-            let c = columns(w)
-            let y = (a.row_of(entry).to_f64() * ROW.to_f64() - a.scroll).round().to_f32()
-            v.col("name", ui.Box { pad: ui.Insets { left: c.name - 11.0, top: y + 1.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-                let spec = field_look(look, .Fixed { pt: std.num.min(std.num.max(letters(a.field.value).to_f32() * ADVANCE + 60.0, 260.0), c.name_w) }, look.blood, a.field.value.len == 0u64, mut v)
-                v.text_field("field", a.t.name, a.field, ui.FieldSpec { h: .Fixed { pt: 28.0 }, ..spec }, { move ch => .Written { change: move ch } })
+            let at = a.name_box(a.row_of(entry))
+            v.col("name", ui.Box { pad: ui.Insets { left: at.x, top: at.y, right: 0.0, bottom: 0.0 } }) { mut v =>
+                let spec = field_look(look, .Fixed { pt: at.w }, look.blood, a.field.value.len == 0u64, mut v)
+                v.text_field("field", a.t.name, a.field, ui.FieldSpec { h: .Fixed { pt: at.h }, ..spec }, { move ch => .Written { change: move ch } })
                 v.on_key(.Enter, ui.Mods {}, .Accept)
             }
         }
@@ -436,11 +444,11 @@ priv fn list(a: App, look: Look, mut v: ui.View<Msg>) {
         .Down { button, clicks } => .Send(.Press { x: e.x, y: e.y, button, clicks, mods: e.mods })
         .Up { .. } => .Send(.Release { done: true })
         .Cancel => .Send(.Release { done: false })
-        .Move => if !(a.drag is .None) { .Send(.DragTo { y: e.y }) } else {
-            let row = if a.trip is .None { a.row_at(e.y) } else { NONE }
-            if row == a.over { .Take } else { .Send(.Hover { row }) }
+        .Move => if !(a.drag is .None) { .Send(.DragTo { x: e.x, y: e.y }) } else {
+            let row = if a.pane.trip is .None { a.row_at(e.x, e.y) } else { NONE }
+            if row == a.pane.over { .Take } else { .Send(.Hover { row }) }
         }
-        .Leave => if a.over == NONE { .Take } else { .Send(.Hover { row: NONE }) }
+        .Leave => if a.pane.over == NONE { .Take } else { .Send(.Hover { row: NONE }) }
         .Wheel { dy, precise, .. } => .Send(.Wheel { dy, precise })
         .Key { key, .. } => if uses_key(key, e.mods) { .Send(.Key { key, mods: e.mods }) } else { .Pass }
         .Text { text } => .Send(.Type { text })
@@ -448,24 +456,22 @@ priv fn list(a: App, look: Look, mut v: ui.View<Msg>) {
     } }
 }
 
-priv fn rows(a: App, look: Look, w: f32, h: f32, mut v: ui.View<Msg>) {
+priv fn rows(a: App, look: Look, w: f32, mut v: ui.View<Msg>) {
     let c = columns(w)
-    let step = ROW.to_f64()
-    let first = (a.scroll / step).to_u64()
-    let last = std.num.min(first + (h / ROW).to_u64() + 2u64, a.rows.len())
+    let (first, last) = a.in_sight()
     let room = (c.name_w / ADVANCE).to_u64()
-    let words = Words.of(a.query.value)
+    let words = Words.of(a.pane.query.value)
     let writing = if a.mode is .Rename { entry } { entry } else { NONE }
     let found = a.finds()
     for r in first..last {
-        let e = a.rows[r].to_u64()
-        let m = a.page.list.meta[e]
-        let whole = a.page.list.name(e)
+        let e = a.pane.rows[r].to_u64()
+        let m = a.pane.page.list.meta[e]
+        let whole = a.pane.page.list.name(e)
         let raw = if found { last_part(whole) } else { whole }
-        let y = (r.to_f64() * step - a.scroll).round().to_f32()
-        let on = a.picked[e]
-        let faint = a.faded[e] || (m.flags & IS_HIDDEN) != 0u8
-        if on { block(mut v, 0.0, y, w, ROW, look.wash) } else if r == a.over { block(mut v, 0.0, y, w, ROW, look.hover) }
+        let y = a.plan().at(r, a.pane.scroll).y
+        let on = a.pane.picked[e]
+        let faint = a.pane.faded[e] || (m.flags & IS_HIDDEN) != 0u8
+        if on { block(mut v, 0.0, y, w, ROW, look.wash) } else if r == a.pane.over { block(mut v, 0.0, y, w, ROW, look.hover) }
 
         // Folders are drops with light in them. A file's shape is not lit until it is chosen.
         if (m.flags & IS_DIR) != 0u8 {
@@ -490,7 +496,7 @@ priv fn rows(a: App, look: Look, w: f32, h: f32, mut v: ui.View<Msg>) {
             }
             if on {
                 paint_stamp(mut v, ui.Rect.new(c.name - 9.0, y + 3.0, wide + 18.0, ROW - 6.0), look.blood, seed_of(raw))
-            } else if r == a.cursor {
+            } else if r == a.pane.cursor {
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(c.name - 8.0, y + 4.0, wide + 16.0, ROW - 8.0), fill: ui.Color.clear(), border_w: 1.0, border_color: look.edge, radius: 2.0 })
             }
             say(mut v, text, c.name, y, wide + 8.0, ROW - 1.0, if on { look.ink } else if faint { look.dim } else { look.text }, face)
@@ -506,10 +512,6 @@ priv fn rows(a: App, look: Look, w: f32, h: f32, mut v: ui.View<Msg>) {
         if c.size_w > 0.0 && (m.flags & (IS_DIR | IS_BROKEN | IS_FAR)) == 0u8 { say_right(mut v, a.t.size_text(m.size), c.size + c.size_w, y, ROW - 1.0, tone) }
         // A server that does not answer has no date.
         if c.time_w > 0.0 && m.mtime != 0 { say_right(mut v, a.t.date_text(m.mtime, a.wall, a.zone), c.time + c.time_w, y, ROW - 1.0, tone) }
-    }
-    if a.thumb() is .Some(t) {
-        let held = a.drag is .Thumb { .. }
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(w - 9.0, t.y + 2.0, 5.0, t.h - 4.0), fill: if held { look.blood } else { look.edge }, radius: 2.5 })
     }
 }
 
@@ -548,12 +550,12 @@ pub fn match_in(text: str, words: Words, k: u64) -> Option<Hit> {
 
 /// An empty list says why, and what to do about it.
 priv fn nothing(a: App, look: Look, w: f32, h: f32, mut v: ui.View<Msg>) {
-    if !a.opened || (a.waiting && a.page.list.len() == 0u64 && !a.in_bin()) { return }
-    let hidden = a.page.list.len()
-    let query = a.query.value
-    if a.hunt.on {
-        let how = if a.hunt.done { a.t.none_found_how.clone() } else { fill(a.t.searching_how, [a.t.count_of(a.hunt.seen, a.t.seen)]) }
-        void(look, if a.hunt.done { a.t.none_found } else { a.t.searching }, how, w, h, mut v)
+    if !a.pane.opened || (a.pane.waiting && a.pane.page.list.len() == 0u64 && !a.in_bin()) { return }
+    let hidden = a.pane.page.list.len()
+    let query = a.pane.query.value
+    if a.pane.hunt.on {
+        let how = if a.pane.hunt.done { a.t.none_found_how.clone() } else { fill(a.t.searching_how, [a.t.count_of(a.pane.hunt.seen, a.t.seen)]) }
+        void(look, if a.pane.hunt.done { a.t.none_found } else { a.t.searching }, how, w, h, mut v)
         return
     }
     let what = if query.len > 0u64 { a.t.no_match } else if a.in_bin() { a.t.bin_empty } else if hidden > 0u64 { a.t.all_hidden } else { a.t.empty }
@@ -589,8 +591,8 @@ priv fn foot(a: App, look: Look, mut v: ui.View<Msg>) {
         let undo = false
         let color = look.soft
         // What just happened is told first, also while something else goes on.
-        let text = if a.trip is .Some(t) && a.now >= a.asked_at + SLOW_AFTER {
-                fill(if a.now < a.asked_at + LATE_AFTER { a.t.reading } else { a.t.late }, [if t.path.is_empty() { a.t.the_bin.clone() } else { line_of(leaf(t.path)) }])
+        let text = if a.pane.trip is .Some(t) && a.now >= a.pane.asked_at + SLOW_AFTER {
+                fill(if a.now < a.pane.asked_at + LATE_AFTER { a.t.reading } else { a.t.late }, [if t.path.is_empty() { a.t.the_bin.clone() } else { line_of(leaf(t.path)) }])
             }
             else if a.note is .Some(n) {
                 undo = n.undo
@@ -600,9 +602,12 @@ priv fn foot(a: App, look: Look, mut v: ui.View<Msg>) {
         v.stack("say", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v => say(mut v, text, 0.0, 0.0, 4_000.0, FOOT - 1.0, color, font(SMALL)) }
         if undo { small_button(look, "undo", a.t.undo, .Undo, mut v) }
         if job is .Some(e) { small_button(look, "stop", a.t.stop, .StopJob { id: e.id }, mut v) }
-        if undo || job is .Some(_) { () } else if a.hunt.on { small_button(look, "dig", a.t.this_folder, .Dig { on: false }, mut v) }
-        else if a.query.value.len > 0u64 && !a.in_bin() { small_button(look, "dig", a.t.subfolders, .Dig { on: true }, mut v) }
+        if undo || job is .Some(_) { () } else if a.pane.hunt.on { small_button(look, "dig", a.t.this_folder, .Dig { on: false }, mut v) }
+        else if a.pane.query.value.len > 0u64 && !a.in_bin() { small_button(look, "dig", a.t.subfolders, .Dig { on: true }, mut v) }
+        quiet_button(look, "view", if a.settings.grid { a.t.as_list } else { a.t.as_grid }, .ShowAs { grid: !a.settings.grid }, mut v)
+        v.spacer("s1", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
         quiet_button(look, "help", a.t.keys_title, .Help, mut v)
+        v.spacer("s2", .Fixed { pt: 4.0 }, .Fixed { pt: 1.0 })
         quiet_button(look, "settings", a.t.settings, .Settings, mut v)
     }
 }
@@ -633,11 +638,11 @@ pub fn App.progress_text(a: App, e: Errand) -> str {
 
 /// What is here and what is selected.
 pub fn App.summary(a: App) -> str {
-    let shown = a.rows.len()
-    let here = if a.hunt.on { a.hunt_text() } else if a.query.value.len > 0u64 { fill(a.t.some_of, [a.t.count_text(shown), a.t.count_of(a.whole, a.t.item)]) } else { a.t.count_of(shown, a.t.item) }
-    if a.count == 0u64 { return here }
-    let size = if a.weight > 0u64 { ", ${a.t.size_text(a.weight)}" } else { "" }
-    "$here   ${a.t.count_of(a.count, a.t.picked)}$size"
+    let shown = a.pane.rows.len()
+    let here = if a.pane.hunt.on { a.hunt_text() } else if a.pane.query.value.len > 0u64 { fill(a.t.some_of, [a.t.count_text(shown), a.t.count_of(a.pane.whole, a.t.item)]) } else { a.t.count_of(shown, a.t.item) }
+    if a.pane.count == 0u64 { return here }
+    let size = if a.pane.weight > 0u64 { ", ${a.t.size_text(a.pane.weight)}" } else { "" }
+    "$here   ${a.t.count_of(a.pane.count, a.t.picked)}$size"
 }
 
 // Over everything
@@ -769,7 +774,7 @@ pub fn App.take(mut a: App, move msg: Msg) {
         .Key { key, mods } => a.key(key, mods)
         .Type { text } => a.type_in(text)
         .Press { x, y, button, clicks, mods } => a.press(x, y, button, clicks, mods)
-        .DragTo { y } => a.drag_to(y)
+        .DragTo { x, y } => a.drag_to(x, y)
         .Release { done } => a.release(done)
         .Hover { row } => a.hover(row)
         .Wheel { dy, precise } => a.wheel(dy, precise)
@@ -795,9 +800,9 @@ pub fn App.take(mut a: App, move msg: Msg) {
         .BatchTab => a.batch_tab()
         .KeepWriting => { a.focus = .Field }
         .Query { change } => {
-            let before = a.query.value.clone()
-            let _ = a.query.apply_change(change)
-            if a.query.value != before {
+            let before = a.pane.query.value.clone()
+            let _ = a.pane.query.apply_change(change)
+            if a.pane.query.value != before {
                 a.mode = .Browse
                 a.refilter()
             }
@@ -807,9 +812,9 @@ pub fn App.take(mut a: App, move msg: Msg) {
         .SortBy { by } => {
             let _ = a.done_writing()
             a.sort_by(by)
-            a.scroll = 0.0
-            a.goal = 0.0
-            if a.count > 0u64 { a.reveal(a.cursor) }
+            a.pane.scroll = 0.0
+            a.pane.goal = 0.0
+            if a.pane.count > 0u64 { a.reveal(a.pane.cursor) }
         }
         .MenuAt { ix } => a.menu_at(ix)
         .Choose { ix } => {
@@ -835,6 +840,10 @@ pub fn App.take(mut a: App, move msg: Msg) {
         }
         .Settings => a.open_settings()
         .Help => a.open_help()
+        .ShowAs { grid } => {
+            a.show_as(grid)
+            a.focus = .List
+        }
         .Set { row, to } => {
             a.choose(KNOBS[row], to)
             a.mode = .Settings { at: row }
@@ -842,7 +851,7 @@ pub fn App.take(mut a: App, move msg: Msg) {
         .Flip { up } => a.flip(up)
         .ShowTab { ix } => a.show_tab(ix)
         .TurnTab { back } => a.turn_tab(back)
-        .CloseTab { ix } => a.close_tab(if ix == NONE { a.tab } else { ix })
+        .CloseTab { ix } => a.close_tab(if ix == NONE { a.pane.tab } else { ix })
         .NewTab => a.new_tab()
         .ReopenTab => a.reopen_tab()
         .Behind { path } => a.open_behind(path)

@@ -1,7 +1,7 @@
 /// The sheet that says what each key does.
 namespace explorer
 
-pub fn Tongue.keys(t: Tongue) -> [str; 45] { match t { .English => ENGLISH_KEYS, .Spanish => SPANISH_KEYS } }
+pub fn Tongue.keys(t: Tongue) -> [str; 46] { match t { .English => ENGLISH_KEYS, .Spanish => SPANISH_KEYS } }
 
 /// The entry that starts the second column, when there is room for two.
 pub const KEYS_SPLIT: u64 = 24u64
@@ -22,7 +22,7 @@ pub fn key_entry(line: str) -> (str, str) {
 
 pub fn App.open_help(mut a: App) {
     a.mode = .Help
-    a.over = NONE
+    a.pane.over = NONE
     a.focus = .Over
 }
 

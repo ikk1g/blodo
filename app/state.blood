@@ -42,6 +42,8 @@ pub enum Want {
     Seek { seek: Seek }
     /// The details of these results before those of the rest.
     Look { quest: u64, at: Vec<u32> }
+    /// Small pictures of these files, and of no other.
+    Print { models: Vec<Model> }
     /// Nobody is searching any more.
     Rest
     /// What is on the clipboard, for `App.pasted`.
@@ -141,6 +143,63 @@ pub enum Drag {
     Reel { grip: f32 }
 }
 
+/// A folder on screen, with everything the user has done in it.
+pub struct Pane {
+    page: Page
+    opened: bool = false
+    /// The entry in each row.
+    rows: Vec<u32> = []
+    /// How many rows there would be without a filter.
+    whole: u64 = 0u64
+    /// Whether each entry is selected. Only what is in a row can be.
+    picked: Vec<bool> = []
+    count: u64 = 0u64
+    /// What the selected files take together.
+    weight: u64 = 0u64
+    /// Entries cut and waiting to be pasted somewhere else.
+    faded: Vec<bool> = []
+    cursor: u64 = NONE
+    anchor: u64 = NONE
+    over: u64 = NONE
+    over_since: u64 = 0u64
+    query: ui.TextField = ui.TextField {}
+    scroll: f64 = 0.0
+    goal: f64 = 0.0
+
+    /// The search in subfolders, and the number of its newest question.
+    hunt: Hunt = Hunt {}
+    quest: u64 = 0u64
+
+    /// The number of the newest question about a folder.
+    turn: u64 = 0u64
+    trip: Option<Trip> = .None
+    /// The newest question has no final answer yet.
+    waiting: bool = false
+    asked_at: u64 = 0u64
+    watch: i32 = -1
+    /// Watches that saw a change before the folder they are on was shown.
+    early: Vec<i32> = []
+    reread_at: u64 = 0u64
+    /// The list on screen lacks details, and they are on their way.
+    partial: bool = false
+    /// The entries whose details were last asked for before the rest.
+    first: Vec<u32> = []
+    /// What to select when the folder is read again.
+    expect: Vec<std.bytes.Bytes> = []
+    rename_next: bool = false
+    back: Vec<Stop> = []
+    ahead: Vec<Stop> = []
+    /// Every folder that is open. Of the one on screen, which is number `tab`, only its place counts.
+    tabs: Vec<Tab>
+    tab: u64 = 0u64
+    /// Those that were closed, the last one at the end.
+    shut: Vec<Tab> = []
+}
+
+pub fn Pane.at(path: std.path.OsPath) -> Pane {
+    Pane { page: Page { path: path.clone(), roots: [path.clone()], list: Listing {} }, tabs: [Tab.at(path)] }
+}
+
 pub struct App {
     now: u64 = 0u64
     /// The time of the last `tick`.
@@ -165,58 +224,12 @@ pub struct App {
     /// The disks were asked how full they are. One that hangs is not asked twice.
     weighing: bool = false
 
-    page: Page
-    opened: bool = false
-    /// The entry in each row.
-    rows: Vec<u32> = []
-    /// How many rows there would be without a filter.
-    whole: u64 = 0u64
-    /// Whether each entry is selected. Only what is in a row can be.
-    picked: Vec<bool> = []
-    count: u64 = 0u64
-    /// What the selected files take together.
-    weight: u64 = 0u64
-    /// Entries cut and waiting to be pasted somewhere else.
-    faded: Vec<bool> = []
-    cursor: u64 = NONE
-    anchor: u64 = NONE
-    over: u64 = NONE
-    over_since: u64 = 0u64
-    query: ui.TextField = ui.TextField {}
-    scroll: f64 = 0.0
-    goal: f64 = 0.0
-
+    pane: Pane
     lens: Lens = Lens {}
+    prints: Prints = Prints {}
 
-    /// The search in subfolders, and the number of its newest question.
-    hunt: Hunt = Hunt {}
-    quest: u64 = 0u64
-
-    /// The number of the newest question about a folder.
-    turn: u64 = 0u64
-    trip: Option<Trip> = .None
-    /// The newest question has no final answer yet.
-    waiting: bool = false
-    asked_at: u64 = 0u64
-    watch: i32 = -1
+    /// Watches nobody needs any more.
     stale: Vec<i32> = []
-    /// Watches that saw a change before the folder they are on was shown.
-    early: Vec<i32> = []
-    reread_at: u64 = 0u64
-    /// The list on screen lacks details, and they are on their way.
-    partial: bool = false
-    /// The entries whose details were last asked for before the rest.
-    first: Vec<u32> = []
-    /// What to select when the folder is read again.
-    expect: Vec<std.bytes.Bytes> = []
-    rename_next: bool = false
-    back: Vec<Stop> = []
-    ahead: Vec<Stop> = []
-    /// Every folder that is open. Of the one on screen, which is number `tab`, only its place counts.
-    tabs: Vec<Tab>
-    tab: u64 = 0u64
-    /// Those that were closed, the last one at the end.
-    shut: Vec<Tab> = []
     /// The window is to be closed.
     quit: bool = false
     /// Folders seen lately. They show at once while they are read again.
@@ -246,7 +259,7 @@ pub struct App {
 }
 
 pub fn App.new(home: std.path.OsPath, bin: std.path.OsPath) -> App {
-    App { home: home.clone(), bin: bin.clone(), page: Page { path: home.clone(), roots: [home.clone()], list: Listing {} }, tabs: [Tab.at(home)] }
+    App { home: home.clone(), bin: bin.clone(), pane: Pane.at(home) }
 }
 
 /// Says everything in another language from now on.
@@ -288,114 +301,112 @@ pub fn App.list_y(a: App) -> f32 { BAR + a.strip() + HEAD }
 
 pub fn App.list_h(a: App) -> f32 { std.num.max(a.size.h - a.list_y() - FOOT, 0.0) }
 
-pub fn App.in_bin(a: App) -> bool { a.page.path.is_empty() }
+pub fn App.in_bin(a: App) -> bool { a.pane.page.path.is_empty() }
 
 fn App.furthest(a: App) -> f64 {
-    let room = (a.rows.len().to_f32() * ROW + 12.0 - a.list_h()).to_f64()
-    if room > 0.0 { room } else { 0.0 }
-}
-
-pub fn App.row_at(a: App, y: f32) -> u64 {
-    if y < 0.0 { return NONE }
-    let row = ((a.scroll + y.to_f64()) / ROW.to_f64()).to_u64()
-    if row < a.rows.len() { row } else { NONE }
+    let p = a.plan()
+    std.num.max(p.top.to_f64() + p.lines(a.pane.rows.len()).to_f64() * p.h.to_f64() + 12.0 - a.list_h().to_f64(), 0.0)
 }
 
 /// The entry shown in `row`, or `NONE`.
-pub fn App.entry_at(a: App, row: u64) -> u64 { if row < a.rows.len() { a.rows[row].to_u64() } else { NONE } }
+pub fn App.entry_at(a: App, row: u64) -> u64 { if row < a.pane.rows.len() { a.pane.rows[row].to_u64() } else { NONE } }
 
 pub fn App.row_of(a: App, entry: u64) -> u64 {
     if entry == NONE { return NONE }
-    for r in 0u64..a.rows.len() { if a.rows[r].to_u64() == entry { return r } }
+    for r in 0u64..a.pane.rows.len() { if a.pane.rows[r].to_u64() == entry { return r } }
     NONE
 }
 
 fn App.clamp(mut a: App) {
     let end = a.furthest()
-    a.scroll = std.num.min(std.num.max(a.scroll, 0.0), end)
-    a.goal = std.num.min(std.num.max(a.goal, 0.0), end)
+    a.pane.scroll = std.num.min(std.num.max(a.pane.scroll, 0.0), end)
+    a.pane.goal = std.num.min(std.num.max(a.pane.goal, 0.0), end)
 }
 
 pub fn App.resize(mut a: App, size: ui.Size) -> bool {
     if a.size.w == size.w && a.size.h == size.h { return false }
-    a.size = size
-    a.clamp()
+    // In the grid another width may put others in each line.
+    if a.settings.grid { a.keep_place({ mut a => a.size = size }) } else {
+        a.size = size
+        a.clamp()
+    }
     true
 }
 
 /// Scrolls just enough to show `row`, with a row of company when there is room.
 pub fn App.reveal(mut a: App, row: u64) {
-    if row >= a.rows.len() { return }
+    if row >= a.pane.rows.len() { return }
+    let p = a.plan()
     let h = a.list_h().to_f64()
-    let step = ROW.to_f64()
-    let spare = if h > step * 4.0 { step } else { 0.0 }
-    let top = row.to_f64() * step
-    if top - spare < a.goal { a.goal = top - spare }
-    if top + step + spare > a.goal + h { a.goal = top + step + spare - h }
-    a.scroll = a.goal
+    let step = p.h.to_f64()
+    let spare = if h > step + ROW.to_f64() * 3.0 { ROW.to_f64() } else { 0.0 }
+    let top = p.down(row)
+    if top - spare < a.pane.goal { a.pane.goal = top - spare }
+    if top + step + spare > a.pane.goal + h { a.pane.goal = top + step + spare - h }
+    a.pane.scroll = a.pane.goal
     a.clamp()
 }
 
 // Selecting
 
 pub fn App.pick_none(mut a: App) {
-    for i in 0u64..a.picked.len() { a.picked[i] = false }
-    a.count = 0u64
-    a.weight = 0u64
+    for i in 0u64..a.pane.picked.len() { a.pane.picked[i] = false }
+    a.pane.count = 0u64
+    a.pane.weight = 0u64
 }
 
 pub fn App.pick_only(mut a: App, row: u64) {
     a.pick_none()
-    a.cursor = row
-    a.anchor = row
+    a.pane.cursor = row
+    a.pane.anchor = row
     let e = a.entry_at(row)
     if e != NONE {
-        a.picked[e] = true
-        a.count = 1u64
-        a.weight = a.page.weight(e)
+        a.pane.picked[e] = true
+        a.pane.count = 1u64
+        a.pane.weight = a.pane.page.weight(e)
     }
 }
 
 /// Selects what is called so, of what is here.
 fn App.pick_names(mut a: App, move names: Vec<std.bytes.Bytes>) {
     let set = Names.of(move names)
-    if set.sorted.len() > 0u64 { for i in 0u64..a.picked.len() { a.picked[i] = set.has(a.page.list.name(i)) } }
+    if set.sorted.len() > 0u64 { for i in 0u64..a.pane.picked.len() { a.pane.picked[i] = set.has(a.pane.page.list.name(i)) } }
     a.tally()
 }
 
 pub fn App.pick_toggle(mut a: App, row: u64) {
     let e = a.entry_at(row)
     if e == NONE { return }
-    a.picked[e] = !a.picked[e]
-    a.cursor = row
-    a.anchor = row
+    a.pane.picked[e] = !a.pane.picked[e]
+    a.pane.cursor = row
+    a.pane.anchor = row
     a.tally()
 }
 
 /// Selects from the anchor to `row`, and nothing else.
 pub fn App.pick_to(mut a: App, row: u64) {
-    if row >= a.rows.len() { return }
-    let from = if a.anchor == NONE { row } else { a.anchor }
+    if row >= a.pane.rows.len() { return }
+    let from = if a.pane.anchor == NONE { row } else { a.pane.anchor }
     a.pick_none()
-    for r in std.num.min(from, row)..=std.num.max(from, row) { a.picked[a.rows[r].to_u64()] = true }
-    a.anchor = from
-    a.cursor = row
+    for r in std.num.min(from, row)..=std.num.max(from, row) { a.pane.picked[a.pane.rows[r].to_u64()] = true }
+    a.pane.anchor = from
+    a.pane.cursor = row
     a.tally()
 }
 
 pub fn App.pick_all(mut a: App) {
-    for r in 0u64..a.rows.len() { a.picked[a.rows[r].to_u64()] = true }
-    if a.cursor == NONE && a.rows.len() > 0u64 { a.cursor = 0u64 }
+    for r in 0u64..a.pane.rows.len() { a.pane.picked[a.pane.rows[r].to_u64()] = true }
+    if a.pane.cursor == NONE && a.pane.rows.len() > 0u64 { a.pane.cursor = 0u64 }
     a.tally()
 }
 
 fn App.tally(mut a: App) {
-    a.count = 0u64
-    a.weight = 0u64
-    for i in 0u64..a.picked.len() {
-        if a.picked[i] {
-            a.count += 1u64
-            a.weight = a.weight.saturating_add(a.page.weight(i))
+    a.pane.count = 0u64
+    a.pane.weight = 0u64
+    for i in 0u64..a.pane.picked.len() {
+        if a.pane.picked[i] {
+            a.pane.count += 1u64
+            a.pane.weight = a.pane.weight.saturating_add(a.pane.page.weight(i))
         }
     }
 }
@@ -403,35 +414,35 @@ fn App.tally(mut a: App) {
 /// The selected entries in the order shown.
 pub fn App.picks(a: App) -> Vec<u64> {
     let out: Vec<u64> = []
-    if a.count == 0u64 { return out }
-    for r in 0u64..a.rows.len() {
-        let e = a.rows[r].to_u64()
-        if a.picked[e] { out.push(e) }
+    if a.pane.count == 0u64 { return out }
+    for r in 0u64..a.pane.rows.len() {
+        let e = a.pane.rows[r].to_u64()
+        if a.pane.picked[e] { out.push(e) }
     }
     out
 }
 
 pub fn App.pick_paths(a: App) -> Vec<std.path.OsPath> {
     let out: Vec<std.path.OsPath> = []
-    for e in a.picks() { out.push(a.page.entry(e)) }
+    for e in a.picks() { out.push(a.pane.page.entry(e)) }
     out
 }
 
 /// Works out the rows again after the entries, the order or the filter changed.
 pub fn App.lay_out(mut a: App) {
-    let had = a.entry_at(a.cursor)
-    let mark = a.entry_at(a.anchor)
+    let had = a.entry_at(a.pane.cursor)
+    let mark = a.entry_at(a.pane.anchor)
     // What a search found is all to be shown, in the order it came.
-    a.rows = if a.finds() { view_order(a.page.list, a.settings.sort, true, "") } else { view_order(a.page.list, a.settings.sort, a.settings.hidden, a.query.value) }
-    a.whole = if a.finds() || a.query.value.len == 0u64 { a.rows.len() } else { in_view(a.page.list, a.settings.hidden) }
-    a.cursor = a.row_of(had)
-    a.anchor = a.row_of(mark)
-    a.over = NONE
+    a.pane.rows = if a.finds() { view_order(a.pane.page.list, a.settings.sort, true, "") } else { view_order(a.pane.page.list, a.settings.sort, a.settings.hidden, a.pane.query.value) }
+    a.pane.whole = if a.finds() || a.pane.query.value.len == 0u64 { a.pane.rows.len() } else { in_view(a.pane.page.list, a.settings.hidden) }
+    a.pane.cursor = a.row_of(had)
+    a.pane.anchor = a.row_of(mark)
+    a.pane.over = NONE
     // What is not shown is not selected, so nothing happens to files nobody sees.
-    if a.count > 0u64 && a.rows.len() < a.page.list.len() {
-        let seen = Vec.filled<bool>(a.page.list.len(), false)
-        for r in 0u64..a.rows.len() { seen[a.rows[r].to_u64()] = true }
-        for i in 0u64..seen.len() { if !seen[i] { a.picked[i] = false } }
+    if a.pane.count > 0u64 && a.pane.rows.len() < a.pane.page.list.len() {
+        let seen = Vec.filled<bool>(a.pane.page.list.len(), false)
+        for r in 0u64..a.pane.rows.len() { seen[a.pane.rows[r].to_u64()] = true }
+        for i in 0u64..seen.len() { if !seen[i] { a.pane.picked[i] = false } }
     }
     a.tally()
     a.clamp()
@@ -441,20 +452,20 @@ pub fn App.lay_out(mut a: App) {
 pub fn App.refilter(mut a: App) {
     // The foot has to say how many there are now.
     a.note = .None
-    if a.hunt.on {
+    if a.pane.hunt.on {
         a.seek_words()
         return
     }
-    if a.query.value.len == 0u64 {
+    if a.pane.query.value.len == 0u64 {
         a.lay_out()
-        a.reveal(a.cursor)
+        a.reveal(a.pane.cursor)
         return
     }
     a.pick_none()
     a.lay_out()
-    a.scroll = 0.0
-    a.goal = 0.0
-    if a.rows.len() > 0u64 { a.pick_only(0u64) } else { a.cursor = NONE }
+    a.pane.scroll = 0.0
+    a.pane.goal = 0.0
+    if a.pane.rows.len() > 0u64 { a.pick_only(0u64) } else { a.pane.cursor = NONE }
 }
 
 // Going places
@@ -464,14 +475,14 @@ pub fn App.tell(mut a: App, text: str, bad: bool) {
 }
 
 priv fn App.ask_for(mut a: App, path: std.path.OsPath) {
-    a.turn += 1u64
-    a.waiting = true
-    a.partial = false
-    a.first.clear()
-    a.asked_at = a.now
-    a.reread_at = 0u64
-    a.early.clear()
-    a.wants.push(.Ask { what: if path.is_empty() { .Bin { turn: a.turn, own: a.bin.clone() } } else { .Folder { turn: a.turn, path: path.clone() } } })
+    a.pane.turn += 1u64
+    a.pane.waiting = true
+    a.pane.partial = false
+    a.pane.first.clear()
+    a.pane.asked_at = a.now
+    a.pane.reread_at = 0u64
+    a.pane.early.clear()
+    a.wants.push(.Ask { what: if path.is_empty() { .Bin { turn: a.pane.turn, own: a.bin.clone() } } else { .Folder { turn: a.pane.turn, path: path.clone() } } })
 }
 
 /// Sets off for a folder. If it was seen lately it shows now, and is read again behind.
@@ -481,17 +492,17 @@ pub fn App.travel(mut a: App, move trip: Trip) {
     a.focus = .List
     let path = trip.path.clone()
     let name = if trip.picked is .None { trip.name.clone() } else { std.bytes.Bytes.new() }
-    a.trip = .Some(move trip)
+    a.pane.trip = .Some(move trip)
     if a.memory.try_remove(a.seen_at(path)) is .Some(page) {
         a.arrive(move page)
         // What to select may be newer than what is remembered.
-        if name.len() > 0u64 && a.count == 0u64 && !a.hunt.on { a.expect.push(move name) }
+        if name.len() > 0u64 && a.pane.count == 0u64 && !a.pane.hunt.on { a.pane.expect.push(move name) }
     }
     a.ask_for(path)
 }
 
 pub fn App.go(mut a: App, path: std.path.OsPath) {
-    if a.opened && a.trip is .None && path == a.page.path {
+    if a.pane.opened && a.pane.trip is .None && path == a.pane.page.path {
         a.mode = .Browse
         a.focus = .List
         // Asking for the folder of a search is asking for the folder itself.
@@ -503,38 +514,38 @@ pub fn App.go(mut a: App, path: std.path.OsPath) {
 }
 
 pub fn App.go_back(mut a: App) {
-    if a.back.len() == 0u64 { return }
-    let s = a.back[a.back.len() - 1u64].clone()
+    if a.pane.back.len() == 0u64 { return }
+    let s = a.pane.back[a.pane.back.len() - 1u64].clone()
     a.travel(Trip { path: s.path.clone(), step: .Back, name: s.name.clone(), scroll: s.scroll, query: s.query.clone() })
 }
 
 pub fn App.go_ahead(mut a: App) {
-    if a.ahead.len() == 0u64 { return }
-    let s = a.ahead[a.ahead.len() - 1u64].clone()
+    if a.pane.ahead.len() == 0u64 { return }
+    let s = a.pane.ahead[a.pane.ahead.len() - 1u64].clone()
     a.travel(Trip { path: s.path.clone(), step: .Ahead, name: s.name.clone(), scroll: s.scroll, query: s.query.clone() })
 }
 
 /// To the folder this one is in, with this one selected there.
 pub fn App.go_up(mut a: App) {
     // Two quick presses go up twice, even if the first folder has not arrived.
-    let from = if a.trip is .Some(t) { t.path.clone() } else { a.page.path.clone() }
+    let from = if a.pane.trip is .Some(t) { t.path.clone() } else { a.pane.page.path.clone() }
     if from.parent() is .Some(up) && up.len > 0u64 {
         a.travel(Trip { path: std.path.OsPath.from_bytes(up), name: bytes_of(leaf(from)) })
     }
 }
 
-pub fn App.can_go_up(a: App) -> bool { a.page.path.len() > 1u64 }
+pub fn App.can_go_up(a: App) -> bool { a.pane.page.path.len() > 1u64 }
 
 /// Reads the folder on screen again.
 fn App.read_again(mut a: App) {
     // A folder on its way matters more.
-    if a.trip is .None { a.ask_for(a.page.path.clone()) }
+    if a.pane.trip is .None { a.ask_for(a.pane.page.path.clone()) }
 }
 
 /// The same, and its subfolders too while a search goes through them.
 pub fn App.reread(mut a: App) {
     a.read_again()
-    if a.hunt.on && a.trip is .None { a.seek(true) }
+    if a.pane.hunt.on && a.pane.trip is .None { a.seek(true) }
 }
 
 /// Where a folder seen lately is in `memory`, or `NONE`.
@@ -560,39 +571,39 @@ priv fn App.remember(mut a: App, move page: Page) {
 /// Shows a folder that was read. The first answer of a trip moves the history. A later one is
 /// the same folder again, so what the user has there stays.
 fn App.arrive(mut a: App, move page: Page) {
-    if a.trip.take() is .Some(t) { a.enter(t, move page) } else if a.finds() { a.hunt.under = .Some(move page) } else { a.renew(move page) }
+    if a.pane.trip.take() is .Some(t) { a.enter(t, move page) } else if a.finds() { a.pane.hunt.under = .Some(move page) } else { a.renew(move page) }
 }
 
 priv fn App.enter(mut a: App, t: Trip, move page: Page) {
-    if a.opened {
+    if a.pane.opened {
         a.log(t.step, a.here(), page.path)
         a.take_off()
     }
-    a.page = move page
-    a.opened = true
-    a.query.set(t.filter)
-    a.expect.clear()
-    a.rename_next = false
-    a.cursor = NONE
-    a.anchor = NONE
+    a.pane.page = move page
+    a.pane.opened = true
+    a.pane.query.set(t.filter)
+    a.pane.expect.clear()
+    a.pane.rename_next = false
+    a.pane.cursor = NONE
+    a.pane.anchor = NONE
     a.start_over()
-    a.scroll = t.scroll
-    a.goal = t.scroll
+    a.pane.scroll = t.scroll
+    a.pane.goal = t.scroll
     a.lay_out()
     if t.query.len > 0u64 {
-        a.query.set(t.query)
-        a.hunt = Hunt { on: true, aim: t.name.clone(), aim_scroll: t.scroll }
+        a.pane.query.set(t.query)
+        a.pane.hunt = Hunt { on: true, aim: t.name.clone(), aim_scroll: t.scroll }
         a.seek(true)
         return
     }
     if t.picked is .Some(names) {
         // As it was left, whether or not the user was on what is selected.
         a.pick_names(names.clone())
-        if a.page.list.find(t.name.view_of()) is .Some(e) { a.cursor = a.row_of(e) }
-        a.anchor = a.cursor
+        if a.pane.page.list.find(t.name.view_of()) is .Some(e) { a.pane.cursor = a.row_of(e) }
+        a.pane.anchor = a.pane.cursor
         return
     }
-    if t.name.len() > 0u64 && a.page.list.find(t.name.view_of()) is .Some(e) {
+    if t.name.len() > 0u64 && a.pane.page.list.find(t.name.view_of()) is .Some(e) {
         let row = a.row_of(e)
         if row != NONE {
             a.pick_only(row)
@@ -603,52 +614,52 @@ priv fn App.enter(mut a: App, t: Trip, move page: Page) {
 
 /// Where the user is. A search is a place too, and going back to it searches again.
 fn App.here(a: App) -> Stop {
-    let e = a.entry_at(a.cursor)
-    Stop { path: a.page.path.clone(), scroll: a.scroll, name: if e == NONE { std.bytes.Bytes.new() } else { bytes_of(a.page.list.name(e)) }, query: if a.finds() { a.query.value.clone() } else { "" } }
+    let e = a.entry_at(a.pane.cursor)
+    Stop { path: a.pane.page.path.clone(), scroll: a.pane.scroll, name: if e == NONE { std.bytes.Bytes.new() } else { bytes_of(a.pane.page.list.name(e)) }, query: if a.finds() { a.pane.query.value.clone() } else { "" } }
 }
 
 /// Moves the history: the user goes from `stop` to `path`.
 fn App.log(mut a: App, step: Step, move stop: Stop, path: std.path.OsPath) {
     match step {
         .Go => {
-            if stop.query.len > 0u64 || stop.path != path { a.back.push(move stop) }
-            a.ahead.clear()
+            if stop.query.len > 0u64 || stop.path != path { a.pane.back.push(move stop) }
+            a.pane.ahead.clear()
         }
         .Back => {
-            let _ = a.back.try_pop()
-            a.ahead.push(move stop)
+            let _ = a.pane.back.try_pop()
+            a.pane.ahead.push(move stop)
         }
         .Ahead => {
-            let _ = a.ahead.try_pop()
-            a.back.push(move stop)
+            let _ = a.pane.ahead.try_pop()
+            a.pane.back.push(move stop)
         }
     }
 }
 
 /// Takes the folder off the screen, and remembers it. Of a search that is the folder itself.
 fn App.take_off(mut a: App) {
-    let left = std.mem.replace(mut a.page, Page { path: a.page.path.clone(), roots: [], list: Listing {} })
-    a.remember(if a.hunt.under.take() is .Some(own) { move own } else { move left })
+    let left = std.mem.replace(mut a.pane.page, Page { path: a.pane.page.path.clone(), roots: [], list: Listing {} })
+    a.remember(if a.pane.hunt.under.take() is .Some(own) { move own } else { move left })
     a.forget_hunt()
 }
 
 /// Everything unselected, for entries that have just come.
 fn App.start_over(mut a: App) {
-    a.picked = Vec.filled<bool>(a.page.list.len(), false)
-    a.count = 0u64
-    a.weight = 0u64
+    a.pane.picked = Vec.filled<bool>(a.pane.page.list.len(), false)
+    a.pane.count = 0u64
+    a.pane.weight = 0u64
     a.fade()
 }
 
 /// Marks what was cut from this folder.
 pub fn App.fade(mut a: App) {
-    a.faded = Vec.filled<bool>(a.page.list.len(), false)
+    a.pane.faded = Vec.filled<bool>(a.pane.page.list.len(), false)
     if !a.cut { return }
     let here: Vec<std.bytes.Bytes> = []
-    for p in a.clip { if path_within(p.view_of(), a.page.path.view_of()) is .Some(rest) { here.push(bytes_of(rest)) } }
+    for p in a.clip { if path_within(p.view_of(), a.pane.page.path.view_of()) is .Some(rest) { here.push(bytes_of(rest)) } }
     if here.len() == 0u64 { return }
     let set = Names.of(move here)
-    for i in 0u64..a.faded.len() { a.faded[i] = set.has(a.page.list.name(i)) }
+    for i in 0u64..a.pane.faded.len() { a.pane.faded[i] = set.has(a.pane.page.list.name(i)) }
 }
 
 /// The way from the folder `dir` to `path`, if it is somewhere in it.
@@ -658,42 +669,44 @@ fn path_within(path: [u8], dir: [u8]) -> Option<[u8]> {
 }
 
 priv fn App.show_middle(mut a: App, row: u64) {
+    let p = a.plan()
     let h = a.list_h().to_f64()
-    let top = row.to_f64() * ROW.to_f64()
-    if top + ROW.to_f64() > h { a.goal = top - h / 2.0 + ROW.to_f64() / 2.0 } else { a.goal = 0.0 }
-    a.scroll = a.goal
+    let step = p.h.to_f64()
+    let top = p.down(row)
+    if top + step > h { a.pane.goal = top - h / 2.0 + step / 2.0 } else { a.pane.goal = 0.0 }
+    a.pane.scroll = a.pane.goal
     a.clamp()
 }
 
 /// The folder on screen was read again.
 fn App.renew(mut a: App, move page: Page) {
-    let expected = a.expect.len() > 0u64
-    if page.list.same_names(a.page.list) { page.list.recall(a.page.list) }
-    if !expected && page.list.same_names(a.page.list) {
+    let expected = a.pane.expect.len() > 0u64
+    if page.list.same_names(a.pane.page.list) { page.list.recall(a.pane.page.list) }
+    if !expected && page.list.same_names(a.pane.page.list) {
         // The same entries, so what is selected and where the user is stay as they are.
-        let new = !a.page.whole || !page.list.same(a.page.list)
-        a.page = move page
+        let new = !a.pane.page.whole || !page.list.same(a.pane.page.list)
+        a.pane.page = move page
         if new { a.lay_out() }
         return
     }
     let kept: Vec<std.bytes.Bytes> = []
-    for i in 0u64..a.picked.len() { if a.picked[i] { kept.push(bytes_of(a.page.list.name(i))) } }
-    let at = a.entry_at(a.cursor)
-    let cursor = if at == NONE { std.bytes.Bytes.new() } else { bytes_of(a.page.list.name(at)) }
-    let writing = if a.mode is .Rename { entry } { bytes_of(a.page.list.name(entry)) } else { std.bytes.Bytes.new() }
+    for i in 0u64..a.pane.picked.len() { if a.pane.picked[i] { kept.push(bytes_of(a.pane.page.list.name(i))) } }
+    let at = a.entry_at(a.pane.cursor)
+    let cursor = if at == NONE { std.bytes.Bytes.new() } else { bytes_of(a.pane.page.list.name(at)) }
+    let writing = if a.mode is .Rename { entry } { bytes_of(a.pane.page.list.name(entry)) } else { std.bytes.Bytes.new() }
 
-    a.page = move page
+    a.pane.page = move page
     a.start_over()
     a.pick_names(move kept)
-    a.cursor = NONE
-    a.anchor = NONE
+    a.pane.cursor = NONE
+    a.pane.anchor = NONE
     a.lay_out()
-    if cursor.len() > 0u64 && a.page.list.find(cursor.view_of()) is .Some(e) {
-        a.cursor = a.row_of(e)
-        a.anchor = a.cursor
+    if cursor.len() > 0u64 && a.pane.page.list.find(cursor.view_of()) is .Some(e) {
+        a.pane.cursor = a.row_of(e)
+        a.pane.anchor = a.pane.cursor
     }
     if a.mode is .Rename { .. } {
-        if a.page.list.find(writing.view_of()) is .Some(e) && a.row_of(e) != NONE { a.mode = .Rename { entry: e } } else {
+        if a.pane.page.list.find(writing.view_of()) is .Some(e) && a.row_of(e) != NONE { a.mode = .Rename { entry: e } } else {
             a.mode = .Browse
             a.focus = .List
         }
@@ -701,38 +714,38 @@ fn App.renew(mut a: App, move page: Page) {
     // Whoever is looking at something goes on looking at it.
     if expected && !(a.mode is .Preview) { a.meet() }
     // This was read after the operation ended, so what is not here now will not come later.
-    a.expect.clear()
-    a.rename_next = false
+    a.pane.expect.clear()
+    a.pane.rename_next = false
 }
 
 /// Selects what an operation left here, once the list has it.
 priv fn App.meet(mut a: App) {
-    let set = Names.of(a.expect.clone())
-    if a.query.value.len > 0u64 && !a.finds() {
+    let set = Names.of(a.pane.expect.clone())
+    if a.pane.query.value.len > 0u64 && !a.finds() {
         // The filter would hide what was just made.
         let seen = false
-        for r in 0u64..a.rows.len() { if set.has(a.page.list.name(a.rows[r].to_u64())) { seen = true } }
+        for r in 0u64..a.pane.rows.len() { if set.has(a.pane.page.list.name(a.pane.rows[r].to_u64())) { seen = true } }
         if !seen {
-            a.query.set("")
+            a.pane.query.set("")
             a.lay_out()
         }
     }
     let first = NONE
-    for r in 0u64..a.rows.len() {
-        if set.has(a.page.list.name(a.rows[r].to_u64())) {
+    for r in 0u64..a.pane.rows.len() {
+        if set.has(a.pane.page.list.name(a.pane.rows[r].to_u64())) {
             if first == NONE {
                 first = r
                 a.pick_none()
             }
-            a.picked[a.rows[r].to_u64()] = true
+            a.pane.picked[a.pane.rows[r].to_u64()] = true
         }
     }
     if first == NONE { return }
-    a.cursor = first
-    a.anchor = first
+    a.pane.cursor = first
+    a.pane.anchor = first
     a.tally()
     a.reveal(first)
-    if a.rename_next && a.mode is .Browse { a.start_rename() }
+    if a.pane.rename_next && a.mode is .Browse { a.start_rename() }
 }
 
 // Answers
@@ -741,47 +754,47 @@ priv fn App.meet(mut a: App) {
 pub fn App.hear(mut a: App, move s: Said) -> bool {
     match move s {
         .Names { turn, page } => {
-            if turn != a.turn || a.trip is .None && a.finds() { return false }
-            if a.trip is .None {
+            if turn != a.pane.turn || a.pane.trip is .None && a.finds() { return false }
+            if a.pane.trip is .None {
                 // A folder on screen with every detail waits for the whole answer. One that was
                 // left before they came gets them now.
-                a.partial = !a.page.whole && page.list.same_names(a.page.list)
+                a.pane.partial = !a.pane.page.whole && page.list.same_names(a.pane.page.list)
                 return false
             }
             a.arrive(move page)
-            a.partial = true
+            a.pane.partial = true
             true
         }
         .Details { turn, at, meta } => {
-            if turn != a.turn || !a.partial { return false }
-            a.page.list.put(at[0u64..at.len()], meta)
-            if a.count > 0u64 { a.tally() }
+            if turn != a.pane.turn || !a.pane.partial { return false }
+            a.pane.page.list.put(at[0u64..at.len()], meta)
+            if a.pane.count > 0u64 { a.tally() }
             true
         }
         .Folder { turn, page, watch } => {
-            if turn != a.turn {
+            if turn != a.pane.turn {
                 a.retire(watch)
                 return false
             }
-            a.waiting = false
-            a.partial = false
-            if watch != a.watch {
-                let old = a.watch
-                a.watch = watch
+            a.pane.waiting = false
+            a.pane.partial = false
+            if watch != a.pane.watch {
+                let old = a.pane.watch
+                a.pane.watch = watch
                 a.retire(old)
             }
             a.arrive(move page)
             a.settle()
             // Something changed while it was being read.
-            if a.early.contains(watch) || a.early.contains(-1) { a.reread_at = a.now + SETTLE }
-            a.early.clear()
+            if a.pane.early.contains(watch) || a.pane.early.contains(-1) { a.pane.reread_at = a.now + SETTLE }
+            a.pane.early.clear()
             true
         }
         .Failed { turn, path, code, watch } => {
             a.retire(watch)
-            if turn != a.turn { return false }
-            a.waiting = false
-            a.partial = false
+            if turn != a.pane.turn { return false }
+            a.pane.waiting = false
+            a.pane.partial = false
             a.settle()
             a.turned_away(path, code)
             true
@@ -792,7 +805,7 @@ pub fn App.hear(mut a: App, move s: Said) -> bool {
         }
         .Ahead { page } => {
             // The folder may have been entered while this was on its way.
-            if page.path != a.page.path { a.remember(move page) }
+            if page.path != a.pane.page.path { a.remember(move page) }
             false
         }
         .Found { quest, page, total, seen, done } => a.found(quest, move page, total, seen, done)
@@ -826,27 +839,27 @@ pub fn App.hear(mut a: App, move s: Said) -> bool {
             true
         }
         .MoreBin { turn, page } => {
-            if turn != a.turn || !a.in_bin() || a.waiting || a.page.roots.len() > 254u64 { return false }
-            let root = a.page.roots.len().to_u8()
-            a.page.roots.push(page.path.clone())
-            a.page.list.absorb(page.list, root)
-            a.page.list.sort()
-            while a.picked.len() < a.page.list.len() { a.picked.push(false) }
-            while a.faded.len() < a.page.list.len() { a.faded.push(false) }
+            if turn != a.pane.turn || !a.in_bin() || a.pane.waiting || a.pane.page.roots.len() > 254u64 { return false }
+            let root = a.pane.page.roots.len().to_u8()
+            a.pane.page.roots.push(page.path.clone())
+            a.pane.page.list.absorb(page.list, root)
+            a.pane.page.list.sort()
+            while a.pane.picked.len() < a.pane.page.list.len() { a.pane.picked.push(false) }
+            while a.pane.faded.len() < a.pane.page.list.len() { a.pane.faded.push(false) }
             a.lay_out()
             true
         }
         .Linked { turn, at, meta } => {
-            if turn != a.turn { return false }
-            if a.hunt.under.take() is .Some(page) {
+            if turn != a.pane.turn { return false }
+            if a.pane.hunt.under.take() is .Some(page) {
                 let own = move page
                 own.list.put(at[0u64..at.len()], meta)
                 own.list.sort()
-                a.hunt.under = .Some(move own)
+                a.pane.hunt.under = .Some(move own)
                 return false
             }
-            a.page.list.put(at[0u64..at.len()], meta)
-            a.page.list.sort()
+            a.pane.page.list.put(at[0u64..at.len()], meta)
+            a.pane.page.list.sort()
             a.lay_out()
             true
         }
@@ -870,6 +883,7 @@ pub fn App.hear(mut a: App, move s: Said) -> bool {
             a.saw(quest, move sight)
             false
         }
+        .Printed { model, made } => a.printed(move model, move made)
         .NotStarted { path } => {
             a.tell(if path is .Some(p) { fill(a.t.cannot_start, [shown_name(leaf(p))]) } else { a.t.cannot_terminal.clone() }, true)
             true
@@ -885,15 +899,15 @@ priv fn App.retire(mut a: App, watch: i32) {
 }
 
 fn App.settle(mut a: App) {
-    if a.waiting { return }
-    for w in a.stale { if w != a.watch { a.wants.push(.Forget { watch: w }) } }
+    if a.pane.waiting { return }
+    for w in a.stale { if w != a.pane.watch { a.wants.push(.Forget { watch: w }) } }
     a.stale.clear()
 }
 
 /// The folder asked for cannot be shown.
 priv fn App.turned_away(mut a: App, path: std.path.OsPath, code: i32) {
     let up = path.parent() is .Some(p) && p.len > 0u64
-    let trip = a.trip.take()
+    let trip = a.pane.trip.take()
     if trip is .Some(t) {
         // A file: what is wanted is the folder it is in.
         if code == std.os.ENOTDIR && t.step is .Go && up {
@@ -901,11 +915,11 @@ priv fn App.turned_away(mut a: App, path: std.path.OsPath, code: i32) {
             return
         }
         a.tell(fill(a.t.cannot_open, [shown_name(leaf(path)), a.t.reason(code)]), true)
-        if t.step is .Back { let _ = a.back.try_pop() }
-        if t.step is .Ahead { let _ = a.ahead.try_pop() }
+        if t.step is .Back { let _ = a.pane.back.try_pop() }
+        if t.step is .Ahead { let _ = a.pane.ahead.try_pop() }
         // There has to be something to show at the start. The folder of last time may be in a disk that
         // is not here, and then nothing near it is of any use.
-        if !a.opened { a.travel(Trip { path: if path == a.settings.folder && path != a.home { a.home.clone() } else if up { parent_of(path) } else { std.path.OsPath.from_str("/") } }) }
+        if !a.pane.opened { a.travel(Trip { path: if path == a.settings.folder && path != a.home { a.home.clone() } else if up { parent_of(path) } else { std.path.OsPath.from_str("/") } }) }
         return
     }
     a.tell("${shown_name(leaf(path))}: ${a.t.reason(code)}", true)
@@ -916,10 +930,10 @@ priv fn App.turned_away(mut a: App, path: std.path.OsPath, code: i32) {
 /// The disk says these watched folders changed. -1 means it lost count.
 pub fn App.changed(mut a: App, watches: Vec<i32>) {
     if a.day_watch >= 0 && (watches.contains(a.day_watch) || watches.contains(-1)) { a.wants.push(.Ask { what: .Colours }) }
-    if a.waiting { for w in watches { if !a.early.contains(w) { a.early.push(w) } } }
-    if a.watch < 0 || !(watches.contains(a.watch) || watches.contains(-1)) { return }
+    if a.pane.waiting { for w in watches { if !a.pane.early.contains(w) { a.pane.early.push(w) } } }
+    if a.pane.watch < 0 || !(watches.contains(a.pane.watch) || watches.contains(-1)) { return }
     // A folder slow to read is not read again and again.
-    if a.reread_at == 0u64 { a.reread_at = a.now + std.num.max(SETTLE, a.page.took * 4u64) }
+    if a.pane.reread_at == 0u64 { a.pane.reread_at = a.now + std.num.max(SETTLE, a.pane.page.took * 4u64) }
 }
 
 priv fn App.finished(mut a: App, id: u64, move o: Outcome) {
@@ -935,11 +949,11 @@ priv fn App.finished(mut a: App, id: u64, move o: Outcome) {
     }
     a.note = .Some(Note { text: move text, bad, undo: changed, until: a.now + NOTE_FOR })
     if changed { a.keep_undo(move undo) }
-    if names.len() > 0u64 && dir == a.page.path && a.trip is .None {
-        a.expect = move names
-        a.rename_next = errand.rename
-    } else if names.len() > 0u64 && a.finds() && a.trip is .None && path_within(dir.view_of(), a.page.path.view_of()) is .Some(way) {
-        a.expect = Vec.from_fn<std.bytes.Bytes>(names.len(), { i => bytes_of(std.path.OsPath.from_bytes(way).join(names[i].view_of()).view_of()) })
+    if names.len() > 0u64 && dir == a.pane.page.path && a.pane.trip is .None {
+        a.pane.expect = move names
+        a.pane.rename_next = errand.rename
+    } else if names.len() > 0u64 && a.finds() && a.pane.trip is .None && path_within(dir.view_of(), a.pane.page.path.view_of()) is .Some(way) {
+        a.pane.expect = Vec.from_fn<std.bytes.Bytes>(names.len(), { i => bytes_of(std.path.OsPath.from_bytes(way).join(names[i].view_of()).view_of()) })
     }
     a.reread()
     a.weigh()
@@ -986,7 +1000,7 @@ pub fn App.start(mut a: App, move job: Job, errand: Errand) {
 priv fn App.server_of(a: App, paths: Vec<std.path.OsPath>) -> std.bytes.Bytes {
     for d in a.drives { if d.far { for p in paths { if is_under(p.view_of(), d.path.view_of()) { return bytes_of(d.path.view_of()) } } } }
     // The way here went through a link, so which one it is does not show in the path.
-    if a.page.list.guard.far { bytes_of(b"?") } else { std.bytes.Bytes.new() }
+    if a.pane.page.list.guard.far { bytes_of(b"?") } else { std.bytes.Bytes.new() }
 }
 
 /// The job the foot tells about, once it has taken long enough to say anything.
@@ -1020,16 +1034,16 @@ pub fn App.tick(mut a: App, dt: u64) -> bool {
         a.note = .None
         dirty = true
     }
-    if a.reread_at != 0u64 && a.now >= a.reread_at {
+    if a.pane.reread_at != 0u64 && a.now >= a.pane.reread_at {
         // What is being read now may have passed that point already, so it is read again after.
-        if a.waiting { a.reread_at = a.now + SETTLE } else { a.read_again() }
+        if a.pane.waiting { a.pane.reread_at = a.now + SETTLE } else { a.read_again() }
     }
-    if a.over != NONE && a.now >= a.over_since + REST {
-        a.over_since = std.u64.MAX - REST
-        a.peek(a.entry_at(a.over), false)
+    if a.pane.over != NONE && a.now >= a.pane.over_since + REST {
+        a.pane.over_since = std.u64.MAX - REST
+        a.peek(a.entry_at(a.pane.over), false)
     }
     if a.moving() {
-        a.scroll = nearer(a.scroll, a.goal, dt)
+        a.pane.scroll = nearer(a.pane.scroll, a.pane.goal, dt)
         a.lens.reel = nearer(a.lens.reel, a.lens.goal, dt)
         dirty = true
     }
@@ -1045,9 +1059,8 @@ priv fn nearer(at: f64, goal: f64, dt: u64) -> f64 {
 /// The entries on screen that lack details.
 priv fn App.unknown_here(a: App) -> Vec<u32> {
     let at: Vec<u32> = []
-    let from = (a.scroll / ROW.to_f64()).to_u64()
-    let to = std.num.min(from + (a.list_h() / ROW).to_u64() + 2u64, a.rows.len())
-    for r in from..to { if !a.page.list.meta[a.rows[r].to_u64()].known { at.push(a.rows[r]) } }
+    let (from, to) = a.in_sight()
+    for r in from..to { if !a.pane.page.list.meta[a.pane.rows[r].to_u64()].known { at.push(a.pane.rows[r]) } }
     at
 }
 
@@ -1055,23 +1068,23 @@ fn App.missing_here(a: App) -> u64 { a.unknown_here().len() }
 
 /// Asks for the details of the rows on screen before the rest, while they are on their way.
 pub fn App.look_first(mut a: App) {
-    let found = a.finds() && a.hunt.answered && !a.page.whole
-    if !a.partial && !found { return }
+    let found = a.finds() && a.pane.hunt.answered && !a.pane.page.whole
+    if !a.pane.partial && !found { return }
     let at = a.unknown_here()
-    if at.len() == 0u64 || at == a.first { return }
-    a.first = at.clone()
-    a.wants.push(if found { .Look { quest: a.quest, at: move at } } else { .First { turn: a.turn, at: move at } })
+    if at.len() == 0u64 || at == a.pane.first { return }
+    a.pane.first = at.clone()
+    a.wants.push(if found { .Look { quest: a.pane.quest, at: move at } } else { .First { turn: a.pane.turn, at: move at } })
 }
 
 /// Whether the next frame will differ from this one just because time passes.
-pub fn App.moving(a: App) -> bool { a.scroll != a.goal || a.lens.reel != a.lens.goal }
+pub fn App.moving(a: App) -> bool { a.pane.scroll != a.pane.goal || a.lens.reel != a.lens.goal }
 
 /// When what the window says changes just because time passes.
 priv fn App.moments(a: App) -> Vec<u64> {
     let out: Vec<u64> = []
-    if a.trip is .Some(_) {
-        out.push(a.asked_at + SLOW_AFTER)
-        out.push(a.asked_at + LATE_AFTER)
+    if a.pane.trip is .Some(_) {
+        out.push(a.pane.asked_at + SLOW_AFTER)
+        out.push(a.pane.asked_at + LATE_AFTER)
     }
     for d in a.drives { if d.asked > 1u64 { out.push(d.asked + SILENT_AFTER) } }
     if a.errands.len() > 0u64 { out.push(a.errands[0u64].began + SLOW_AFTER) }
@@ -1084,8 +1097,8 @@ pub fn App.due(a: App) -> u64 {
     if a.moving() { return 0u64 }
     let at = std.u64.MAX
     if a.note is .Some(n) { at = std.num.min(at, n.until) }
-    if a.reread_at != 0u64 { at = std.num.min(at, a.reread_at) }
-    if a.over != NONE && a.over_since < std.u64.MAX - REST { at = std.num.min(at, a.over_since + REST) }
+    if a.pane.reread_at != 0u64 { at = std.num.min(at, a.pane.reread_at) }
+    if a.pane.over != NONE && a.pane.over_since < std.u64.MAX - REST { at = std.num.min(at, a.pane.over_since + REST) }
     for m in a.moments() { if a.now < m { at = std.num.min(at, m) } }
     if a.errands.len() > 0u64 { at = std.num.min(at, a.now + 80u64 * MS) }
     if at == std.u64.MAX { at } else if at <= a.now { 0u64 } else { at - a.now }
@@ -1094,10 +1107,10 @@ pub fn App.due(a: App) -> u64 {
 /// Reads a folder the user may be about to open. `sure` is a click on it; otherwise the pointer
 /// only rests there.
 pub fn App.peek(mut a: App, entry: u64, sure: bool) {
-    if entry == NONE || a.in_bin() || a.waiting || !a.page.list.is_dir(entry) { return }
+    if entry == NONE || a.in_bin() || a.pane.waiting || !a.pane.page.list.is_dir(entry) { return }
     // Touching these could wake a sleeping disk or a server.
-    if !sure && (a.finds() || a.page.took > 40u64 * MS || holds_mounts(a.page.path.view_of())) { return }
-    a.read_ahead(a.page.entry(entry))
+    if !sure && (a.finds() || a.pane.page.took > 40u64 * MS || holds_mounts(a.pane.page.path.view_of())) { return }
+    a.read_ahead(a.pane.page.entry(entry))
 }
 
 /// Reads a folder that is about to be opened, unless it was seen lately.

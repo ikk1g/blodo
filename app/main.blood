@@ -94,7 +94,7 @@ fn turn(l: Line, mut st: Stage, mut sh: ui.Window, mut w: ui.Scene<Msg>, mut a: 
     if a.errands.len() > 0u64 {
         for i in 0u64..l.hands.len() { if a.follow(l.hands[i]) { dirty = true } }
     }
-    if a.mode is .Preview { a.lens.density = if sh.window_display() is .Some(d) { d.scale } else { 1.0 } }
+    if a.mode is .Preview || a.settings.grid { a.lens.density = if sh.window_display() is .Some(d) { d.scale } else { 1.0 } }
     if a.look_closer() { dirty = true }
     let off = carry_out(l, sh, mut a)
     // The card has just gone to another one.
@@ -103,7 +103,7 @@ fn turn(l: Line, mut st: Stage, mut sh: ui.Window, mut w: ui.Scene<Msg>, mut a: 
         a.let_go()
         dirty = true
     }
-    if off && a.trip is .Some(_) {
+    if off && a.pane.trip is .Some(_) {
         st.began = now
         st.seen = false
         st.filled = false
@@ -117,7 +117,7 @@ fn turn(l: Line, mut st: Stage, mut sh: ui.Window, mut w: ui.Scene<Msg>, mut a: 
         let _ = carry_out(l, sh, mut a)
     }
     if off {
-        while a.trip is .Some(_) || a.hunt.on && !a.hunt.answered || a.awaited() is .Some(_) {
+        while a.pane.trip is .Some(_) || a.pane.hunt.on && !a.pane.hunt.answered || a.awaited() is .Some(_) {
             let spent = std.perf.now_ns() - now
             if spent >= HOLD { break }
             match move l.said.recv_timeout(HOLD - spent) {
@@ -131,8 +131,10 @@ fn turn(l: Line, mut st: Stage, mut sh: ui.Window, mut w: ui.Scene<Msg>, mut a: 
     }
     a.look_first()
     if a.look_closer() { dirty = true }
+    a.want_prints()
     let _ = carry_out(l, sh, mut a)
     hang(mut sh, mut a)
+    hang_prints(mut sh, mut a)
     if !(a.focus is .Keep) { let _ = sh.post_event(ui.engine.EV_HOTKEY, 0u32, START.to_i32(), 0) }
     if dirty { w.invalidate() }
 
@@ -150,37 +152,37 @@ fn turn(l: Line, mut st: Stage, mut sh: ui.Window, mut w: ui.Scene<Msg>, mut a: 
     let kind = w.step_host(a, mut sh)
     if st.trace && !(kind is .Idle) { st.drawn.push(std.perf.now_ns() - woke) }
     if !(kind is .Idle) || sh.has_pending_submit() { let _ = sh.present(mut w, kind, w.wants_frame()) }
-    if st.trace && st.sought != a.quest {
-        st.sought = a.quest
+    if st.trace && st.sought != a.pane.quest {
+        st.sought = a.pane.quest
         st.sought_at = woke
     }
-    if st.trace && a.hunt.on && a.hunt.answered && a.hunt.done && st.quest != a.quest {
-        std.sys.Stdio.eprintln("${took_text(std.perf.now_ns() - st.sought_at)} to show ${a.hunt.total} of ${a.hunt.seen} for '${a.query.value}', ${took_text(a.page.took)} of them searching")
-        st.quest = a.quest
+    if st.trace && a.pane.hunt.on && a.pane.hunt.answered && a.pane.hunt.done && st.quest != a.pane.quest {
+        std.sys.Stdio.eprintln("${took_text(std.perf.now_ns() - st.sought_at)} to show ${a.pane.hunt.total} of ${a.pane.hunt.seen} for '${a.pane.query.value}', ${took_text(a.pane.page.took)} of them searching")
+        st.quest = a.pane.quest
     }
     if st.trace && a.lens.face() != NONE && st.viewed != a.lens.shown {
         std.sys.Stdio.eprintln("${took_text(std.perf.now_ns() - a.lens.came)} to look at ${a.lens.at.to_str_lossy()}: ${a.lens.seen[a.lens.face()].sight.sum()}")
         st.viewed = a.lens.shown
     }
-    if st.trace && st.began != 0u64 && a.trip is .None {
+    if st.trace && st.began != 0u64 && a.pane.trip is .None {
         let since = took_text(std.perf.now_ns() - st.began)
         if !st.seen {
-            std.sys.Stdio.eprintln("$since to show ${a.page.list.len()} items of ${a.page.path.to_str_lossy()}")
+            std.sys.Stdio.eprintln("$since to show ${a.pane.page.list.len()} items of ${a.pane.page.path.to_str_lossy()}")
             st.seen = true
-            st.told = a.page.path.clone()
+            st.told = a.pane.page.path.clone()
         }
         // The rows on screen may get their details long before the rest.
         if !st.filled && a.missing_here() == 0u64 {
             std.sys.Stdio.eprintln("$since to have the details of the rows on screen")
             st.filled = true
         }
-        if !a.partial {
+        if !a.pane.partial {
             std.sys.Stdio.eprintln("$since to have them all")
             st.began = 0u64
         }
-    } else if st.trace && a.trip is .None && st.told != a.page.path {
-        std.sys.Stdio.eprintln("${took_text(std.perf.now_ns() - woke)} to show ${a.page.list.len()} items of ${a.page.path.to_str_lossy()}, remembered")
-        st.told = a.page.path.clone()
+    } else if st.trace && a.pane.trip is .None && st.told != a.pane.page.path {
+        std.sys.Stdio.eprintln("${took_text(std.perf.now_ns() - woke)} to show ${a.pane.page.list.len()} items of ${a.pane.page.path.to_str_lossy()}, remembered")
+        st.told = a.pane.page.path.clone()
     }
     !a.quit
 }
@@ -228,7 +230,7 @@ priv fn carry_out(l: Line, sh: ui.Window, mut a: App) -> bool needs { ui.WindowH
         let wants = std.mem.replace(mut a.wants, [])
         for want in move wants {
             match move want {
-                .Ask { what } => { if l.send(what) { off = a.trip is .Some(_) } }
+                .Ask { what } => { if l.send(what) { off = a.pane.trip is .Some(_) } }
                 .Do { task } => l.hire(move task)
                 .Forget { watch } => l.forget(watch)
                 .Write { text } => {
@@ -259,6 +261,7 @@ priv fn carry_out(l: Line, sh: ui.Window, mut a: App) -> bool needs { ui.WindowH
                 }
                 .Look { quest, at } => l.send_find(.Look { quest, at })
                 .Rest => l.send_find(.Rest)
+                .Print { models } => l.want(models)
                 .Keep { change } => l.keep(change)
             }
         }
@@ -273,8 +276,8 @@ fn App.folder_name(a: App, path: std.path.OsPath) -> str {
 
 /// The window's title.
 pub fn App.title(a: App) -> str {
-    let here = a.folder_name(a.page.path)
-    if a.finds() { fill(a.t.found_in, [a.query.value.clone(), here]) } else { here }
+    let here = a.folder_name(a.pane.page.path)
+    if a.finds() { fill(a.t.found_in, [a.pane.query.value.clone(), here]) } else { here }
 }
 
 /// The folder with the fonts: beside the program, in the project, or where a package puts it.
@@ -350,6 +353,9 @@ pub fn main() -> u8 {
             let seven = fork { far_readers(l) }
             let eight = fork { viewer(l) }
             let nine = fork { viewer(l) }
+            let ten = fork { printer(l) }
+            let eleven = fork { printer(l) }
+            let twelve = fork { printer(l) }
             // The window needs the list of the system's fonts, which takes a while to load.
             let five = fork { let _ = Fonts.load() }
 
@@ -382,7 +388,7 @@ pub fn main() -> u8 {
             sh.close()
             l.look_away()
             if a.settings.resume {
-                l.keep(Change { key: "folder", value: address_of(a.page.path) })
+                l.keep(Change { key: "folder", value: address_of(a.pane.page.path) })
                 l.keep(Change { key: "tabs", value: a.tab_addresses() })
             }
             // Nobody is left to say it to if this goes wrong.
@@ -409,6 +415,9 @@ pub fn main() -> u8 {
             seven.join_ok()
             eight.join_ok()
             nine.join_ok()
+            ten.join_ok()
+            eleven.join_ok()
+            twelve.join_ok()
         }
         Line.release(move l)
     }

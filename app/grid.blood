@@ -1,0 +1,242 @@
+/// Where each entry goes in the list, one under the other or side by side as in a sheet of small
+/// pictures, and what one looks like there.
+namespace explorer
+
+/// How the entries are laid out: so many `across` in each line, each in a box of `w` by `h`, the first
+/// one at `left`, `top`. The `gap` between one and the next belongs to nobody.
+@derive(Copy, Eq, Show)
+pub struct Plan { across: u64, left: f32, top: f32, w: f32, h: f32, gap: f32 }
+
+/// The least that one takes across in the grid, and how tall it is.
+priv const TILE_LEAST: f32 = 148.0
+pub const TILE_H: f32 = 168.0
+/// What is left around the grid. On the right goes the scroll thumb.
+priv const GRID_PAD: f32 = 10.0
+priv const THUMB_ROOM: f32 = 14.0
+
+/// How wide the list is.
+pub fn App.list_w(a: App) -> f32 { a.size.w - a.side() }
+
+pub fn App.plan(a: App) -> Plan {
+    let w = a.list_w()
+    if !a.settings.grid { return Plan { across: 1u64, left: 0.0, top: 0.0, w, h: ROW, gap: 0.0 } }
+    let room = std.num.max(w - GRID_PAD - THUMB_ROOM, TILE_LEAST)
+    let across = (room / TILE_LEAST).to_u64()
+    Plan { across, left: GRID_PAD, top: GRID_PAD, w: (room / across.to_f32()).floor(), h: TILE_H, gap: 4.0 }
+}
+
+/// How many lines `n` entries take.
+fn Plan.lines(p: Plan, n: u64) -> u64 { (n + p.across - 1u64) / p.across }
+
+/// Where the line of `row` starts, from the top of what scrolls.
+fn Plan.down(p: Plan, row: u64) -> f64 { p.top.to_f64() + (row / p.across).to_f64() * p.h.to_f64() }
+
+/// The box of `row` once the list has gone `scroll` down.
+pub fn Plan.at(p: Plan, row: u64, scroll: f64) -> ui.Rect {
+    ui.Rect.new(p.left + (row % p.across).to_f32() * p.w, (p.down(row) - scroll).round().to_f32(), p.w, p.h)
+}
+
+/// The line and the place in it that are nearest to a point, `y` being from the top of what scrolls.
+priv fn Plan.near(p: Plan, x: f32, y: f64) -> (u64, u64) {
+    let line = (std.num.max(y - p.top.to_f64(), 0.0) / p.h.to_f64()).to_u64()
+    (line, std.num.min((std.num.max(x - p.left, 0.0) / p.w).to_u64(), p.across - 1u64))
+}
+
+/// Whether a point is in the box of whoever is nearest, and not in what is left around it.
+priv fn Plan.hits(p: Plan, x: f32, y: f64) -> bool {
+    let (line, col) = p.near(x, y)
+    let dx = x - p.left - col.to_f32() * p.w
+    let dy = (y - p.top.to_f64() - line.to_f64() * p.h.to_f64()).to_f32()
+    let edge = p.gap / 2.0
+    dx >= edge && dx < p.w - edge && dy >= edge && dy < p.h - edge
+}
+
+/// The row under a point of the list, or `NONE`.
+pub fn App.row_at(a: App, x: f32, y: f32) -> u64 {
+    let p = a.plan()
+    let down = a.pane.scroll + y.to_f64()
+    if y < 0.0 || !p.hits(x, down) { return NONE }
+    let (line, col) = p.near(x, down)
+    let row = line * p.across + col
+    if row < a.pane.rows.len() { row } else { NONE }
+}
+
+/// The row nearest to a point, which may be out of the list. There has to be some.
+fn App.row_near(a: App, x: f32, y: f32) -> u64 {
+    let p = a.plan()
+    let (line, col) = p.near(x, a.pane.scroll + y.to_f64())
+    std.num.min(line * p.across + col, a.pane.rows.len() - 1u64)
+}
+
+/// The rows that show, at least in part: the first, and the one after the last.
+fn App.in_sight(a: App) -> (u64, u64) {
+    let p = a.plan()
+    let n = a.pane.rows.len()
+    let line = (std.num.max(a.pane.scroll - p.top.to_f64(), 0.0) / p.h.to_f64()).to_u64()
+    (std.num.min(line * p.across, n), std.num.min((line + (a.list_h() / p.h).to_u64() + 2u64) * p.across, n))
+}
+
+/// Shows the entries as a list or as a grid. What was on screen still is.
+pub fn App.show_as(mut a: App, grid: bool) {
+    if a.settings.grid == grid { return }
+    a.wants.push(.Keep { change: Change { key: "view", value: view_word(grid) } })
+    a.keep_place({ mut a => a.settings.grid = grid })
+}
+
+/// Changes how the entries are laid out without losing the place: the row where the user is stays
+/// where it was, or if it does not show the first one that does.
+fn App.keep_place(mut a: App, change: (mut App) -> ()) {
+    let (first, last) = a.in_sight()
+    let row = if a.pane.cursor != NONE && a.pane.cursor >= first && a.pane.cursor < last { a.pane.cursor } else { first }
+    let y = a.plan().down(row) - a.pane.scroll
+    change(mut a)
+    a.pane.scroll = a.plan().down(row) - y
+    a.pane.goal = a.pane.scroll
+    a.clamp()
+    a.pane.over = NONE
+    if row == a.pane.cursor { a.reveal(row) }
+}
+
+/// How the file of the settings calls each way.
+fn view_word(grid: bool) -> str { if grid { "grid" } else { "list" } }
+
+// What one looks like
+
+/// The room for the picture of each.
+pub const SHOT_W: f32 = 172.0
+pub const SHOT_H: f32 = 108.0
+/// Where the picture goes in a box, and where the name starts under it.
+priv const SHOT_Y: f32 = 10.0
+priv const NAME_Y: f32 = 126.0
+priv const NAME_LINE: f32 = 17.0
+/// What is left at each side of a name.
+priv const NAME_PAD: f32 = 10.0
+
+/// A name in two lines of at most `room` letters. The second is empty when it fits in the first. It
+/// breaks at the last space or mark that leaves half of the first line full, if there is any.
+pub fn in_two(name: str, room: u64) -> (str, str) {
+    if letters(name) <= room { return (name.clone(), "") }
+    let raw: [u8] = name
+    let end = byte_of(name, room)
+    let cut = end
+    let i = end
+    while i > end / 2u64 {
+        let before = raw[i - 1u64]
+        // A mark ends its line, but the dot of the extension begins the next one.
+        if before == ' ' || before == '-' || before == '_' || raw[i] == ' ' || raw[i] == '.' {
+            cut = i
+            break
+        }
+        i -= 1u64
+    }
+    let next = cut
+    while next < raw.len && raw[next] == ' ' { next += 1u64 }
+    while cut > 0u64 && raw[cut - 1u64] == ' ' { cut -= 1u64 }
+    let rest = name[next..raw.len].clone()
+    (name[0u64..cut].clone(), fit(rest, room))
+}
+
+/// Where the field to write the name of `row` goes.
+fn App.name_box(a: App, row: u64) -> ui.Rect {
+    let b = a.plan().at(row, a.pane.scroll)
+    let wide = std.num.max(letters(a.field.value).to_f32() * ADVANCE + 60.0, 260.0)
+    if !a.settings.grid {
+        let c = columns(b.w)
+        return ui.Rect.new(c.name - 11.0, b.y + 1.0, std.num.min(wide, c.name_w), 28.0)
+    }
+    let w = std.num.max(std.num.min(wide, a.list_w() - 16.0), 40.0)
+    ui.Rect.new(std.num.max(std.num.min((b.x + (b.w - w) / 2.0).round(), a.list_w() - w - 8.0), 8.0), b.y + NAME_Y - 6.0, w, 28.0)
+}
+
+priv fn tiles(a: App, look: Look, mut v: ui.View<Msg>) {
+    let p = a.plan()
+    let (first, last) = a.in_sight()
+    let words = Words.of(a.pane.query.value)
+    let writing = if a.mode is .Rename { entry } { entry } else { NONE }
+    let found = a.finds()
+    let room = ((p.w - NAME_PAD * 2.0) / ADVANCE_SMALL).to_u64()
+    for r in first..last {
+        let e = a.pane.rows[r].to_u64()
+        let m = a.pane.page.list.meta[e]
+        let whole = a.pane.page.list.name(e)
+        let raw = if found { last_part(whole) } else { whole }
+        let b = p.at(r, a.pane.scroll)
+        let on = a.pane.picked[e]
+        let faint = a.pane.faded[e] || (m.flags & IS_HIDDEN) != 0u8
+        if on || r == a.pane.over {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(b.x + p.gap / 2.0, b.y + p.gap / 2.0, b.w - p.gap, b.h - p.gap), fill: if on { look.wash } else { look.hover }, radius: 3.0 })
+        }
+        if a.shot_of(e) is .None { shape(look, raw, m.flags, on, faint, ui.Rect.new(b.x, b.y + SHOT_Y, b.w, SHOT_H), mut v) }
+        if e == writing { continue }
+
+        // The folder of a result goes under its name.
+        let way = if raw.len < whole.len { line_of(whole[0u64..whole.len - raw.len - 1u64]) } else { "" }
+        let face = if on { font_bold(SMALL) } else { font(SMALL) }
+        let sought = way.len > 0u64
+        let (one, two) = if sought { (line_of(raw), move way) } else { in_two(line_of(raw), room) }
+        let (top, top_w) = fit_label(mut v, one, room, face)
+        let (under, under_w) = fit_label(mut v, two, room, if sought { font(SMALL) } else { face })
+        let both = under.len > 0u64 && !sought
+        let wide = if both { std.num.max(top_w, under_w) } else { top_w }
+        let mark = ui.Rect.new((b.x + (b.w - wide) / 2.0).round() - 8.0, b.y + NAME_Y - 3.0, wide + 16.0, NAME_LINE * (if both { 2.0 } else { 1.0 }) + 6.0)
+        if on { paint_stamp(mut v, mark, look.blood, seed_of(raw)) }
+        else if r == a.pane.cursor { let _ = v.paint_rect(ui.PaintRect { at: mark, fill: ui.Color.clear(), border_w: 1.0, border_color: look.edge, radius: 2.0 }) }
+        for line in 0u64..2u64 {
+            let text = if line == 0u64 { top.clone() } else { under.clone() }
+            let w = if line == 0u64 { top_w } else { under_w }
+            if text.len == 0u64 { continue }
+            let own = line == 0u64 || both
+            let x = (b.x + (b.w - w) / 2.0).round()
+            let y = b.y + NAME_Y + line.to_f32() * NAME_LINE
+            say(mut v, text, x, y, w + 6.0, NAME_LINE, if !own { if on { look.soft } else { look.dim } } else if on { look.ink } else if faint { look.dim } else { look.text }, if own { face } else { font(SMALL) })
+            if !own { continue }
+            // What the filter found.
+            for k in 0u64..words.ends.len() {
+                if match_in(text, words, k) is .Some(hit) {
+                    block(mut v, x + hit.from.to_f32() * ADVANCE_SMALL, y + NAME_LINE - 2.0, hit.len.to_f32() * ADVANCE_SMALL, 2.0, if on { look.ink } else { look.bright })
+                }
+            }
+        }
+    }
+}
+
+/// The small pictures there are of what shows, each in the middle of its room. They are as large as
+/// they were made, dot by dot, unless the box is narrower.
+priv fn pictures(a: App, mut v: ui.View<Msg>) {
+    let p = a.plan()
+    let d = a.lens.density
+    let pale = v.style(ui.Style { opacity: 0.45 })
+    let (first, last) = a.in_sight()
+    for r in first..last {
+        let e = a.pane.rows[r].to_u64()
+        let .Some(shot) = a.shot_of(e) else { continue }
+        let b = p.at(r, a.pane.scroll)
+        let w = shot.w.to_f32() / d
+        let h = shot.h.to_f32() / d
+        let part = std.num.min((b.w - NAME_PAD * 2.0) / w, 1.0)
+        w *= part
+        h *= part
+        let x = on_dot(a.side() + b.x + (b.w - w) / 2.0, d) - a.side()
+        let y = on_dot(a.list_y() + b.y + SHOT_Y + (SHOT_H - h) / 2.0, d) - a.list_y()
+        if y + h <= 0.0 { continue }
+        let faint = !a.pane.picked[e] && (a.pane.faded[e] || (a.pane.page.list.meta[e].flags & IS_HIDDEN) != 0u8)
+        // Held by its bottom edge, so that it can stick out at the top: no box starts above the list.
+        v.col_at("shot", r, ui.Box { h: .Fixed { pt: y + h }, justify: .End, pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.image_styled("picture", ui.Size { w, h }, shot.id, if faint { pale } else { ui.StyleId.none() })
+        }
+    }
+}
+
+/// The shape of a folder or of a kind of file, large, in the middle of `at`.
+priv fn shape(look: Look, name: [u8], flags: u8, on: bool, faint: bool, at: ui.Rect, mut v: ui.View<Msg>) {
+    let dir = (flags & IS_DIR) != 0u8
+    let size = if dir { 76.0 } else { 64.0 }
+    let x = (at.x + (at.w - size) / 2.0).round()
+    let y = (at.y + (at.h - size) / 2.0).round()
+    if !dir {
+        say(mut v, file_icon(name, flags), x, y, size, size, if on { look.bright } else { look.unlit }, font_icon(size))
+        return
+    }
+    say(mut v, ICON_DROP, x, y, size, size, look.blood, font_icon(size))
+    say(mut v, ICON_DROP_SHINE, x, y, size, size, if faint && !on { look.soft } else { look.shine }, font_icon(size))
+}

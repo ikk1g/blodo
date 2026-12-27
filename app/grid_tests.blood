@@ -1,0 +1,245 @@
+namespace explorer
+
+/// The window with a grid of these on screen.
+priv fn laid(names: Vec<str>) -> App {
+    let a = opened(names)
+    a.show_as(true)
+    a.wants.clear()
+    a
+}
+
+priv fn many(n: u64) -> Vec<str> { Vec.from_fn<str>(n, { i => "f$i" }) }
+
+priv fn middle(b: ui.Rect) -> (f32, f32) { (b.x + b.w / 2.0, b.y + b.h / 2.0) }
+
+/// A window where each line of the grid has five.
+priv const FIVE: ui.Size = ui.Size { w: 980.0, h: 760.0 }
+
+priv const G_KEY: ui.KeyIn = ui.KeyIn.Char { ch: 103u32 }
+
+/// Whether the box of `row` shows whole.
+priv fn is_whole(a: App, row: u64) -> bool {
+    let b = a.plan().at(row, a.pane.scroll)
+    b.y >= 0.0 && b.y + b.h <= a.list_h()
+}
+
+/// Presses a key, and says where the cursor is then.
+priv fn went(mut a: App, key: ui.KeyIn) -> u64 {
+    a.key(key, PLAIN_KEYS)
+    a.pane.cursor
+}
+
+test "a press in the grid falls on the one that is drawn there" {
+    for w in [400.0f32, 700.0, 980.0, 1_180.0, 1_181.0, 3_840.0] {
+        let a = laid(many(120u64))
+        let _ = a.resize(ui.Size { w, h: 760.0 })
+        let p = a.plan()
+        // Clear of the scroll thumb, and as many as fit.
+        assert p.left + p.across.to_f32() * p.w <= a.list_w() - THUMB_ROOM
+        assert p.w >= 148.0 && (p.across + 1u64).to_f32() * 148.0 > a.list_w() - THUMB_ROOM - p.left
+        for scroll in [0.0f64, 137.0] {
+            a.pane.scroll = scroll
+            let (first, last) = a.in_sight()
+            for r in first..last {
+                let b = p.at(r, scroll)
+                let (x, y) = middle(b)
+                if y < 0.0 { continue }
+                assert a.row_at(x, y) == r
+                assert a.row_at(b.x + 2.0, y) == r && a.row_at(b.x + b.w - 3.0, y) == r
+                // Between one and the next there is nobody.
+                assert a.row_at(b.x + 1.0, y) == NONE && a.row_at(b.x + b.w - 1.0, y) == NONE
+                assert a.row_at(x, b.y + b.h - 1.0) == NONE
+            }
+        }
+        assert a.row_at(60.0, -1.0) == NONE
+        assert a.row_at(a.list_w() - 1.0, 60.0) == NONE
+    }
+    // After the last one there is nothing, though there is room in its line.
+    let a = laid(many(7u64))
+    let _ = a.resize(FIVE)
+    let (x, y) = middle(a.plan().at(6u64, 0.0))
+    assert a.row_at(x, y) == 6u64
+    assert a.row_at(x + a.plan().w, y) == NONE
+    assert a.row_at(x, y + a.plan().h) == NONE
+}
+
+test "what shows is known, however far it has scrolled" {
+    for grid in [false, true] {
+        let a = opened(many(200u64))
+        a.show_as(grid)
+        for size in [FIVE, ui.Size { w: 1_180.0, h: 211.0 }, ui.Size { w: 420.0, h: 300.0 }] {
+            let _ = a.resize(size)
+            let p = a.plan()
+            for scroll in [0.0f64, 1.0, 9.0, 10.0, 11.0, 29.0, 30.0, 167.0, 168.0, 178.0, 1_003.0, a.furthest()] {
+                a.pane.scroll = scroll
+                let (first, last) = a.in_sight()
+                for r in 0u64..200u64 {
+                    let b = p.at(r, scroll)
+                    if b.y + b.h > 0.0 && b.y < a.list_h() { assert r >= first && r < last }
+                }
+                // Nor much more than that.
+                assert last - first <= ((a.list_h() / p.h).to_u64() + 2u64) * p.across
+            }
+        }
+    }
+}
+
+test "the arrows go along the lines of the grid, and stop at its ends" {
+    let a = laid(many(18u64))
+    let _ = a.resize(FIVE)
+    assert a.plan().across == 5u64
+    // With nothing selected it starts at the beginning, or going up at the end.
+    assert went(mut a, .Up) == 17u64
+    a.pick_none()
+    a.pane.cursor = NONE
+    assert went(mut a, .Down) == 0u64
+    assert went(mut a, .Down) == 5u64
+    assert went(mut a, .Right) == 6u64
+    assert went(mut a, .Up) == 1u64
+    assert went(mut a, .Up) == 1u64
+    assert went(mut a, .Left) == 0u64
+    assert went(mut a, .Left) == 0u64
+    // The last line is shorter: below there is only its last one.
+    assert went(mut a, .End) == 17u64
+    assert went(mut a, .Down) == 17u64
+    assert went(mut a, .Right) == 17u64
+    a.pick_only(14u64)
+    assert went(mut a, .Down) == 17u64
+    a.pick_only(16u64)
+    assert went(mut a, .Down) == 16u64
+    // Shift takes those on the way, and a page is as many lines as show, but one.
+    a.pick_only(1u64)
+    a.key(.Down, ui.Mods { shift: true })
+    assert screen(a) == "f0 [f1] [f2] [f3] [f4] [f5] [f6] f7 f8 f9 f10 f11 f12 f13 f14 f15 f16 f17"
+    a.pick_only(1u64)
+    assert went(mut a, .PageDown) == 11u64
+    assert went(mut a, .PageUp) == 1u64
+    // To the sides it does not leave the folder, as it does from the list.
+    a.wants.clear()
+    a.pick_only(0u64)
+    a.key(.Left, PLAIN_KEYS)
+    assert a.pane.trip is .None && wishes(mut a) == ""
+    a.show_as(false)
+    a.wants.clear()
+    a.key(.Left, PLAIN_KEYS)
+    assert wishes(mut a) == "lee /"
+}
+
+test "from the list to the grid and back the place is not lost" {
+    let a = opened(many(400u64))
+    a.pick_only(200u64)
+    a.reveal(200u64)
+    a.wants.clear()
+    for grid in [true, false, true] {
+        a.key(G_KEY, ui.Mods { cmd: true })
+        assert a.settings.grid == grid
+        assert wishes(mut a) == "ajusta view = ${if grid { "grid" } else { "list" }}"
+        assert is_whole(a, 200u64)
+        assert a.pane.cursor == 200u64 && a.pane.count == 1u64
+        assert !a.moving()
+    }
+    // Asking for what there is changes nothing.
+    a.show_as(true)
+    assert a.wants.len() == 0u64
+    // A window of another width puts others in each line.
+    for w in [500.0f32, 2_300.0, 1_180.0] {
+        assert a.resize(ui.Size { w, h: 760.0 })
+        assert is_whole(a, 200u64)
+    }
+    // When the one with the cursor does not show, what counts is what does.
+    let b = opened(many(400u64))
+    b.pick_only(3u64)
+    b.pane.scroll = 100.0 * ROW.to_f64()
+    b.pane.goal = b.pane.scroll
+    b.show_as(true)
+    assert b.plan().at(100u64, b.pane.scroll).y == 0.0
+    b.show_as(false)
+    assert b.row_at(60.0, 1.0) == 100u64 - 100u64 % 6u64
+    // At the end of the list there is nothing below to fill the window with.
+    b.key(.End, PLAIN_KEYS)
+    b.show_as(true)
+    assert is_whole(b, 399u64) && b.pane.scroll <= b.furthest()
+}
+
+test "the pointer selects in the grid as in the list" {
+    let a = laid(many(18u64))
+    let _ = a.resize(FIVE)
+    let p = a.plan()
+    let (x, y) = middle(p.at(6u64, 0.0))
+    a.press(x, y, .Left, 1u32, PLAIN_KEYS)
+    assert a.pane.cursor == 6u64 && a.pane.count == 1u64
+    // Those between, in the order they are read.
+    let (to_x, to_y) = middle(p.at(12u64, 0.0))
+    a.drag_to(to_x, to_y)
+    assert a.pane.count == 7u64 && a.pane.cursor == 12u64
+    // Out of the list it is the nearest.
+    a.drag_to(-50.0, -50.0)
+    assert a.pane.cursor == 0u64 && a.pane.count == 7u64
+    a.drag_to(9_999.0, 9_999.0)
+    assert a.pane.cursor == 17u64 && a.pane.count == 12u64
+    a.release(true)
+    // What is left around them belongs to nobody.
+    a.press(p.at(7u64, 0.0).x, y, .Left, 1u32, PLAIN_KEYS)
+    assert a.pane.count == 0u64 && a.pane.cursor == NONE
+    // The thumb goes from one end to the other.
+    let _ = a.resize(ui.Size { w: 980.0, h: 400.0 })
+    a.press(a.list_w() - 4.0, 1.0, .Left, 1u32, PLAIN_KEYS)
+    assert a.drag is .Thumb { grip: _ }
+    a.drag_to(a.list_w() - 4.0, 9_999.0)
+    assert a.pane.scroll == a.furthest() && is_whole(a, 17u64)
+}
+
+test "the field for a name stays in the list, whatever its column" {
+    let a = laid(many(40u64))
+    for w in [300.0f32, 420.0, 980.0, 1_180.0] {
+        let _ = a.resize(ui.Size { w, h: 760.0 })
+        for text in ["", "corto", "un nombre bastante largo para lo que cabe en una casilla de las de aquí.tar.gz"] {
+            a.field.set(text)
+            for r in 0u64..a.plan().across {
+                let f = a.name_box(r)
+                assert f.x >= 0.0 && f.x + f.w <= a.list_w() && f.w > 0.0
+                // Over the name it is going to change.
+                let b = a.plan().at(r, a.pane.scroll)
+                assert f.y >= b.y + SHOT_H && f.y + f.h <= b.y + b.h
+                assert f.x < b.x + b.w && f.x + f.w > b.x
+            }
+        }
+    }
+}
+
+test "a long name breaks in two where it reads best" {
+    let cut: fn(str) -> str = { name =>
+        let (one, two) = in_two(name, 10u64)
+        assert letters(one) <= 10u64 && letters(two) <= 10u64
+        "$one|$two"
+    }
+    assert cut("") == "|"
+    assert cut("corto.txt") == "corto.txt|"
+    assert cut("justo.html") == "justo.html|"
+    // At a space, after a mark, or before the extension.
+    assert cut("playa de noche.jpg") == "playa de|noche.jpg"
+    assert cut("playa_de_noche.jpg") == "playa_de_|noche.jpg"
+    assert cut("vacaciones.jpg") == "vacaciones|.jpg"
+    assert cut("fotografia larga") == "fotografia|larga"
+    // But not if that leaves the first line half empty.
+    assert cut("un fotografo.jpg") == "un fotogra|fo.jpg"
+    // Several spaces, or nothing else.
+    assert cut("playa      noche") == "playa|noche"
+    assert cut("               ") == "|"
+    // What does not fit in two loses its middle, never its end.
+    let (_, two) = in_two("playa de una noche de verano.jpg", 10u64)
+    assert std.bytes.ends_with(two, b"jpg")
+    // By letters, not by bytes, and a wide one counts for two.
+    assert cut("ñandúes áéí.png") == "ñandúes|áéí.png"
+    assert cut("日本語日本語日本語") == "日本語日本|語日本語"
+}
+
+test "the grid comes back from the file" {
+    assert !Settings {}.grid
+    assert settings_in("view = grid\n").grid
+    assert !settings_in("view = list\n").grid
+    assert !settings_in("view = 3\nview\n").grid
+    for grid in [true, false] {
+        assert settings_in(with_value("theme = light\nview = ${view_word(!grid)}\n", "view", view_word(grid)).view_of()).grid == grid
+    }
+}

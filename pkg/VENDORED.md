@@ -19,7 +19,7 @@ test targets plus `verify` dependencies were stripped from the manifests.
 |---|---|
 | `linux/wayland_linux.c`, `linux/x11_linux.c`, `ui_host_abi.h` | Back/forward mouse side buttons (middle and right click are now upstream in Blood 0.0.24). |
 | `slab/field.blood` | Text field selection uses the caret color. |
-| `linux/wgpu_linux.c` | Vulkan-only initialization, deferred creation of unused pipelines at startup, lazy system font resolution, and fallback font rendering. |
+| `linux/wgpu_linux.c` | Vulkan-only initialization, deferred creation of unused pipelines at startup, lazy system font resolution, fallback font rendering, and room for 1024 images at once instead of 256, for the grid's thumbnails on large screens. |
 | `linux/desktop_linux.h`, `linux/shell_linux.h`, `linux/wayland_linux.c`, `linux/wayland_stubs.c` | Window icon, KDE titlebar colors (including live theme switching), and Wayland file clipboard supporting URI lists, GNOME format, and KDE cut markers. |
 | `linux/chain_linux.h`, `linux/text_linux.c`, `linux/ui_linux.h`, `package.blood` | On-demand Fontconfig initialization for fallback fonts, HarfBuzz shaping for measurement and drawing, FriBidi RTL ordering for Arabic/Hebrew, and ignoring explicit bidi override/isolate controls in filenames. |
 

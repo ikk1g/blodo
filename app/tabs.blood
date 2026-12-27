@@ -19,31 +19,31 @@ priv const SHUT_MOST: u64 = 20u64
 
 /// Puts the folder on screen in its tab. Nothing is left on the screen.
 priv fn App.put_away(mut a: App) {
-    let tab = Tab { stop: a.here(), filter: if a.finds() { "" } else { a.query.value.clone() } }
-    for e in a.picks() { tab.picked.push(bytes_of(a.page.list.name(e))) }
-    if a.trip.take() is .Some(t) {
+    let tab = Tab { stop: a.here(), filter: if a.finds() { "" } else { a.pane.query.value.clone() } }
+    for e in a.picks() { tab.picked.push(bytes_of(a.pane.page.list.name(e))) }
+    if a.pane.trip.take() is .Some(t) {
         // Where it was going is where it will be.
-        if a.opened { a.log(t.step, a.here(), t.path) }
+        if a.pane.opened { a.log(t.step, a.here(), t.path) }
         tab = Tab { stop: Stop { path: t.path.clone(), scroll: t.scroll, name: t.name.clone(), query: t.query.clone() } }
     }
-    tab.back = std.mem.replace(mut a.back, [])
-    tab.ahead = std.mem.replace(mut a.ahead, [])
-    a.tabs[a.tab] = move tab
-    if a.opened { a.take_off() }
-    a.opened = false
+    tab.back = std.mem.replace(mut a.pane.back, [])
+    tab.ahead = std.mem.replace(mut a.pane.ahead, [])
+    a.pane.tabs[a.pane.tab] = move tab
+    if a.pane.opened { a.take_off() }
+    a.pane.opened = false
     a.tap = NONE
 }
 
 /// Brings the folder of tab `ix` to the screen, which is empty.
 priv fn App.bring(mut a: App, ix: u64) {
-    a.tab = ix
-    let path = a.tabs[ix].stop.path.clone()
-    let tab = std.mem.replace(mut a.tabs[ix], Tab.at(path))
-    a.back = tab.back.clone()
-    a.ahead = tab.ahead.clone()
+    a.pane.tab = ix
+    let path = a.pane.tabs[ix].stop.path.clone()
+    let tab = std.mem.replace(mut a.pane.tabs[ix], Tab.at(path))
+    a.pane.back = tab.back.clone()
+    a.pane.ahead = tab.ahead.clone()
     // It may take a while, and what was there before is not in it.
-    a.page = Page { path: path.clone(), roots: [path.clone()], list: Listing {} }
-    a.query.set("")
+    a.pane.page = Page { path: path.clone(), roots: [path.clone()], list: Listing {} }
+    a.pane.query.set("")
     a.start_over()
     a.lay_out()
     let kept: Option<Vec<std.bytes.Bytes>> = if tab.stop.query.len > 0u64 { .None } else { .Some(tab.picked.clone()) }
@@ -53,27 +53,27 @@ priv fn App.bring(mut a: App, ix: u64) {
 /// Goes to tab `ix`, if there is one.
 pub fn App.show_tab(mut a: App, ix: u64) {
     let _ = a.done_writing()
-    if ix == a.tab || ix >= a.tabs.len() { return }
+    if ix == a.pane.tab || ix >= a.pane.tabs.len() { return }
     a.put_away()
     a.bring(ix)
 }
 
 /// Goes to the next one, or to the one before, going round.
 pub fn App.turn_tab(mut a: App, back: bool) {
-    let n = a.tabs.len()
-    a.show_tab((a.tab + (if back { n - 1u64 } else { 1u64 })) % n)
+    let n = a.pane.tabs.len()
+    a.show_tab((a.pane.tab + (if back { n - 1u64 } else { 1u64 })) % n)
 }
 
 /// Another tab with the folder on screen, or with the one on its way.
 pub fn App.new_tab(mut a: App) {
-    a.tabs.push(Tab.at(if a.trip is .Some(t) { t.path.clone() } else { a.page.path.clone() }))
-    a.show_tab(a.tabs.len() - 1u64)
+    a.pane.tabs.push(Tab.at(if a.pane.trip is .Some(t) { t.path.clone() } else { a.pane.page.path.clone() }))
+    a.show_tab(a.pane.tabs.len() - 1u64)
 }
 
 /// Opens a folder in a tab behind this one.
 pub fn App.open_behind(mut a: App, path: std.path.OsPath) {
     let _ = a.done_writing()
-    a.tabs.push(Tab.at(path))
+    a.pane.tabs.push(Tab.at(path))
     // The strip may have come just now, over the list.
     a.clamp()
     if !path.is_empty() { a.read_ahead(path) }
@@ -85,48 +85,48 @@ fn App.open_picked_behind(mut a: App) {
     if a.in_bin() { return }
     let opened: u64 = 0u64
     for e in a.picks() {
-        if !a.page.list.is_dir(e) || opened == 12u64 { continue }
+        if !a.pane.page.list.is_dir(e) || opened == 12u64 { continue }
         opened += 1u64
-        a.open_behind(a.page.entry(e))
+        a.open_behind(a.pane.page.entry(e))
     }
 }
 
 /// Whether everything selected can be opened in a tab.
 fn App.all_folders(a: App) -> bool {
-    for e in a.picks() { if !a.page.list.is_dir(e) { return false } }
-    a.count > 0u64
+    for e in a.picks() { if !a.pane.page.list.is_dir(e) { return false } }
+    a.pane.count > 0u64
 }
 
 /// Closes tab `ix`. Without the last one there is no window.
 pub fn App.close_tab(mut a: App, ix: u64) {
     let _ = a.done_writing()
-    if ix >= a.tabs.len() { return }
-    if a.tabs.len() == 1u64 {
+    if ix >= a.pane.tabs.len() { return }
+    if a.pane.tabs.len() == 1u64 {
         a.quit = true
         return
     }
-    let here = ix == a.tab
+    let here = ix == a.pane.tab
     if here { a.put_away() }
-    if a.tabs.try_remove(ix) is .Some(tab) {
-        a.shut.push(move tab)
-        if a.shut.len() > SHUT_MOST { a.shut.drop_front(1u64) }
+    if a.pane.tabs.try_remove(ix) is .Some(tab) {
+        a.pane.shut.push(move tab)
+        if a.pane.shut.len() > SHUT_MOST { a.pane.shut.drop_front(1u64) }
     }
-    if here { a.bring(std.num.min(ix, a.tabs.len() - 1u64)) } else if ix < a.tab { a.tab -= 1u64 }
+    if here { a.bring(std.num.min(ix, a.pane.tabs.len() - 1u64)) } else if ix < a.pane.tab { a.pane.tab -= 1u64 }
     a.clamp()
 }
 
 /// Opens again the tab that was closed last.
 pub fn App.reopen_tab(mut a: App) {
-    let .Some(tab) = a.shut.try_pop() else { return }
-    a.tabs.push(move tab)
-    a.show_tab(a.tabs.len() - 1u64)
+    let .Some(tab) = a.pane.shut.try_pop() else { return }
+    a.pane.tabs.push(move tab)
+    a.show_tab(a.pane.tabs.len() - 1u64)
 }
 
 /// Their folders, as the file of the settings has them. The trash has no address.
 fn App.tab_addresses(a: App) -> str {
     let out = ""
-    for i in 0u64..a.tabs.len() {
-        let one = address_of(if i == a.tab { a.page.path } else { a.tabs[i].stop.path })
+    for i in 0u64..a.pane.tabs.len() {
+        let one = address_of(if i == a.pane.tab { a.pane.page.path } else { a.pane.tabs[i].stop.path })
         if one.len > 0u64 && out.len > 0u64 { out.push(" ") }
         out.push(one)
     }
@@ -136,9 +136,9 @@ fn App.tab_addresses(a: App) -> str {
 /// Starts with the folders of last time, and with the same one on screen. If there are none, at home.
 pub fn App.resume(mut a: App) {
     let all: Vec<Tab> = Vec.from_fn<Tab>(a.settings.tabs.len(), { i => Tab.at(a.settings.tabs[i]) })
-    if all.len() > 0u64 { a.tabs = move all }
-    for i in 0u64..a.tabs.len() { if a.tabs[i].stop.path == a.settings.folder { a.tab = i } }
-    a.go(if a.settings.folder.is_empty() { a.tabs[a.tab].stop.path.clone() } else { a.settings.folder.clone() })
+    if all.len() > 0u64 { a.pane.tabs = move all }
+    for i in 0u64..a.pane.tabs.len() { if a.pane.tabs[i].stop.path == a.settings.folder { a.pane.tab = i } }
+    a.go(if a.settings.folder.is_empty() { a.pane.tabs[a.pane.tab].stop.path.clone() } else { a.settings.folder.clone() })
 }
 
 // The strip with their names
@@ -151,7 +151,7 @@ priv const TAB_LEAST: f32 = 140.0
 priv const NEXT_W: f32 = 34.0
 
 /// How tall the strip is. With one folder open there is none.
-pub fn App.strip(a: App) -> f32 { if a.tabs.len() > 1u64 { STRIP } else { 0.0 } }
+pub fn App.strip(a: App) -> f32 { if a.pane.tabs.len() > 1u64 { STRIP } else { 0.0 } }
 
 /// Which of `n` tabs show in `room`, with number `at` among them: the first one, how many, and how
 /// much each takes. When some are left out there is a button at each end to reach them.
@@ -165,9 +165,9 @@ pub fn tabs_that_fit(n: u64, at: u64, room: f32) -> (u64, u64, f32) {
 
 /// What each tab says: its folder, or what is searched for in it.
 pub fn App.tab_names(a: App) -> Vec<str> {
-    let out = a.names_apart(Vec.from_fn<std.path.OsPath>(a.tabs.len(), { i => if i == a.tab { a.page.path.clone() } else { a.tabs[i].stop.path.clone() } }))
+    let out = a.names_apart(Vec.from_fn<std.path.OsPath>(a.pane.tabs.len(), { i => if i == a.pane.tab { a.pane.page.path.clone() } else { a.pane.tabs[i].stop.path.clone() } }))
     for i in 0u64..out.len() {
-        let sought = if i != a.tab { a.tabs[i].stop.query.clone() } else if a.finds() { a.query.value.clone() } else { "" }
+        let sought = if i != a.pane.tab { a.pane.tabs[i].stop.query.clone() } else if a.finds() { a.pane.query.value.clone() } else { "" }
         if sought.len > 0u64 { out[i] = fill(a.t.found_in, [sought, out[i].clone()]) }
     }
     out
@@ -186,15 +186,15 @@ fn App.names_apart(a: App, paths: Vec<std.path.OsPath>) -> Vec<str> {
 }
 
 priv fn tab_strip(a: App, look: Look, mut v: ui.View<Msg>) {
-    let n = a.tabs.len()
+    let n = a.pane.tabs.len()
     let room = a.size.w - a.side() - NEXT_W
-    let (first, many, w) = tabs_that_fit(n, a.tab, room)
+    let (first, many, w) = tabs_that_fit(n, a.pane.tab, room)
     let names = a.tab_names()
     v.row("tabs", ui.Box { h: .Fixed { pt: STRIP }, style: v.style(ui.Style { bg: .Some(look.panel), clip_children: true }) }) { mut v =>
         block(mut v, 0.0, STRIP - 1.0, a.size.w, 1.0, look.line)
         if many < n { arrow(look, "less", "‹", 24.0, first > 0u64, .ShowTab { ix: first.saturating_sub(1u64) }, mut v) }
         for i in first..first + many {
-            let on = i == a.tab
+            let on = i == a.pane.tab
             let style = if on { v.style(ui.Style { bg: .Some(look.paper) }) } else { v.style(ui.Style { hover_bg: .Some(look.raised) }) }
             v.stack_at("tab", i, fixed(w, STRIP, style)) { mut v =>
                 if on { block(mut v, 0.0, 0.0, w, 2.0, look.blood) }

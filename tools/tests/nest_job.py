@@ -15,7 +15,7 @@ for d in range(6):
 os.sync()
 k = kwin()
 try:
-    a = app(f"{S}/bin/explorer", args=(W,), log="job.log", home=W + "/casa")   # its own trash, on this disk
+    a = app(f"{S}/bin/explorer", args=(W,), log="job.log", home=W + "/casa", LC_ALL="es_ES.UTF-8")   # its own trash, on this disk
     p = Pretend(); time.sleep(0.8)
     def snap(name):
         t = time.time(); shot(f"{OUT}/job-{name}.png"); print(name, "vivo" if a.poll() is None else "MUERTO", sorted(os.listdir(W + "/destino")), sum(len(fs) for _, _, fs in os.walk(W + "/destino")))
@@ -27,7 +27,7 @@ try:
     p.key(LEFT, (ALT,)); time.sleep(0.25); snap("2-otra-carpeta")
     p.key(RIGHT, (ALT,)); time.sleep(0.25)
     snap("3-antes-de-parar")
-    p.click(X0 + 1060, Y0 + 744); time.sleep(0.4); snap("4-parado")
+    p.click(X0 + 908, Y0 + 744); time.sleep(0.4); snap("4-parado")
     p.key(44, (CTRL,)); time.sleep(1.0); snap("5-deshecho"); print("papelera", os.listdir(W + "/casa/.local/share/Trash/files"))
     p.key(16, (CTRL,)); time.sleep(0.3)
     if a.poll() is None: a.terminate()

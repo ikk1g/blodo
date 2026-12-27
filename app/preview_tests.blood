@@ -26,7 +26,7 @@ priv fn picture_for(a: App, w: u64, h: u64) -> Sight {
 
 /// The readers answer the newest question about `name`.
 priv fn show(mut a: App, name: str, move sight: Sight) -> bool {
-    let i = a.lens.find(a.page.path.join(name), a.lens.page)
+    let i = a.lens.find(a.pane.page.path.join(name), a.lens.page)
     assert i != NONE && a.lens.seen[i].coming
     let _ = a.hear(.Viewed { quest: a.lens.seen[i].quest, sight: move sight })
     turn_over(mut a)
@@ -102,17 +102,17 @@ test "with several selected it goes through those and leaves them as they are" {
     assert screen(a) == "[a] b [c] [d] e"
     assert a.place() == (3u64, 3u64)
     a.key(.Down, PLAIN_KEYS)
-    assert a.cursor == 3u64
+    assert a.pane.cursor == 3u64
     a.key(.Up, PLAIN_KEYS)
     a.key(.Up, PLAIN_KEYS)
-    assert a.cursor == 0u64
+    assert a.pane.cursor == 0u64
     assert a.place() == (1u64, 3u64)
     assert screen(a) == "[a] b [c] [d] e"
     a.cancel()
     // The cursor may be on one that was let go.
     a.pick_toggle(3u64)
     a.key(.Space, PLAIN_KEYS)
-    assert a.cursor == 0u64
+    assert a.pane.cursor == 0u64
     assert a.place() == (1u64, 2u64)
     // Enter opens the one that shows, not all of them.
     a.key(.Down, PLAIN_KEYS)
@@ -186,7 +186,7 @@ test "a file that changes is looked at again, and one that goes shuts the card" 
     a.lens.reel = a.lens.goal
     let far = a.lens.reel
     assert far > 0.0
-    a.page.list.meta[0u64].size = 77u64
+    a.pane.page.list.meta[0u64].size = 77u64
     let _ = turn_over(mut a)
     assert wishes(mut a) == "mira /casa/a"
     // The old one shows meanwhile.
@@ -197,14 +197,14 @@ test "a file that changes is looked at again, and one that goes shuts the card" 
     assert in_card(a) == "101 lines"
     assert a.lens.reel == far
     // Until its details are here nobody knows whether it changed.
-    a.page.list.meta[0u64].known = false
-    a.page.list.meta[0u64].size = 0u64
+    a.pane.page.list.meta[0u64].known = false
+    a.pane.page.list.meta[0u64].size = 0u64
     let _ = turn_over(mut a)
     assert wishes(mut a) == ""
     // Something else that comes to the folder changes nothing.
-    a.expect.push(bytes_of("nuevo"))
+    a.pane.expect.push(bytes_of("nuevo"))
     a.renew(page_of("/casa", ["a", "b", "nuevo"]))
-    a.page.list.meta[0u64].size = 77u64
+    a.pane.page.list.meta[0u64].size = 77u64
     let _ = turn_over(mut a)
     assert a.mode is .Preview
     assert screen(a) == "[a] b nuevo"
@@ -276,16 +276,16 @@ test "the card goes as far as its end and no further" {
     assert a.lens.goal == 0.0
     a.wheel(30.0, false)
     assert a.lens.goal == 120.0
-    assert a.scroll == 0.0 && a.goal == 0.0
+    assert a.pane.scroll == 0.0 && a.pane.goal == 0.0
     // By its thumb, to the end and back.
     let .Some(t) = a.reel_thumb() else { assert false; return }
     a.press(0.0, t.y + 3.0, .Left, 1u32, PLAIN_KEYS)
-    a.drag_to(9_999.0)
+    a.drag_to(0.0, 9_999.0)
     assert a.lens.reel == end
-    a.drag_to(-9_999.0)
+    a.drag_to(0.0, -9_999.0)
     assert a.lens.reel == 0.0
     a.release(false)
-    a.drag_to(300.0)
+    a.drag_to(0.0, 300.0)
     assert a.lens.reel == 0.0
     // Another one starts at its beginning, and what fits does not move.
     a.key(.End, PLAIN_KEYS)
@@ -326,7 +326,7 @@ test "a folder shows what the list would show of it, and an archive all it has" 
 
 test "nothing is read ahead where reading is slow" {
     let a = opened(["a", "b", "c"])
-    a.page.took = 60u64 * MS
+    a.pane.page.took = 60u64 * MS
     a.pick_only(1u64)
     a.key(.Space, PLAIN_KEYS)
     let _ = turn_over(mut a)
@@ -334,7 +334,7 @@ test "nothing is read ahead where reading is slow" {
     let _ = show(mut a, "b", long_text(1u64))
     assert wishes(mut a) == ""
     let b = opened(["a", "b", "c"])
-    b.page.list.meta[2u64].flags = b.page.list.meta[2u64].flags | IS_FAR
+    b.pane.page.list.meta[2u64].flags = b.pane.page.list.meta[2u64].flags | IS_FAR
     b.pick_only(1u64)
     b.key(.Space, PLAIN_KEYS)
     let _ = turn_over(mut b)
@@ -369,7 +369,7 @@ test "with a filter the space bar is one more letter" {
     let a = opened(["a b", "ac", "z"])
     a.type_in("a")
     a.key(.Space, PLAIN_KEYS)
-    assert a.query.value == "a "
+    assert a.pane.query.value == "a "
     assert a.mode is .Browse
     a.key(.F { n: 3u8 }, PLAIN_KEYS)
     assert a.mode is .Preview
@@ -377,7 +377,7 @@ test "with a filter the space bar is one more letter" {
     a.key(.Char { ch: 97u32 }, PLAIN_KEYS)
     a.key(.Delete, PLAIN_KEYS)
     a.key(.Char { ch: 120u32 }, ui.Mods { cmd: true })
-    assert a.query.value == "a "
+    assert a.pane.query.value == "a "
     assert a.mode is .Preview
     let _ = turn_over(mut a)
     assert wishes(mut a) == "mira /casa/a b"
@@ -502,7 +502,7 @@ test "the wheel turns a page with each notch" {
     assert a.lens.page == 1u64
     a.wheel(-1.0, true)
     assert a.lens.page == 0u64
-    assert a.lens.goal == 0.0 && a.scroll == 0.0
+    assert a.lens.goal == 0.0 && a.pane.scroll == 0.0
     // With one page there is nothing to turn.
     let b = reading(1u64)
     b.wheel(24.0, false)
@@ -516,7 +516,7 @@ test "a document that has fewer pages now is seen from the first one" {
     let _ = turn_over(mut a)
     let _ = leaf_comes(mut a, 9u64)
     assert std.text.starts_with(in_card(a), "page 9 of 9")
-    a.page.list.meta[0u64].size = 77u64
+    a.pane.page.list.meta[0u64].size = 77u64
     let _ = turn_over(mut a)
     let _ = wishes(mut a)
     assert show(mut a, "a.pdf", page_for(a, 0u64, 2u64))

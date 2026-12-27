@@ -164,6 +164,9 @@ pub const SPANISH: Texts = Texts {
 
     keys_title: "teclas"
 
+    as_list: "lista"
+    as_grid: "cuadrícula"
+
     opening: "abriendo {0}"
     to_move: "{0} para mover: ve a otra carpeta y pega"
     to_copy: "{0} para copiar: ve a otra carpeta y pega"
@@ -268,7 +271,7 @@ pub const SPANISH: Texts = Texts {
     no_fonts: "faltan las letras: la carpeta assets tiene que estar junto al programa"
 }
 
-pub const SPANISH_KEYS: [str; 45] = [
+pub const SPANISH_KEYS: [str; 46] = [
     "moverse"
     "intro = abrir"
     "alt ← = volver"
@@ -309,6 +312,7 @@ pub const SPANISH_KEYS: [str; 45] = [
     "ctrl espacio = una más, o una menos"
     "ctrl a = todo"
     "la ventana"
+    "ctrl g = en lista o en cuadrícula"
     "f4 = un terminal aquí"
     "f5 = leer otra vez la carpeta"
     "f10 = el menú"

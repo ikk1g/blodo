@@ -43,17 +43,18 @@ def png(w, h, points, alpha=False):
     part = lambda name, b: struct.pack(">I", len(b)) + name + b + struct.pack(">I", zlib.crc32(name + b))
     raw = b"".join(b"\0" + points(y) for y in range(h))
     return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6 if alpha else 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(raw, 6)) + part(b"IEND", b"")
-def dusk(w, h):
-    """A red sun that goes down behind some hills."""
+def dusk(w, h, sky=(240, 78, 70), at=0.62):
+    """A red sun that goes down behind some hills, under a sky of that colour near them."""
     far = [int(h * (0.70 + 0.05 * math.sin(x / w * 9) + 0.02 * math.sin(x / w * 31))) for x in range(w)]
     near = [int(h * (0.82 + 0.06 * math.sin(x / w * 5 + 2) + 0.015 * math.sin(x / w * 47))) for x in range(w)]
-    cx, cy, r = int(w * 0.62), int(h * 0.60), int(h * 0.17)
+    cx, cy, r = int(w * at), int(h * 0.60), int(h * 0.17)
     def row(y):
         t = y / h
-        out = bytearray(bytes((int(40 + 200 * t), int(8 + 70 * t * t), int(30 + 40 * t))) * w)
+        out = bytearray(bytes((int(40 + (sky[0] - 40) * t), int(8 + (sky[1] - 8) * t * t), int(30 + (sky[2] - 30) * t))) * w)
         if abs(y - cy) < r:
             half = int(math.sqrt(r * r - (y - cy) ** 2))
-            out[(cx - half) * 3:(cx + half) * 3] = bytes((255, 214 - int(90 * t), 120)) * (2 * half)
+            left, right = max(cx - half, 0), min(cx + half, w)
+            out[left * 3:right * 3] = bytes((255, 214 - int(90 * t), 120)) * (right - left)
         if t > 0.6:
             for x in range(w):
                 if y >= near[x]: out[x * 3:x * 3 + 3] = b"\x16\x08\x0c"
@@ -127,6 +128,21 @@ with zipfile.ZipFile(os.path.join(root, W, "copia.zip"), "w") as z:
     z.writestr("web/fotos/verano/playa 2.txt", "arena")
 os.utime(os.path.join(root, W, "copia.zip"), (now - 2*D, now - 2*D))
 folder(W + "borradores", 30*D)
+
+# A folder for the grid: pictures of every shape, with names short and long, and something else.
+G = "Pictures/acuarelas/"
+for i, (n, w, h) in enumerate([("amanecer.png", 480, 320), ("bahía desde el faro con la marea baja.png", 480, 270), ("cala.png", 420, 420), ("dunas y viento de levante, segunda versión.png", 480, 320),
+        ("eclipse.png", 300, 460), ("faro.png", 260, 480), ("gran panorámica de la sierra.png", 720, 200), ("hoguera_de_san_juan_2025.png", 480, 320), ("isla.png", 480, 300), ("junio.png", 400, 300),
+        ("kiosco.png", 480, 320), ("lluvia sobre el puerto.png", 480, 360), ("mar.png", 480, 320), ("niebla.png", 480, 270), ("ocaso.png", 480, 320), ("playa.png", 480, 320),
+        ("quilla.png", 320, 480), ("río.png", 480, 320), ("sol.png", 96, 64), ("tarde.png", 480, 320), ("última luz.png", 480, 320), ("valle.png", 480, 240)]):
+    write(G + n, dusk(w, h, ((240, 78, 70), (250, 150, 60), (110, 120, 200), (230, 90, 150), (90, 170, 170), (245, 190, 120))[i % 6], 0.25 + 0.5 * (i * 7 % 10) / 10), (i + 1)*D)
+write(G + "sello.png", ring(180), 9*D)
+write(G + "lista de colores.txt", "siena\nocre\ncarmín\n", 9*D)
+write(G + ".apuntes.png", dusk(300, 200), 9*D)
+folder(G + "bocetos", 3*D)
+folder(G + "marcos y passepartouts", 5*D)
+put(G + "rota.jpg", 40_000, 7*D)
+folder(G[:-1], 1*D)
 for i in range(1, 9): put(W + f"borradores/idea {i}.md", 700 * i, i*D)
 folder(W[:-1], 50*D)
 

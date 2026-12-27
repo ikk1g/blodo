@@ -75,26 +75,26 @@ pub fn App.preview(mut a: App) {
         a.cancel()
         return
     }
-    if !(a.trip is .None) || a.rows.len() == 0u64 { return }
-    let e = a.entry_at(a.cursor)
+    if !(a.pane.trip is .None) || a.pane.rows.len() == 0u64 { return }
+    let e = a.entry_at(a.pane.cursor)
     // With several selected it goes through those alone.
-    if a.count == 0u64 { a.pick_only(if e == NONE { 0u64 } else { a.cursor }) } else if e == NONE || !a.picked[e] { a.cursor = a.row_of(a.picks()[0u64]) }
-    a.reveal(a.cursor)
+    if a.pane.count == 0u64 { a.pick_only(if e == NONE { 0u64 } else { a.pane.cursor }) } else if e == NONE || !a.pane.picked[e] { a.pane.cursor = a.row_of(a.picks()[0u64]) }
+    a.reveal(a.pane.cursor)
     a.mode = .Preview
-    a.over = NONE
+    a.pane.over = NONE
     a.focus = .Over
 }
 
 /// The entry the card is about, or `NONE`.
-fn App.viewed(a: App) -> u64 { if a.mode is .Preview { a.entry_at(a.cursor) } else { NONE } }
+fn App.viewed(a: App) -> u64 { if a.mode is .Preview { a.entry_at(a.pane.cursor) } else { NONE } }
 
 /// The row the card goes to from this one, or `NONE` at the end.
 fn App.beside(a: App, up: bool) -> u64 {
-    let r = a.cursor
+    let r = a.pane.cursor
     while true {
-        if up && r == 0u64 || !up && r + 1u64 >= a.rows.len() { return NONE }
+        if up && r == 0u64 || !up && r + 1u64 >= a.pane.rows.len() { return NONE }
         r = if up { r - 1u64 } else { r + 1u64 }
-        if a.count < 2u64 || a.picked[a.rows[r].to_u64()] { return r }
+        if a.pane.count < 2u64 || a.pane.picked[a.pane.rows[r].to_u64()] { return r }
     }
     NONE
 }
@@ -105,16 +105,16 @@ pub fn App.flip(mut a: App, up: bool) {
     if a.viewed() == NONE { return }
     let row = a.beside(up)
     if row == NONE { return }
-    if a.count < 2u64 { a.pick_only(row) } else { a.cursor = row }
+    if a.pane.count < 2u64 { a.pick_only(row) } else { a.pane.cursor = row }
     a.reveal(row)
 }
 
 /// Which one this is of those the card goes through, and how many they are.
 fn App.place(a: App) -> (u64, u64) {
-    if a.count < 2u64 { return (a.cursor + 1u64, a.rows.len()) }
+    if a.pane.count < 2u64 { return (a.pane.cursor + 1u64, a.pane.rows.len()) }
     let n: u64 = 0u64
-    for r in 0u64..=a.cursor { if a.picked[a.rows[r].to_u64()] { n += 1u64 } }
-    (n, a.count)
+    for r in 0u64..=a.pane.cursor { if a.pane.picked[a.pane.rows[r].to_u64()] { n += 1u64 } }
+    (n, a.pane.count)
 }
 
 /// How many pages has the document the card is about. 0 if it is something else, or not here yet.
@@ -150,7 +150,7 @@ fn App.card_key(mut a: App, key: ui.KeyIn) {
         .F { n } => { if n == 3u8 { a.cancel() } }
         .Enter => {
             a.cancel()
-            a.pick_only(a.cursor)
+            a.pick_only(a.pane.cursor)
             a.open_picked()
         }
         .Up | .Left => a.flip(true)
@@ -188,7 +188,7 @@ pub fn App.look_closer(mut a: App) -> bool {
         a.focus = .List
         return true
     }
-    let path = a.page.entry(e)
+    let path = a.pane.page.entry(e)
     let dirty = false
     if path != a.lens.at {
         a.lens.at = path.clone()
@@ -218,8 +218,8 @@ pub fn App.look_closer(mut a: App) -> bool {
 /// Asks for a look at a page of an entry, unless what there is of it is still good. `now` is for the
 /// one the card is about: what was asked before it is dropped.
 priv fn App.look_at(mut a: App, e: u64, page: u64, now: bool) {
-    let path = a.page.entry(e)
-    let m = a.page.list.meta[e]
+    let path = a.pane.page.entry(e)
+    let m = a.pane.page.list.meta[e]
     let room = a.room()
     let i = a.lens.find(path, page)
     if i != NONE {
@@ -261,12 +261,12 @@ priv fn Seen.suits(s: Seen, room: (u64, u64)) -> bool {
 priv fn App.look_around(mut a: App) {
     if a.lens.seen[a.lens.find(a.lens.at, a.lens.page)].coming { return }
     // The same that is not read ahead when the pointer rests on it.
-    let slow = a.page.list.guard.far || a.page.took > 40u64 * MS || holds_mounts(a.page.path.view_of())
+    let slow = a.pane.page.list.guard.far || a.pane.page.took > 40u64 * MS || holds_mounts(a.pane.page.path.view_of())
     let near: Vec<(u64, u64)> = [(a.viewed(), a.lens.page)]
     if a.lens.page + 1u64 < a.sheets() { near.push((a.viewed(), a.lens.page + 1u64)) }
     if a.lens.page > 0u64 { near.push((a.viewed(), a.lens.page - 1u64)) }
     for up in [false, true] { if a.beside(up) != NONE { near.push((a.entry_at(a.beside(up)), 0u64)) } }
-    near.retain({ n => n.0 == a.viewed() && n.1 == a.lens.page || !slow && (a.page.list.meta[n.0].flags & IS_FAR) == 0u8 })
+    near.retain({ n => n.0 == a.viewed() && n.1 == a.lens.page || !slow && (a.pane.page.list.meta[n.0].flags & IS_FAR) == 0u8 })
     for k in 1u64..near.len() { a.look_at(near[k].0, near[k].1, false) }
     let held: u64 = 0u64
     let k = a.lens.seen.len()
@@ -274,7 +274,7 @@ priv fn App.look_around(mut a: App) {
         k -= 1u64
         held += a.lens.seen[k].sight.weight()
         let needed = a.lens.seen[k].made == a.lens.shown
-        for n in near { if n.1 == a.lens.seen[k].page && a.page.entry(n.0) == a.lens.seen[k].path { needed = true } }
+        for n in near { if n.1 == a.lens.seen[k].page && a.pane.page.entry(n.0) == a.lens.seen[k].path { needed = true } }
         if !needed && (a.lens.seen.len() - k > KEEP_MANY || held > KEEP_BYTES) { let _ = a.lens.seen.try_remove(k) }
     }
 }
@@ -407,7 +407,7 @@ fn App.about(a: App, e: u64) -> str {
             .Picture { pic } => {
                 if pic.pages > 0u64 { out.push("${fill(a.t.page_of, [a.t.count_text(pic.page + 1u64), a.t.count_text(pic.pages)])}   ") }
                 // Of a song it is only its cover.
-                else if file_icon(a.page.list.name(e), 0u8) != ICON_SONG { out.push("${pic.w} × ${pic.h}   ") }
+                else if file_icon(a.pane.page.list.name(e), 0u8) != ICON_SONG { out.push("${pic.w} × ${pic.h}   ") }
                 if pic.secs > 0u64 { out.push("${lasting(pic.secs)}   ") }
             }
             .Script { text } => { if !text.more && text.len() > 0u64 { out.push("${a.t.count_of(text.len(), a.t.line)}   ") } }
@@ -415,7 +415,7 @@ fn App.about(a: App, e: u64) -> str {
             _ => ()
         }
     }
-    let m = a.page.list.meta[e]
+    let m = a.pane.page.list.meta[e]
     if m.known && (m.flags & (IS_DIR | IS_BROKEN | IS_FAR)) == 0u8 { out.push("${a.t.size_text(m.size)}   ") }
     if m.known && m.mtime != 0 { out.push(a.t.date_text(m.mtime, a.wall, a.zone)) }
     out
@@ -434,8 +434,8 @@ priv fn glass(a: App, look: Look, mut v: ui.View<Msg>) {
         block(mut v, f.x + 1.0, f.y + CARD_TOP + h, f.w - 2.0, 1.0, look.line)
 
         // The name on its stamp, and what is known of it in the room it leaves.
-        let raw = last_part(a.page.list.name(e))
-        let m = a.page.list.meta[e]
+        let raw = last_part(a.pane.page.list.name(e))
+        let m = a.pane.page.list.meta[e]
         if (m.flags & IS_DIR) != 0u8 {
             say(mut v, ICON_DROP, f.x + 16.0, f.y + 14.0, 22.0, 22.0, look.blood, font_icon(22.0))
             say(mut v, ICON_DROP_SHINE, f.x + 16.0, f.y + 14.0, 22.0, 22.0, look.shine, font_icon(22.0))
@@ -484,7 +484,7 @@ priv fn glass(a: App, look: Look, mut v: ui.View<Msg>) {
             else { .Take }
         }
         .Up { .. } | .Cancel => .Send(.Release { done: false })
-        .Move => if a.drag is .None { .Take } else { .Send(.DragTo { y: e.y - f.y - CARD_TOP }) }
+        .Move => if a.drag is .None { .Take } else { .Send(.DragTo { x: 0.0, y: e.y - f.y - CARD_TOP }) }
         .Wheel { dy, precise, .. } => .Send(.Wheel { dy, precise })
         .Key { key, .. } => .Send(.Key { key, mods: e.mods })
         _ => .Pass

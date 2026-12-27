@@ -111,7 +111,7 @@ test "the menu of the side bar is about the folder it was opened on" {
     assert items.len() == 2u64 && items[0u64].label == "en otra pestaña" && items[1u64].label == "quitar de favoritos"
     a.key(.Down, PLAIN_KEYS)
     a.key(.Enter, PLAIN_KEYS)
-    assert a.tabs.len() == 2u64 && a.tab == 0u64 && wishes(mut a) == "adelanta /obra/src"
+    assert a.pane.tabs.len() == 2u64 && a.pane.tab == 0u64 && wishes(mut a) == "adelanta /obra/src"
     a.take(.SideMenu { path: path("/obra/src"), x: 60.0, y: 200.0 })
     a.take(.Choose { ix: 1u64 })
     assert side_of(a) == "inicio documentos" && wishes(mut a) == "ajusta places - = file:///obra/src"
@@ -142,6 +142,6 @@ test "the menu offers what can be done with favourites" {
     a.pick_only(2u64)
     assert offered(a) == "-"
     a.go(std.path.OsPath.new())
-    let _ = a.hear(.Folder { turn: a.turn, page: page_of("", ["viejo"]), watch: -1 })
+    let _ = a.hear(.Folder { turn: a.pane.turn, page: page_of("", ["viejo"]), watch: -1 })
     assert a.in_bin() && offered(a) == "-"
 }

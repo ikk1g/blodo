@@ -22,6 +22,8 @@ pub struct Settings {
     /// Shows hidden files.
     hidden: bool = false
     sort: Sort = Sort {}
+    /// Shows them side by side, with a small picture of each.
+    grid: bool = false
 }
 
 /// A row of the card, and a line of the file. Another one needs a case in each function that has
@@ -102,6 +104,7 @@ pub fn settings_in(text: [u8]) -> Settings {
             if std.bytes.eq(said, sort.word()) { s.sort = sort }
         } }
     }
+    if value_in(text, "", "view") is .Some(said) { s.grid = std.bytes.eq(said, view_word(true)) }
     if value_in(text, "", "folder") is .Some(said) && folder_at(said) is .Some(path) { s.folder = path }
     for w in words_of(value_in(text, "", "tabs") ?? "") { if folder_at(w.view_of()) is .Some(path) { s.tabs.push(path) } }
     for w in words_of(value_in(text, "", "places") ?? "") { if folder_at(w.view_of()) is .Some(path) { s.places.push(path) } }
@@ -340,9 +343,9 @@ pub fn App.choose(mut a: App, k: Knob, to: u64) {
         }
         .Language => a.speak(TONGUES[to].tongue)
         .Hidden => {
-            if a.hunt.on { a.seek(false) }
+            if a.pane.hunt.on { a.seek(false) }
             a.lay_out()
-            a.reveal(a.cursor)
+            a.reveal(a.pane.cursor)
         }
         .Start | .Click => ()
     }
@@ -367,7 +370,7 @@ fn App.heed(mut a: App, watch: i32) {
 
 pub fn App.open_settings(mut a: App) {
     a.mode = .Settings { at: 0u64 }
-    a.over = NONE
+    a.pane.over = NONE
     a.focus = .Over
 }
 

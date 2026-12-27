@@ -59,6 +59,8 @@ pub enum Said {
     NotKept { code: i32 }
     /// Nothing answers a `View` nobody waits for any more.
     Viewed { quest: u64, sight: Sight }
+    /// A small picture for the grid, or nothing if there is nothing to see in that file.
+    Printed { model: Model, made: Option<image.Image> }
 }
 
 /// A folder as it was read.
@@ -111,6 +113,9 @@ pub struct Line {
     glance: std.sync.Atomic<u64>
     /// How many are being answered.
     looking: std.sync.Atomic<u64>
+    /// The small pictures that are wanted, and rings for those who make them.
+    wall: std.sync.Mutex<Wall>
+    rings: std.sync.Channel<bool>
     near: std.sync.Mutex<Near>
     /// How long one entry may take, in nanoseconds, before the disk counts as slow. Asking for
     /// what is in memory takes less than one thousand.
@@ -154,6 +159,8 @@ pub fn Line.new(move bin: std.path.OsPath) -> Line needs { Sys, std.os.Libc } {
         quest: std.sync.Atomic.new(0u64)
         glance: std.sync.Atomic.new(0u64)
         looking: std.sync.Atomic.new(0u64)
+        wall: std.sync.Mutex.new(Wall {})
+        rings: std.sync.Channel.unbounded<bool>()
         near: std.sync.Mutex.new(Near {})
         host: std.sync.Atomic.new(0u64)
         woken: std.sync.Atomic.new(false)
@@ -170,8 +177,10 @@ pub fn Line.hang_up(l: Line) {
     l.turn.store(std.u64.MAX, .Relaxed)
     l.quest.store(std.u64.MAX, .Relaxed)
     l.glance.store(std.u64.MAX, .Relaxed)
+    l.want([])
     for i in 0u64..l.hands.len() { l.hands[i].halt() }
     l.asks.close()
+    l.rings.close()
     l.views.close()
     l.jobs.close()
     l.finds.close()
@@ -180,7 +189,9 @@ pub fn Line.hang_up(l: Line) {
 }
 
 pub fn Line.release(move l: Line) {
-    let Line { asks, views, tasks, jobs, shop, said, finds, far_finds, near, nets, post, bell, kept, pen, .. } = move l
+    let Line { asks, views, tasks, jobs, shop, said, finds, far_finds, near, nets, post, bell, kept, pen, wall, rings, .. } = move l
+    let _ = std.sync.Mutex.into_inner(move wall)
+    std.sync.Channel.release(move rings)
     let _ = std.sync.Mutex.into_inner(move kept)
     let _ = std.sync.Mutex.into_inner(move pen)
     let _ = std.sync.Mutex.into_inner(move shop)
@@ -233,10 +244,11 @@ pub fn Line.forget(l: Line, watch: i32) needs { Sys } {
 
 pub fn Line.ask(l: Line, move what: Ask) { let _ = if what is .View { .. } { l.views.send(move what) } else { l.asks.send(move what) } }
 
-/// Drops every `View`, and gives those who answer them a moment to stop the programs they started,
-/// which would go on by themselves.
+/// Drops every `View` and every small picture, and gives those who make them a moment to stop the
+/// programs they started, which would go on by themselves.
 pub fn Line.look_away(l: Line) needs { std.sys.Clock } {
     l.glance.store(std.u64.MAX, .SeqCst)
+    l.want([])
     let until = std.perf.now_ns() + 100u64 * MS
     while l.looking.load(.SeqCst) > 0u64 && std.perf.now_ns() < until { std.sys.Clock.sleep(std.time.millis(1)) }
 }

@@ -259,6 +259,11 @@ pub struct Texts {
 
     keys_title: str
 
+    // What the foot offers: the entries in rows, or side by side
+
+    as_list: str
+    as_grid: str
+
     // What a key just did
 
     /// 0: the name, or how many `file`.

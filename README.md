@@ -37,6 +37,7 @@ with a backslash to search for it literally, e.g. `\ext:pdf`.
 | Ctrl+D | Add or remove the folder from favorites |
 | Alt+←, Alt+→, Alt+↑ | Back, forward, parent folder |
 | Ctrl+L, Ctrl+H | Edit path, show or hide hidden files |
+| Ctrl+G | Switch between the list and the [grid](#grid-view) (also under **grid** in the footer) |
 | Enter, Esc | Open selection, clear filter, or cancel |
 | Space | Quick Look preview of the selection when the filter is empty |
 | Ctrl+Space, Shift+↑ / ↓, Ctrl+A | Toggle selection, extend selection, select all |
@@ -45,6 +46,17 @@ with a backslash to search for it literally, e.g. `\ext:pdf`.
 | F4, F5, F10 | Open a terminal here, refresh, open context menu |
 | Ctrl+Shift+E, Ctrl+E | Compress selection, extract beside archive |
 | Delete, Ctrl+Z | Move to trash, undo the last reversible operation |
+
+### Grid view
+
+**Ctrl+G** lays the entries out side by side, with a thumbnail of each photo, drawing,
+video, song cover, and PDF. The arrow keys move in both directions, and every other
+shortcut works as in the list. Explorer remembers which view you left on.
+
+Thumbnails are made for what is on screen and a little beyond, and stay in memory:
+nothing is written to disk, and files on network mounts are not opened for this. Videos
+and song covers need `ffmpeg`, and PDFs need `pdftoppm` and `pdfinfo` in `PATH`; without
+them those files keep their icon.
 
 ### Bulk rename
 

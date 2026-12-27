@@ -242,8 +242,8 @@ fn App.place_names(a: App) -> Vec<str> {
 
 /// The folders that would be favourites now: those selected or, if nothing is, the one on screen.
 fn App.liked(a: App) -> Vec<std.path.OsPath> {
-    if a.in_bin() || a.count > LIKED_MOST || a.count > 0u64 && !a.all_folders() { return [] }
-    if a.count > 0u64 { a.pick_paths() } else { [a.page.path.clone()] }
+    if a.in_bin() || a.pane.count > LIKED_MOST || a.pane.count > 0u64 && !a.all_folders() { return [] }
+    if a.pane.count > 0u64 { a.pick_paths() } else { [a.pane.page.path.clone()] }
 }
 
 /// Whether the user put all of them in the side bar.

@@ -6,7 +6,7 @@ priv fn found_now(mut a: App, names: Vec<str>, done: bool) -> bool {
     // The finder's order is its own.
     for i in 0u64..page.list.len() { page.list.by_name[i] = i.to_u32() }
     page.list.dirs = 0u64
-    a.hear(.Found { quest: a.quest, page: move page, total: names.len(), seen: 1_000u64, done })
+    a.hear(.Found { quest: a.pane.quest, page: move page, total: names.len(), seen: 1_000u64, done })
 }
 
 /// A search for "nota" from the home folder.
@@ -27,7 +27,7 @@ test "nothing here is called that, so enter looks in the subfolders" {
     assert screen(a) == ""
     a.key(.Enter, PLAIN_KEYS)
     assert wishes(mut a) == "busca 'nota' en /casa"
-    assert a.hunt.on
+    assert a.pane.hunt.on
     // Until there is an answer the folder is still the one on screen.
     assert !a.finds()
     assert a.hunt_text() == "buscando en las subcarpetas…"
@@ -61,20 +61,20 @@ test "searching starts empty, answers each letter, and escape brings the folder 
     a.key(.Backspace, PLAIN_KEYS)
     a.key(.Backspace, PLAIN_KEYS)
     assert screen(a) == "docs [fotos] lista zeta"
-    assert a.hunt.on
+    assert a.pane.hunt.on
     a.type_in("z")
     let _ = found_now(mut a, ["zeta"], true)
     a.wants.clear()
     a.key(.Escape, PLAIN_KEYS)
     assert screen(a) == "docs [fotos] lista zeta"
-    assert !a.hunt.on
-    assert a.query.value == ""
+    assert !a.pane.hunt.on
+    assert a.pane.query.value == ""
     assert wishes(mut a) == "deja de buscar"
 }
 
 test "an old answer does not show" {
     let a = hunting()
-    let old = a.quest
+    let old = a.pane.quest
     a.type_in(" 1")
     assert !a.hear(.Found { quest: old, page: page_of("/casa", ["vieja"]), total: 1u64, seen: 1u64, done: true })
     assert screen(a) == "[nota] docs/nota 1 docs/nota 2 fotos/mi nota"
@@ -113,7 +113,7 @@ test "every action takes a result by its whole path" {
     // A result that was cut looks cut, and so does the folder's own entry.
     a.pick_only(3u64)
     a.key(.Char { ch: 120u32 }, ui.Mods { cmd: true })
-    assert a.faded[3u64] && !a.faded[0u64]
+    assert a.pane.faded[3u64] && !a.pane.faded[0u64]
 }
 
 test "renaming a result changes only its last part" {
@@ -145,13 +145,13 @@ test "going to a result and back brings the search back" {
     assert wishes(mut a) == "lee /casa/docs"
     answer(mut a, "/casa/docs", ["nota 1", "nota 2"], 2)
     assert screen(a) == "nota 1 [nota 2]"
-    assert !a.hunt.on
-    assert a.query.value == ""
+    assert !a.pane.hunt.on
+    assert a.pane.query.value == ""
     a.wants.clear()
 
     a.go_back()
-    assert a.page.path == path("/casa")
-    assert a.query.value == "nota"
+    assert a.pane.page.path == path("/casa")
+    assert a.pane.query.value == "nota"
     assert wishes(mut a) == "busca 'nota' en /casa otra vez, lee /casa"
     // The folder's own list, not what was found in it, is what was remembered.
     assert screen(a) == "docs fotos lista zeta"
@@ -163,7 +163,7 @@ test "going to a result and back brings the search back" {
     a.key(.Escape, PLAIN_KEYS)
     assert screen(a) == "docs fotos lista zeta"
     a.go_ahead()
-    assert a.page.path == path("/casa/docs")
+    assert a.pane.page.path == path("/casa/docs")
 }
 
 test "a result in the folder itself can be gone to" {
@@ -173,7 +173,7 @@ test "a result in the folder itself can be gone to" {
     answer(mut a, "/casa", ["docs/", "nota"], 1)
     assert screen(a) == "docs [nota]"
     a.go_back()
-    assert a.query.value == "nota"
+    assert a.pane.query.value == "nota"
 }
 
 test "the folder read again under a search waits for its turn" {
@@ -196,7 +196,7 @@ test "the folder read again under a search waits for its turn" {
 test "what is made during a search shows in the folder" {
     let a = hunting()
     a.act(.NewFolder)
-    assert !a.hunt.on
+    assert !a.pane.hunt.on
     assert screen(a) == "docs [fotos] lista zeta"
     assert wishes(mut a) == "deja de buscar, crea en /casa"
 }
@@ -207,11 +207,11 @@ test "the foot's button takes the search to the subfolders and back to a filter"
     assert screen(a) == "[nota] nota b"
     a.take(.Dig { on: true })
     let _ = found_now(mut a, ["nota", "nota b", "docs/nota"], true)
-    assert a.rows.len() == 3u64
+    assert a.pane.rows.len() == 3u64
     a.take(.Dig { on: false })
-    assert !a.hunt.on
-    assert a.query.value == "nota"
-    assert a.rows.len() == 2u64
+    assert !a.pane.hunt.on
+    assert a.pane.query.value == "nota"
+    assert a.pane.rows.len() == 2u64
 }
 
 test "details of results come later, and then the order by size holds" {
@@ -219,29 +219,29 @@ test "details of results come later, and then the order by size holds" {
     let page = page_of("/casa", ["a/nota", "nota", "b/c/nota"])
     for i in 0u64..3u64 { page.list.meta[i] = Meta {} }
     page.whole = false
-    let _ = a.hear(.Found { quest: a.quest, page: move page, total: 3u64, seen: 9u64, done: true })
+    let _ = a.hear(.Found { quest: a.pane.quest, page: move page, total: 3u64, seen: 9u64, done: true })
     a.look_first()
     assert wishes(mut a) == "detalles de 3 hallados"
     a.look_first()
     assert wishes(mut a) == ""
     a.settings.sort = Sort { by: .Size, down: true }
-    assert a.hear(.Looked { quest: a.quest, at: [0u32, 1u32], meta: [Meta { size: 5u64, known: true }, Meta { size: 7u64, known: true }], last: false })
-    assert a.hear(.Looked { quest: a.quest, at: [2u32], meta: [Meta { size: 9u64, known: true }], last: true })
-    assert a.page.whole
-    assert shown_name(a.page.list.name(a.entry_at(0u64))) == "b/c/nota"
+    assert a.hear(.Looked { quest: a.pane.quest, at: [0u32, 1u32], meta: [Meta { size: 5u64, known: true }, Meta { size: 7u64, known: true }], last: false })
+    assert a.hear(.Looked { quest: a.pane.quest, at: [2u32], meta: [Meta { size: 9u64, known: true }], last: true })
+    assert a.pane.page.whole
+    assert shown_name(a.pane.page.list.name(a.entry_at(0u64))) == "b/c/nota"
     // One that is no longer there leaves the list.
-    let _ = a.hear(.Looked { quest: a.quest, at: [1u32], meta: [Meta { flags: IS_GONE, known: true }], last: true })
-    assert a.rows.len() == 2u64
+    let _ = a.hear(.Looked { quest: a.pane.quest, at: [1u32], meta: [Meta { flags: IS_GONE, known: true }], last: true })
+    assert a.pane.rows.len() == 2u64
 }
 
 test "searching is not for the trash" {
     let a = opened(["a"])
     a.go(std.path.OsPath.new())
-    let _ = a.hear(.Folder { turn: a.turn, page: Page { path: std.path.OsPath.new(), roots: [], list: Listing {}, whole: true }, watch: -1 })
+    let _ = a.hear(.Folder { turn: a.pane.turn, page: Page { path: std.path.OsPath.new(), roots: [], list: Listing {}, whole: true }, watch: -1 })
     a.wants.clear()
     a.key(.Char { ch: 102u32 }, ui.Mods { cmd: true })
     assert a.focus is .Query
-    assert !a.hunt.on
+    assert !a.pane.hunt.on
     a.type_in("x")
     a.key(.Enter, PLAIN_KEYS)
     assert wishes(mut a) == ""

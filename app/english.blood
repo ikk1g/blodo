@@ -164,6 +164,9 @@ pub const ENGLISH: Texts = Texts {
 
     keys_title: "keys"
 
+    as_list: "list"
+    as_grid: "grid"
+
     opening: "opening {0}"
     to_move: "{0} to move: go to another folder and paste"
     to_copy: "{0} to copy: go to another folder and paste"
@@ -268,7 +271,7 @@ pub const ENGLISH: Texts = Texts {
     no_fonts: "the fonts are missing: the assets folder has to be beside the program"
 }
 
-pub const ENGLISH_KEYS: [str; 45] = [
+pub const ENGLISH_KEYS: [str; 46] = [
     "moving around"
     "enter = open"
     "alt ← = back"
@@ -309,6 +312,7 @@ pub const ENGLISH_KEYS: [str; 45] = [
     "ctrl space = one more, or one less"
     "ctrl a = everything"
     "the window"
+    "ctrl g = as a list or as a grid"
     "f4 = a terminal here"
     "f5 = read the folder again"
     "f10 = the menu"

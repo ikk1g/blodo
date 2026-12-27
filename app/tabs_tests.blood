@@ -6,7 +6,7 @@ priv fn strip_of(a: App) -> str {
     let out = ""
     for i in 0u64..names.len() {
         if i > 0u64 { out.push(", ") }
-        out.push(if i == a.tab { "[${names[i]}]" } else { names[i].clone() })
+        out.push(if i == a.pane.tab { "[${names[i]}]" } else { names[i].clone() })
     }
     out
 }
@@ -37,12 +37,12 @@ test "each tab has its own folder and its own way back" {
     answer(mut a, "/casa", ["docs/", "nota"], 1)
     enter_in(mut a, "/casa/docs", ["a", "b"], 2)
     assert strip_of(a) == "inicio, [docs]"
-    assert a.back.len() == 1u64
+    assert a.pane.back.len() == 1u64
     let _ = wishes(mut a)
     a.show_tab(0u64)
     assert strip_of(a) == "[inicio], docs"
     assert screen(a) == "docs nota"
-    assert a.back.len() == 0u64 && a.ahead.len() == 0u64
+    assert a.pane.back.len() == 0u64 && a.pane.ahead.len() == 0u64
     assert wishes(mut a) == "lee /casa"
     answer(mut a, "/casa", ["docs/", "nota", "nueva"], 1)
     assert screen(a) == "docs nota nueva"
@@ -50,17 +50,17 @@ test "each tab has its own folder and its own way back" {
     assert screen(a) == "a b"
     a.go_back()
     assert strip_of(a) == "inicio, [inicio]"
-    assert a.back.len() == 0u64 && a.ahead.len() == 1u64
+    assert a.pane.back.len() == 0u64 && a.pane.ahead.len() == 1u64
     // Round and round.
     a.turn_tab(false)
-    assert a.tab == 0u64
+    assert a.pane.tab == 0u64
     a.turn_tab(true)
-    assert a.tab == 1u64
+    assert a.pane.tab == 1u64
     // One that is not there, and the one that is on screen already.
     let _ = wishes(mut a)
     a.show_tab(7u64)
     a.show_tab(1u64)
-    assert a.tab == 1u64 && wishes(mut a) == ""
+    assert a.pane.tab == 1u64 && wishes(mut a) == ""
 }
 
 test "a tab comes back as it was left" {
@@ -71,14 +71,14 @@ test "a tab comes back as it was left" {
     a.pick_toggle(42u64)
     a.pick_toggle(45u64)
     a.pick_toggle(45u64)
-    a.scroll = 333.0
-    a.goal = 333.0
+    a.pane.scroll = 333.0
+    a.pane.goal = 333.0
     a.new_tab()
     // The new one has nothing of that.
-    assert a.count == 0u64 && a.query.value == "" && a.scroll == 0.0 && a.cursor == NONE
+    assert a.pane.count == 0u64 && a.pane.query.value == "" && a.pane.scroll == 0.0 && a.pane.cursor == NONE
     answer(mut a, "/casa", names, 1)
     a.show_tab(0u64)
-    let as_left: fn(App) -> bool = { a => a.query.value == "n1" && a.count == 2u64 && a.picked[a.entry_at(40u64)] && a.picked[a.entry_at(42u64)] && a.cursor == 45u64 && a.scroll == 333.0 }
+    let as_left: fn(App) -> bool = { a => a.pane.query.value == "n1" && a.pane.count == 2u64 && a.pane.picked[a.entry_at(40u64)] && a.pane.picked[a.entry_at(42u64)] && a.pane.cursor == 45u64 && a.pane.scroll == 333.0 }
     assert as_left(a)
     // And so it stays when it has been read again, or when that is the first thing there is of it.
     answer(mut a, "/casa", names, 1)
@@ -87,16 +87,16 @@ test "a tab comes back as it was left" {
     enter_in(mut a, "/x", [], 3)
     a.memory.clear()
     a.show_tab(0u64)
-    assert screen(a) == "" && a.query.value == ""
+    assert screen(a) == "" && a.pane.query.value == ""
     answer(mut a, "/casa", names, 1)
     assert as_left(a)
     // With nothing selected, nothing is selected.
     a.pick_none()
-    a.cursor = 7u64
+    a.pane.cursor = 7u64
     a.show_tab(1u64)
     a.show_tab(0u64)
     answer(mut a, "/casa", names, 1)
-    assert a.count == 0u64 && a.cursor == 7u64
+    assert a.pane.count == 0u64 && a.pane.cursor == 7u64
 }
 
 test "nothing of another tab is left on screen while one is read" {
@@ -104,8 +104,8 @@ test "nothing of another tab is left on screen while one is read" {
     a.pick_all()
     a.memory.clear()
     a.show_tab(0u64)
-    assert a.page.path == path("/casa") && a.title() == "inicio"
-    assert screen(a) == "" && a.count == 0u64
+    assert a.pane.page.path == path("/casa") && a.title() == "inicio"
+    assert screen(a) == "" && a.pane.count == 0u64
     let _ = wishes(mut a)
     a.act(.Trash)
     a.act(.Copy)
@@ -116,7 +116,7 @@ test "nothing of another tab is left on screen while one is read" {
     answer(mut a, "/casa/docs", ["a", "b", "c"], 2)
     assert screen(a) == "[a] [b] [c]"
     a.go(path("/casa"))
-    assert !(a.trip is .None)
+    assert !(a.pane.trip is .None)
     assert screen(a) == "[a] [b] [c]"
 }
 
@@ -135,7 +135,7 @@ test "a folder on its way goes on in its tab" {
     answer(mut a, "/casa/docs", ["a"], 2)
     assert screen(a) == "a"
     a.go_back()
-    assert a.page.path == path("/casa")
+    assert a.pane.page.path == path("/casa")
 }
 
 test "a folder that went away while it was in another tab" {
@@ -145,7 +145,7 @@ test "a folder that went away while it was in another tab" {
     a.memory.clear()
     a.show_tab(1u64)
     let _ = wishes(mut a)
-    let _ = a.hear(.Failed { turn: a.turn, path: path("/casa/docs"), code: std.os.ENOENT, watch: -1 })
+    let _ = a.hear(.Failed { turn: a.pane.turn, path: path("/casa/docs"), code: std.os.ENOENT, watch: -1 })
     assert said(a) == "no se pudo abrir docs: ${SPANISH.reason(std.os.ENOENT)}"
     assert wishes(mut a) == "lee /casa"
     answer(mut a, "/casa", ["nota"], 1)
@@ -171,11 +171,11 @@ test "closing tabs, and opening them again" {
     // The last one closed goes first, with its way back.
     a.reopen_tab()
     assert strip_of(a) == "docs, [x]" && screen(a) == "equis"
-    assert a.back.len() == 1u64
+    assert a.pane.back.len() == 1u64
     a.reopen_tab()
     assert strip_of(a) == "docs, x, [inicio]"
     a.reopen_tab()
-    assert a.tabs.len() == 3u64
+    assert a.pane.tabs.len() == 3u64
     a.show_tab(0u64)
     a.close_tab(0u64)
     assert strip_of(a) == "[x], inicio"
@@ -202,7 +202,7 @@ test "a search in a tab goes on when it comes back" {
     assert wishes(mut a) == "deja de buscar, lee /casa/docs"
     assert screen(a) == "a b c"
     a.show_tab(0u64)
-    assert a.query.value == "zz" && a.hunt.on
+    assert a.pane.query.value == "zz" && a.pane.hunt.on
     assert wishes(mut a) == "busca 'zz' en /casa otra vez, lee /casa"
     let _ = found_now(mut a, ["docs/zz", "docs/zz 2"], true)
     assert screen(a) == "docs/zz [docs/zz 2]"
@@ -222,7 +222,7 @@ test "the middle button opens a folder behind, and changes nothing here" {
     // A file cannot be a tab, nor the empty part of the list.
     a.press(100.0, row_top(2u64), .Middle, 1u32, PLAIN_KEYS)
     a.press(100.0, row_top(9u64), .Middle, 1u32, PLAIN_KEYS)
-    assert a.tabs.len() == 2u64
+    assert a.pane.tabs.len() == 2u64
     // It was read ahead, so it shows at once.
     let _ = a.hear(.Ahead { page: page_of("/casa/fotos", ["1.jpg"]) })
     a.show_tab(1u64)
@@ -253,12 +253,12 @@ test "the selected folders open in tabs with ctrl enter and from the menu" {
     a.key(.Enter, ui.Mods { cmd: true })
     assert strip_of(a) == "[inicio], docs, fotos"
     a.act(.OpenTab)
-    assert a.tabs.len() == 5u64
+    assert a.pane.tabs.len() == 5u64
     // A stray key with everything selected does not open a thousand.
     let many = opened(Vec.from_fn<str>(300u64, { i => "d$i/" }))
     many.pick_all()
     many.key(.Enter, ui.Mods { cmd: true })
-    assert many.tabs.len() == 13u64
+    assert many.pane.tabs.len() == 13u64
 }
 
 test "tabs called the same say where they are" {
@@ -272,15 +272,15 @@ test "the strip takes its room from the list" {
     let a = opened(Vec.from_fn<str>(100u64, { i => "n$i" }))
     let h = a.list_h()
     a.key(.End, PLAIN_KEYS)
-    let end = a.scroll
+    let end = a.pane.scroll
     a.open_behind(path("/casa/docs"))
     assert a.list_h() == h - STRIP
     assert a.list_y() == BAR + STRIP + HEAD
     a.reveal(99u64)
-    assert a.scroll == end + STRIP.to_f64()
+    assert a.pane.scroll == end + STRIP.to_f64()
     // Once it goes, the list is not left past its end.
     a.close_tab(1u64)
-    assert a.list_h() == h && a.scroll == end
+    assert a.list_h() == h && a.pane.scroll == end
     // The menu opens where the pointer is.
     a.open_behind(path("/casa/docs"))
     a.press(200.0, 50.0, .Right, 1u32, PLAIN_KEYS)
@@ -313,7 +313,7 @@ test "going to a tab is being done with what was being written" {
         a.start_rename()
         a.field.set("nota $go")
         // To another tab, to the one on screen, closing one behind and opening one behind.
-        if go == 0u64 { a.show_tab(1u64) } else if go == 1u64 { a.show_tab(a.tab) } else if go == 2u64 { a.close_tab(1u64) } else { a.take(.Behind { path: path("/casa/docs") }) }
+        if go == 0u64 { a.show_tab(1u64) } else if go == 1u64 { a.show_tab(a.pane.tab) } else if go == 2u64 { a.close_tab(1u64) } else { a.take(.Behind { path: path("/casa/docs") }) }
         assert a.mode is .Browse && a.focus is .List
         assert std.bytes.starts_with(wishes(mut a), "renombra /casa/nota a nota $go")
         if go == 0u64 { a.show_tab(0u64) }
@@ -322,7 +322,7 @@ test "going to a tab is being done with what was being written" {
     // Where to go is only dropped.
     a.start_path()
     a.field.set("/otra")
-    a.show_tab(a.tab)
+    a.show_tab(a.pane.tab)
     assert a.mode is .Browse && wishes(mut a) == ""
 }
 
@@ -336,13 +336,13 @@ test "the tabs of last time open again" {
     let a = two_tabs()
     a.open_behind(path("/x y/%"))
     a.open_behind(std.path.OsPath.new())
-    let kept = with_value(with_value("", "tabs", a.tab_addresses()).view_of(), "folder", address_of(a.page.path))
+    let kept = with_value(with_value("", "tabs", a.tab_addresses()).view_of(), "folder", address_of(a.pane.page.path))
     assert shown_name(kept.view_of()) == "tabs = file:///casa file:///casa/docs file:///x%20y/%25\nfolder = file:///casa/docs\n"
     let b = start(shown_name(kept.view_of()))
-    assert b.tabs.len() == 3u64 && b.tab == 1u64 && wishes(mut b) == "lee /casa/docs"
+    assert b.pane.tabs.len() == 3u64 && b.pane.tab == 1u64 && wishes(mut b) == "lee /casa/docs"
     answer(mut b, "/casa/docs", ["a", "b"], 1)
     assert strip_of(b) == "inicio, [docs], %"
-    assert b.back.len() == 0u64
+    assert b.pane.back.len() == 0u64
     b.show_tab(0u64)
     assert wishes(mut b) == "lee /casa"
     // Without a folder, with one that is in no tab, with nothing, and with what makes no sense.
@@ -351,7 +351,7 @@ test "the tabs of last time open again" {
         ("", "1 0 lee /casa"), ("tabs = a  b file:// ", "1 0 lee /casa")
     ] {
         let c = start(text)
-        assert "${c.tabs.len()} ${c.tab} ${wishes(mut c)}" == want
+        assert "${c.pane.tabs.len()} ${c.pane.tab} ${wishes(mut c)}" == want
     }
 }
 
@@ -359,16 +359,16 @@ test "the keys of the tabs" {
     let a = two_tabs()
     // Page up and down, with ctrl, are for the tabs.
     a.key(.PageDown, ui.Mods { cmd: true })
-    assert a.tab == 0u64
+    assert a.pane.tab == 0u64
     a.key(.PageUp, ui.Mods { cmd: true })
-    assert a.tab == 1u64
+    assert a.pane.tab == 1u64
     a.take(.TurnTab { back: false })
-    assert a.tab == 0u64
+    assert a.pane.tab == 0u64
     a.take(.ShowTab { ix: 1u64 })
     a.take(.NewTab)
-    assert a.tabs.len() == 3u64 && a.tab == 2u64
+    assert a.pane.tabs.len() == 3u64 && a.pane.tab == 2u64
     a.take(.CloseTab { ix: NONE })
-    assert a.tabs.len() == 2u64 && a.tab == 1u64
+    assert a.pane.tabs.len() == 2u64 && a.pane.tab == 1u64
     a.take(.ReopenTab)
-    assert a.tabs.len() == 3u64 && a.tab == 2u64
+    assert a.pane.tabs.len() == 3u64 && a.pane.tab == 2u64
 }

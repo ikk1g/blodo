@@ -1,0 +1,273 @@
+namespace explorer
+
+/// The window with a grid of these, once it has asked for their pictures.
+priv fn hung(names: Vec<str>) -> App {
+    let a = laid(names)
+    let _ = a.resize(FIVE)
+    a.want_prints()
+    a
+}
+
+priv fn photos(n: u64) -> Vec<str> { Vec.from_fn<str>(n, { i => "f$i.png" }) }
+
+/// The names of what is wanted and has not come, in the order in which it matters.
+priv fn due(a: App) -> str { spaced(Vec.from_fn<str>(a.prints.due.len(), { i => shown_name(leaf(a.prints.due[i].path)) })) }
+
+priv fn spaced(words: Vec<str>) -> str {
+    let out = ""
+    for w in words {
+        if out.len > 0u64 { out.push(" ") }
+        out.push(w)
+    }
+    out
+}
+
+/// A picture of `w` by `h` for the first that is due, or that there is none. Says whose.
+priv fn deliver(mut a: App, w: u32, h: u32) -> str {
+    let model = a.prints.due[0u64].clone()
+    let name = shown_name(leaf(model.path))
+    let made: Option<image.Image> = if w == 0u32 { .None } else { .Some(image.Image { w, h, pixels: Vec.filled<u8>(w.to_u64() * h.to_u64() * 4u64, 9u8) }) }
+    assert a.hear(.Printed { model: move model, made: move made }) == a.settings.grid
+    name
+}
+
+/// What the graphics card would do with those that have come.
+priv fn uploaded(mut a: App) {
+    a.prints.gone.clear()
+    a.prints.fresh = 0u64
+    let n: u32 = 0u32
+    a.prints.made.for_each_mut({ _path, mut p =>
+        n += 1u32
+        if p.points.len() > 0u64 {
+            p.id = ui.ImageId { raw: n }
+            p.points = []
+        }
+    })
+}
+
+test "only what has something to see is asked for" {
+    let a = laid(["dir.png/", "nota.txt", "foto.JPG", "clip.mkv", "tema.flac", "libro.pdf", "vacia.png", "rota.png", "sin.png", "lejos.png", "nadie"])
+    for i in 0u64..a.pane.page.list.len() {
+        let name = shown_name(a.pane.page.list.name(i))
+        if name == "vacia.png" { a.pane.page.list.meta[i].size = 0u64 }
+        if name == "rota.png" { a.pane.page.list.meta[i].flags |= IS_BROKEN }
+        if name == "lejos.png" { a.pane.page.list.meta[i].flags |= IS_FAR }
+        // Its details have not come.
+        if name == "sin.png" { a.pane.page.list.meta[i].known = false }
+    }
+    a.want_prints()
+    assert due(a) == "clip.mkv foto.JPG libro.pdf tema.flac"
+    assert wishes(mut a) == "fotos de /casa/clip.mkv+/casa/foto.JPG+/casa/libro.pdf+/casa/tema.flac"
+    // As many dots as the screen has.
+    assert a.prints.due[0u64].room == (172u64, 108u64)
+    a.lens.density = 1.5
+    a.want_prints()
+    assert a.prints.due[0u64].room == (258u64, 162u64)
+    // What is in a server stays there, and in a list there are no pictures.
+    a.wants.clear()
+    a.pane.page.list.guard = Guard { far: true }
+    a.want_prints()
+    assert wishes(mut a) == "fotos de "
+    a.want_prints()
+    assert wishes(mut a) == ""
+    a.pane.page.list.guard = Guard {}
+    a.want_prints()
+    assert a.prints.due.len() == 4u64
+    a.show_as(false)
+    a.want_prints()
+    assert a.prints.due.len() == 0u64
+}
+
+test "first what shows, then what is a little further on" {
+    let a = hung(photos(300u64))
+    let (first, last) = a.in_sight()
+    assert first == 0u64 && last == 25u64
+    assert a.prints.due.len() == 37u64
+    assert due(a) == spaced(photos(37u64))
+    // In the middle, also those before.
+    a.pick_only(150u64)
+    a.reveal(150u64)
+    a.want_prints()
+    let (from, to) = a.in_sight()
+    assert a.prints.due.len() == to - from + 2u64 * ((to - from) / 2u64)
+    assert shown_name(leaf(a.prints.due[0u64].path)) == "f$from.png"
+    assert shown_name(leaf(a.prints.due[to - from].path)) == "f$to.png"
+    assert shown_name(leaf(a.prints.due[a.prints.due.len() - 1u64].path)) == "f${from - 1u64}.png"
+    // Where reading is slow, only what shows.
+    a.pane.page.took = 50u64 * MS
+    a.want_prints()
+    assert a.prints.due.len() == to - from
+    // With nothing in the folder there is nothing to ask for.
+    let b = hung([])
+    assert b.wants.len() == 0u64
+}
+
+test "a picture is asked for once, and again when its file changes" {
+    let a = hung(["a.png", "b.png", "c.png"])
+    assert wishes(mut a) == "fotos de /casa/a.png+/casa/b.png+/casa/c.png"
+    assert deliver(mut a, 20u32, 10u32) == "a.png"
+    // There is nothing to see in this one.
+    assert deliver(mut a, 0u32, 0u32) == "b.png"
+    assert a.prints.held == 800u64 && a.prints.fresh == 1u64
+    a.want_prints()
+    assert due(a) == "c.png" && wishes(mut a) == ""
+    uploaded(mut a)
+    assert a.shot_of(0u64) is .Some(s) && s.w == 20u64 && s.h == 10u64
+    assert a.shot_of(1u64) is .None && a.shot_of(2u64) is .None
+    assert deliver(mut a, 5u32, 5u32) == "c.png"
+    a.want_prints()
+    assert wishes(mut a) == ""
+
+    // While the new one comes, the old one does.
+    a.pane.page.list.meta[0u64].mtime = 99
+    a.want_prints()
+    assert wishes(mut a) == "fotos de /casa/a.png"
+    assert a.shot_of(0u64) is .Some(_)
+    assert deliver(mut a, 30u32, 10u32) == "a.png"
+    // The one of before goes out of the graphics card.
+    assert a.prints.gone.len() == 1u64
+    assert a.prints.held == 1_300u64 && a.prints.made.len() == 3u64
+    // Now it has none.
+    a.pane.page.list.meta[0u64].size = 7_777u64
+    a.want_prints()
+    assert deliver(mut a, 0u32, 0u32) == "a.png"
+    assert a.prints.held == 100u64 && a.shot_of(0u64) is .None
+    a.want_prints()
+    assert a.prints.due.len() == 0u64
+}
+
+test "one that comes late does not take the place of the new one for good" {
+    let a = hung(["a.png"])
+    let old = a.prints.due[0u64].clone()
+    a.pane.page.list.meta[0u64].mtime = 99
+    a.want_prints()
+    let _ = deliver(mut a, 4u32, 4u32)
+    let _ = a.hear(.Printed { model: move old, made: .Some(image.Image { w: 2u32, h: 2u32, pixels: Vec.filled<u8>(16u64, 1u8) }) })
+    a.want_prints()
+    assert due(a) == "a.png"
+    let _ = deliver(mut a, 4u32, 4u32)
+    a.want_prints()
+    assert a.prints.due.len() == 0u64 && a.prints.held == 64u64
+}
+
+test "the oldest pictures are let go when there are too many" {
+    let a = hung(photos(2_000u64))
+    // As who goes down all of it.
+    while a.pane.scroll < a.furthest() {
+        a.now += 10u64 * MS
+        a.want_prints()
+        while a.prints.due.len() > 0u64 {
+            let _ = deliver(mut a, 1u32, 1u32)
+            assert a.prints.made.len() <= PRINTS_MOST
+        }
+        a.pane.scroll += 600.0
+        a.clamp()
+    }
+    assert a.prints.held == a.prints.made.len() * 4u64
+    // Those of the end are there and those of the beginning are not.
+    uploaded(mut a)
+    assert a.shot_of(a.pane.rows[1_990u64].to_u64()) is .Some(_)
+    assert a.shot_of(a.pane.rows[0u64].to_u64()) is .None
+
+    // By what they take, too.
+    let b = hung(photos(300u64))
+    for _i in 0u64..12u64 { let _ = deliver(mut b, 2_000u32, 1_000u32) }
+    assert b.prints.held == 96_000_000u64
+    b.pane.scroll = b.furthest()
+    b.now += 10u64 * MS
+    b.want_prints()
+    let _ = deliver(mut b, 1u32, 1u32)
+    assert b.prints.held <= 96_000_000u64 - 3u64 * 8_000_000u64 + 4u64
+}
+
+test "those on screen stay, however many they are" {
+    // A very large screen, where more fit than are usually kept.
+    let a = laid(photos(3_000u64))
+    let _ = a.resize(ui.Size { w: 7_680.0, h: 4_320.0 })
+    a.want_prints()
+    let all = a.prints.due.len()
+    assert all > PRINTS_MOST
+    while a.prints.due.len() > 0u64 {
+        // They do not come all at once.
+        a.now += 3u64 * MS
+        let _ = deliver(mut a, 1u32, 1u32)
+        if a.prints.due.len() % 50u64 == 0u64 { a.want_prints() }
+    }
+    a.wants.clear()
+    a.want_prints()
+    assert wishes(mut a) == ""
+    assert a.prints.made.len() == all
+}
+
+test "one that is wanted again while it was being left is made" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, Wake, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let l = Line.new(std.path.OsPath.from_str("/no/existe"))
+        defer Line.release(move l)
+        let one = Model { path: std.path.OsPath.from_str("/uno"), mtime: 1, size: 1u64, room: (8u64, 8u64) }
+        let two = Model { path: std.path.OsPath.from_str("/dos"), mtime: 1, size: 1u64, room: (8u64, 8u64) }
+        l.want([one.clone(), two.clone()])
+        assert l.take_model() == .Some(one.clone())
+        assert l.take_model() == .Some(two.clone())
+        assert l.take_model() is .None
+        // Nobody wants the first any more, and then somebody does, before it was left.
+        l.want([])
+        l.want([one.clone()])
+        assert l.take_model() is .None
+        l.leave_model(one, false)
+        assert l.take_model() == .Some(one.clone())
+        // Once it is made it is not made again.
+        l.leave_model(one, true)
+        l.leave_model(two, true)
+        assert l.take_model() is .None
+        l.hang_up()
+    }
+}
+
+/// The one number `i` of a folder, to be made small.
+priv fn model_in(root: str, i: u64) -> Model { Model { path: std.path.OsPath.from_str("$root/f$i.png"), mtime: 0, size: 1u64, room: (30u64, 30u64) } }
+
+test "those who make them leave what nobody wants" {
+    provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, Wake, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move tmp)?
+        let root = tmp.path().clone()
+        let points: Vec<u8> = Vec.filled<u8>(300u64 * 100u64 * 4u64, 255u8)
+        let good = image.png_encode(image.Image { w: 300u32, h: 100u32, pixels: move points })?
+        for i in 0u64..8u64 { std.sys.Fs.write("$root/f$i.png", good)? }
+        std.sys.Fs.write("$root/f8.png", good[0u64..good.len() / 2u64].to_vec())?
+        let l = Line.new(at(root, "Trash"))
+        defer Line.release(move l)
+        scope {
+            // Before anybody is there: only the newest list counts.
+            l.want(Vec.from_fn<Model>(8u64, { i => model_in(root, i) }))
+            l.want([model_in(root, 8u64), model_in(root, 9u64), model_in(root, 2u64)])
+            let a = fork { printer(l) }
+            let b = fork { printer(l) }
+            let c = fork { printer(l) }
+            defer {
+                l.hang_up()
+                a.join_ok()
+                b.join_ok()
+                c.join_ok()
+            }
+            let seen: Vec<str> = []
+            for _i in 0u64..3u64 {
+                match move hear(l) {
+                    .Printed { model: m, made } => {
+                        let what = if made is .Some(im) { "${im.w}x${im.h}" } else { "nada" }
+                        seen.push("${shown_name(leaf(m.path))} $what")
+                    }
+                    _ => { assert false }
+                }
+            }
+            seen.sort()
+            assert spaced(seen) == "f2.png 30x10 f8.png nada f9.png nada"
+            // It is not wanted any more, so another one can be, and the same one again.
+            l.want([model_in(root, 2u64)])
+            assert hear(l) is .Printed { model: _, made: .Some(_) }
+            l.look_away()
+            assert l.looking.load(.SeqCst) == 0u64
+        }
+        assert l.said.len() == 0u64
+    }
+}

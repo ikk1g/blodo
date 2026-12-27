@@ -31,17 +31,17 @@ priv fn opened(names: Vec<str>) -> App {
 
 /// What a reader says to the newest question.
 priv fn answer(mut a: App, dir: str, names: Vec<str>, watch: i32) {
-    let _ = a.hear(.Folder { turn: a.turn, page: page_of(dir, names), watch })
+    let _ = a.hear(.Folder { turn: a.pane.turn, page: page_of(dir, names), watch })
 }
 
 /// The names on screen, in order, with the selected ones in brackets.
 priv fn screen(a: App) -> str {
     let out = ""
-    for r in 0u64..a.rows.len() {
-        let e = a.rows[r].to_u64()
+    for r in 0u64..a.pane.rows.len() {
+        let e = a.pane.rows[r].to_u64()
         if r > 0u64 { out.push(" ") }
-        let name = shown_name(a.page.list.name(e))
-        out.push(if a.picked[e] { "[$name]" } else { name })
+        let name = shown_name(a.pane.page.list.name(e))
+        out.push(if a.pane.picked[e] { "[$name]" } else { name })
     }
     out
 }
@@ -86,6 +86,7 @@ priv fn wishes(mut a: App) -> str {
             .Seek { seek } => "busca '${seek.query}' en ${seek.root.to_str_lossy()}${if seek.fresh { " otra vez" } else { "" }}"
             .Look { at, .. } => "detalles de ${at.len()} hallados"
             .Rest => "deja de buscar"
+            .Print { models } => "fotos de ${paths_text(Vec.from_fn<std.path.OsPath>(models.len(), { i => models[i].path.clone() }))}"
             .Keep { change } => "ajusta ${change.key}${if change.word is .Some(on) { if on { " +" } else { " -" } } else { "" }} = ${change.value}"
         })
     }
@@ -110,9 +111,9 @@ priv fn row_top(n: u64) -> f32 { n.to_f32() * ROW + 5.0 }
 test "a folder shows with folders first and nothing selected" {
     let a = opened(["b.txt", "z/", "a.txt"])
     assert screen(a) == "z a.txt b.txt"
-    assert a.cursor == NONE
+    assert a.pane.cursor == NONE
     assert a.summary() == "3 elementos"
-    assert a.watch == 1
+    assert a.pane.watch == 1
 }
 
 test "going in and back leaves the list as it was" {
@@ -124,15 +125,15 @@ test "going in and back leaves the list as it was" {
     a.press(100.0, row_top(1u64), .Left, 2u32, PLAIN_KEYS)
     assert wishes(mut a) == "lee /casa/fotos"
     // The old folder stays until the new one is here.
-    assert a.page.path == path("/casa")
+    assert a.pane.page.path == path("/casa")
     answer(mut a, "/casa/fotos", ["1.jpg"], 2)
     assert screen(a) == "1.jpg"
-    assert a.watch == 2
+    assert a.pane.watch == 2
     assert wishes(mut a) == "olvida 1"
 
     // Going back it shows at once, and is read again behind.
     a.go_back()
-    assert a.page.path == path("/casa")
+    assert a.pane.page.path == path("/casa")
     assert screen(a) == "docs [fotos] nota"
     assert wishes(mut a) == "lee /casa"
     answer(mut a, "/casa", ["docs/", "fotos/", "nota", "otra"], 1)
@@ -140,9 +141,9 @@ test "going in and back leaves the list as it was" {
     assert wishes(mut a) == "olvida 2"
 
     a.go_ahead()
-    assert a.page.path == path("/casa/fotos")
-    assert a.ahead.len() == 0u64
-    assert a.back.len() == 1u64
+    assert a.pane.page.path == path("/casa/fotos")
+    assert a.pane.ahead.len() == 0u64
+    assert a.pane.back.len() == 1u64
 }
 
 test "going up selects the folder it came from" {
@@ -153,24 +154,24 @@ test "going up selects the folder it came from" {
     a.go_up()
     // Two quick presses, before the first folder has come. This one was seen before, so it shows
     // at once, and what is new in it comes after.
-    assert a.page.path == path("/casa")
+    assert a.pane.page.path == path("/casa")
     assert screen(a) == "a"
     answer(mut a, "/casa", ["w/", "x/"], 1)
     assert screen(a) == "w [x]"
     a.go(path("/casa/z/k"))
     a.go_up()
-    assert a.trip is .Some(t) && t.path == path("/casa/z")
+    assert a.pane.trip is .Some(t) && t.path == path("/casa/z")
     answer(mut a, "/casa/z", ["j/", "k/"], 3)
     assert screen(a) == "j [k]"
-    a.page.path = path("/")
+    a.pane.page.path = path("/")
     a.go_up()
-    assert a.trip is .None
+    assert a.pane.trip is .None
 }
 
 test "an answer to an older question changes nothing" {
     let a = opened(["a"])
     a.go(path("/casa/lenta"))
-    let old = a.turn
+    let old = a.pane.turn
     a.go(path("/casa/otra"))
     let _ = wishes(mut a)
     assert !a.hear(.Folder { turn: old, page: page_of("/casa/lenta", ["mal"]), watch: 7 })
@@ -194,8 +195,8 @@ test "reading a folder again keeps what is selected, by name" {
     assert wishes(mut a) == "lee /casa"
     answer(mut a, "/casa", ["0", "a", "c"], 1)
     assert screen(a) == "0 a [c]"
-    assert a.count == 1u64
-    assert a.entry_at(a.cursor) == 2u64
+    assert a.pane.count == 1u64
+    assert a.entry_at(a.pane.cursor) == 2u64
 }
 
 test "a change while the folder is being read is not lost" {
@@ -229,18 +230,18 @@ test "a slow folder shows its names first, then the details" {
     a.go(path("/casa/lenta"))
     a.now += SLOW_AFTER
     assert a.tick(MS)
-    assert a.hear(.Names { turn: a.turn, page: names_of_page("/casa/lenta", ["uno", "dos"]) })
+    assert a.hear(.Names { turn: a.pane.turn, page: names_of_page("/casa/lenta", ["uno", "dos"]) })
     assert screen(a) == "dos uno"
-    assert !a.page.list.meta[0u64].known
-    assert a.hear(.Details { turn: a.turn, at: [1u32], meta: [Meta { size: 9u64, known: true }] })
-    assert a.page.list.meta[1u64].size == 9u64
+    assert !a.pane.page.list.meta[0u64].known
+    assert a.hear(.Details { turn: a.pane.turn, at: [1u32], meta: [Meta { size: 9u64, known: true }] })
+    assert a.pane.page.list.meta[1u64].size == 9u64
     answer(mut a, "/casa/lenta", ["uno", "dos"], 2)
-    assert a.page.list.meta[0u64].known
+    assert a.pane.page.list.meta[0u64].known
     // One already on screen has them, so it does not lose them while it is read again.
     a.reread()
-    assert !a.hear(.Names { turn: a.turn, page: page_of("/casa/lenta", ["cero", "dos", "uno"]) })
-    assert !a.hear(.Details { turn: a.turn, at: [0u32], meta: [Meta {}] })
-    assert a.page.list.meta[0u64].known
+    assert !a.hear(.Names { turn: a.pane.turn, page: page_of("/casa/lenta", ["cero", "dos", "uno"]) })
+    assert !a.hear(.Details { turn: a.pane.turn, at: [0u32], meta: [Meta {}] })
+    assert a.pane.page.list.meta[0u64].known
 }
 
 /// A folder whose details have not come.
@@ -256,80 +257,80 @@ test "the rows on screen get their details first" {
     a.go(path("/casa/lenta"))
     let many: Vec<str> = []
     for i in 0u64..500u64 { many.push("n$i") }
-    assert a.hear(.Names { turn: a.turn, page: names_of_page("/casa/lenta", many) })
+    assert a.hear(.Names { turn: a.pane.turn, page: names_of_page("/casa/lenta", many) })
     let _ = wishes(mut a)
     a.look_first()
-    let first = a.first.clone()
+    let first = a.pane.first.clone()
     assert first.len() > 10u64 && first.len() < 60u64
     assert first[0u64] == 0u32
     assert wishes(mut a) == "primero ${first.len()}"
     // The same rows are not asked for twice, others are.
     a.look_first()
     assert wishes(mut a) == ""
-    a.scroll = 3_000.0
+    a.pane.scroll = 3_000.0
     a.look_first()
-    assert a.first[0u64] == 100u32
+    assert a.pane.first[0u64] == 100u32
     let _ = wishes(mut a)
     // With some known, only the others are asked for.
     let metas: Vec<Meta> = []
-    for i in a.first { metas.push(Meta { size: i.to_u64(), known: true }) }
-    let at = a.first.clone()
-    assert a.hear(.Details { turn: a.turn, at: move at, meta: move metas })
+    for i in a.pane.first { metas.push(Meta { size: i.to_u64(), known: true }) }
+    let at = a.pane.first.clone()
+    assert a.hear(.Details { turn: a.pane.turn, at: move at, meta: move metas })
     a.look_first()
     assert wishes(mut a) == ""
-    assert a.page.list.meta[100u64].size == 100u64
+    assert a.pane.page.list.meta[100u64].size == 100u64
     // Left before the rest came, and entered again: it goes on where it was.
     a.go(path("/casa/otra"))
     answer(mut a, "/casa/otra", ["x"], 3)
     a.go_back()
     let _ = wishes(mut a)
-    assert a.page.list.len() == 500u64
+    assert a.pane.page.list.len() == 500u64
     a.look_first()
     assert wishes(mut a) == ""
-    assert !a.hear(.Names { turn: a.turn, page: names_of_page("/casa/lenta", many) })
+    assert !a.hear(.Names { turn: a.pane.turn, page: names_of_page("/casa/lenta", many) })
     a.look_first()
     // The rows where it was left have theirs.
     assert wishes(mut a) == ""
-    a.scroll = 0.0
+    a.pane.scroll = 0.0
     a.look_first()
-    assert a.first[0u64] == 0u32
-    assert wishes(mut a) == "primero ${a.first.len()}"
-    assert a.hear(.Details { turn: a.turn, at: [7u32], meta: [Meta { size: 70u64, known: true }] })
-    assert a.page.list.meta[7u64].size == 70u64
+    assert a.pane.first[0u64] == 0u32
+    assert wishes(mut a) == "primero ${a.pane.first.len()}"
+    assert a.hear(.Details { turn: a.pane.turn, at: [7u32], meta: [Meta { size: 70u64, known: true }] })
+    assert a.pane.page.list.meta[7u64].size == 70u64
 }
 
 test "when the details are in, the order by size is right and the selection stays" {
     let a = opened(["a"])
     a.settings.sort = Sort { by: .Size, down: true }
     a.go(path("/casa/lenta"))
-    assert a.hear(.Names { turn: a.turn, page: names_of_page("/casa/lenta", ["bb", "a", "ccc"]) })
+    assert a.hear(.Names { turn: a.pane.turn, page: names_of_page("/casa/lenta", ["bb", "a", "ccc"]) })
     assert screen(a) == "a bb ccc"
     a.pick_only(1u64)
-    assert a.weight == 0u64
-    assert a.hear(.Details { turn: a.turn, at: [0u32, 1u32, 2u32], meta: [Meta { size: 2u64, known: true }, Meta { size: 1u64, known: true }, Meta { size: 3u64, known: true }] })
-    assert a.weight == 2u64
+    assert a.pane.weight == 0u64
+    assert a.hear(.Details { turn: a.pane.turn, at: [0u32, 1u32, 2u32], meta: [Meta { size: 2u64, known: true }, Meta { size: 1u64, known: true }, Meta { size: 3u64, known: true }] })
+    assert a.pane.weight == 2u64
     answer(mut a, "/casa/lenta", ["bb", "a", "ccc"], 2)
     assert screen(a) == "ccc [bb] a"
-    assert a.weight == 2u64
-    assert a.cursor == 1u64
+    assert a.pane.weight == 2u64
+    assert a.pane.cursor == 1u64
 }
 
 test "a folder that cannot be opened leaves the one on screen" {
     let a = opened(["a/"])
     a.go(path("/casa/a"))
-    let _ = a.hear(.Failed { turn: a.turn, path: path("/casa/a"), code: std.os.EACCES, watch: -1 })
-    assert a.page.path == path("/casa")
+    let _ = a.hear(.Failed { turn: a.pane.turn, path: path("/casa/a"), code: std.os.EACCES, watch: -1 })
+    assert a.pane.page.path == path("/casa")
     assert said(a) == "no se pudo abrir a: ${SPANISH.reason(std.os.EACCES)}"
-    assert a.trip is .None
-    assert a.back.len() == 0u64
-    assert a.watch == 1
+    assert a.pane.trip is .None
+    assert a.pane.back.len() == 0u64
+    assert a.pane.watch == 1
 }
 
 test "a path to a file goes to its folder, with the file selected" {
     let a = opened([])
     a.go(path("/casa/docs/nota.txt"))
     let _ = wishes(mut a)
-    let _ = a.hear(.Failed { turn: a.turn, path: path("/casa/docs/nota.txt"), code: std.os.ENOTDIR, watch: -1 })
+    let _ = a.hear(.Failed { turn: a.pane.turn, path: path("/casa/docs/nota.txt"), code: std.os.ENOTDIR, watch: -1 })
     assert wishes(mut a) == "lee /casa/docs"
     answer(mut a, "/casa/docs", ["a", "nota.txt"], 2)
     assert screen(a) == "a [nota.txt]"
@@ -341,9 +342,9 @@ test "when the folder on screen goes away, the nearest one that is left shows" {
     answer(mut a, "/casa/x/y", ["f"], 2)
     let _ = wishes(mut a)
     a.reread()
-    let _ = a.hear(.Failed { turn: a.turn, path: path("/casa/x/y"), code: std.os.ENOENT, watch: -1 })
+    let _ = a.hear(.Failed { turn: a.pane.turn, path: path("/casa/x/y"), code: std.os.ENOENT, watch: -1 })
     assert wishes(mut a) == "lee /casa/x/y, lee /casa/x"
-    let _ = a.hear(.Failed { turn: a.turn, path: path("/casa/x"), code: std.os.ENOENT, watch: -1 })
+    let _ = a.hear(.Failed { turn: a.pane.turn, path: path("/casa/x"), code: std.os.ENOENT, watch: -1 })
     // It was a trip of its own, so this one stops there and says so.
     assert said(a) == "no se pudo abrir x: ${SPANISH.reason(std.os.ENOENT)}"
 }
@@ -352,8 +353,8 @@ test "the window always starts somewhere" {
     let a = App.new(path("/casa"), path("/casa/Trash"))
     a.speak(.Spanish)
     a.go(path("/no/esta"))
-    let _ = a.hear(.Failed { turn: a.turn, path: path("/no/esta"), code: std.os.ENOENT, watch: -1 })
-    let _ = a.hear(.Failed { turn: a.turn, path: path("/no"), code: std.os.ENOENT, watch: -1 })
+    let _ = a.hear(.Failed { turn: a.pane.turn, path: path("/no/esta"), code: std.os.ENOENT, watch: -1 })
+    let _ = a.hear(.Failed { turn: a.pane.turn, path: path("/no"), code: std.os.ENOENT, watch: -1 })
     assert wishes(mut a) == "lee /no/esta, lee /no, lee /"
 }
 
@@ -371,10 +372,10 @@ test "shift and ctrl select as everywhere" {
     assert a.summary() == "5 elementos   2 elegidos, 2 B"
     // Below the last row there is nothing to select.
     a.press(100.0, row_top(9u64), .Left, 1u32, PLAIN_KEYS)
-    assert a.count == 0u64
+    assert a.pane.count == 0u64
     // Dragging selects what it passes over.
     a.press(100.0, row_top(1u64), .Left, 1u32, PLAIN_KEYS)
-    a.drag_to(row_top(2u64))
+    a.drag_to(100.0, row_top(2u64))
     assert screen(a) == "a [b] [c] d e"
 }
 
@@ -398,28 +399,28 @@ test "the arrows move, and shift selects on the way" {
     a.key(.Home, ui.Mods { shift: true })
     assert screen(a) == "[a] [b] [c] [d]"
     a.key(.Escape, PLAIN_KEYS)
-    assert a.count == 0u64
+    assert a.pane.count == 0u64
     a.key(.Char { ch: 97u32 }, ui.Mods { cmd: true })
-    assert a.count == 4u64
+    assert a.pane.count == 4u64
 }
 
 test "the list scrolls to what the arrows reach" {
     let a = opened(Vec.from_fn<str>(200u64, { i => "f$i" }))
     a.key(.End, PLAIN_KEYS)
-    let bottom = a.scroll
+    let bottom = a.pane.scroll
     assert bottom == (200.0 * ROW + 12.0 - a.list_h()).to_f64() || bottom > 0.0
-    assert a.row_at(a.list_h() - 14.0) == 199u64
+    assert a.row_at(100.0, a.list_h() - 14.0) == 199u64
     a.key(.Home, PLAIN_KEYS)
-    assert a.scroll == 0.0
+    assert a.pane.scroll == 0.0
     // The wheel glides there and stops exactly.
     a.wheel(24.0, false)
     assert a.moving()
     for _i in 0u64..400u64 { if a.moving() { let _ = a.tick(5u64 * MS) } }
-    assert a.scroll == 96.0
-    assert a.scroll == a.goal
+    assert a.pane.scroll == 96.0
+    assert a.pane.scroll == a.pane.goal
     // It never leaves the list.
     a.wheel(-9_999.0, true)
-    assert a.scroll == 0.0
+    assert a.pane.scroll == 0.0
 }
 
 test "typing filters, and what is hidden is not selected" {
@@ -436,7 +437,7 @@ test "typing filters, and what is hidden is not selected" {
     assert screen(a) == "[foto1] foto2 nota video"
     a.type_in("zzz")
     assert screen(a) == ""
-    assert a.count == 0u64
+    assert a.pane.count == 0u64
     a.key(.Delete, PLAIN_KEYS)
     assert wishes(mut a) == ""
 }
@@ -445,12 +446,12 @@ test "the filter says how many there would be without it" {
     let a = opened([".oculto", "foto1", "foto2", "nota"])
     assert a.summary() == "3 elementos"
     a.type_in("fo")
-    assert a.rows.len() == 2u64
-    assert a.whole == 3u64
+    assert a.pane.rows.len() == 2u64
+    assert a.pane.whole == 3u64
     a.key(.Char { ch: 104u32 }, ui.Mods { cmd: true })
-    assert a.whole == 4u64
+    assert a.pane.whole == 4u64
     a.key(.Escape, PLAIN_KEYS)
-    assert a.whole == 4u64
+    assert a.pane.whole == 4u64
 }
 
 test "deleting only takes what can be seen" {
@@ -524,7 +525,7 @@ test "the foot tells of the oldest job, and short ones come and go meanwhile" {
     assert !a.advanced(2u64, 1u64, 1u64, BYTES)
     let _ = a.hear(.Done { id: 2u64, outcome: Outcome { text: "carpeta creada", bad: false, undo: .NewFolder { path: path("/casa/n") }, dir: path("/casa"), names: [bytes_of(b"n")] } })
     assert said(a) == "carpeta creada"
-    assert a.rename_next
+    assert a.pane.rename_next
     assert a.errands.len() == 1u64 && a.errands[0u64].id == 1u64
     let _ = a.hear(.Done { id: 1u64, outcome: Outcome { text: "copiado", bad: false, undo: .Copy { paths: [path("/mnt/hdd/b")] }, dir: path("/mnt/hdd"), names: [] } })
     assert a.busy() is .None
@@ -569,12 +570,12 @@ test "a folder that does not come is said once, and can be left" {
     a.now += 100u64 * MS
     assert !a.tick(0u64)
     assert a.due() == LATE_AFTER - SLOW_AFTER - 100u64 * MS
-    a.now = a.asked_at + LATE_AFTER
+    a.now = a.pane.asked_at + LATE_AFTER
     assert a.tick(0u64)
     a.wants.clear()
-    let old = a.turn
+    let old = a.pane.turn
     a.cancel()
-    assert a.trip is .None && !a.waiting
+    assert a.pane.trip is .None && !a.pane.waiting
     assert screen(a) == "z"
     // If it comes at last, nobody goes there.
     let _ = a.hear(.Folder { turn: old, page: page_of("/mnt/nas", ["x"]), watch: 7 })
@@ -584,20 +585,20 @@ test "a folder that does not come is said once, and can be left" {
 
 test "a link into a server becomes a folder when the server says so" {
     let a = opened(["b", "z/"])
-    a.page.list.meta[0u64].flags = IS_LINK | IS_FAR
+    a.pane.page.list.meta[0u64].flags = IS_LINK | IS_FAR
     a.pick_only(1u64)
     a.open_picked()
     assert wishes(mut a) == "lee /casa/b"
     a.now += SLOW_AFTER
     a.cancel()
-    let _ = a.hear(.Linked { turn: a.turn - 1u64, at: [0u32], meta: [Meta { flags: IS_LINK | IS_DIR, known: true }] })
+    let _ = a.hear(.Linked { turn: a.pane.turn - 1u64, at: [0u32], meta: [Meta { flags: IS_LINK | IS_DIR, known: true }] })
     assert screen(a) == "z [b]"
-    let _ = a.hear(.Linked { turn: a.turn, at: [0u32], meta: [Meta { flags: IS_LINK | IS_DIR, known: true }] })
+    let _ = a.hear(.Linked { turn: a.pane.turn, at: [0u32], meta: [Meta { flags: IS_LINK | IS_DIR, known: true }] })
     assert screen(a) == "[b] z"
     // Reading the folder again does not take that away while the server thinks.
     let again = page_of("/casa", ["b", "z/"])
     again.list.meta[0u64].flags = IS_LINK | IS_FAR
-    let _ = a.hear(.Folder { turn: a.turn, page: again, watch: 1 })
+    let _ = a.hear(.Folder { turn: a.pane.turn, page: again, watch: 1 })
     assert screen(a) == "[b] z"
 }
 
@@ -606,16 +607,16 @@ test "what was thrown away in a server joins the trash when it comes" {
     a.travel(Trip { path: std.path.OsPath.new() })
     let own = page_of("/casa/Trash/files", ["b", "d"])
     own.path = std.path.OsPath.new()
-    let _ = a.hear(.Folder { turn: a.turn, page: own, watch: -1 })
+    let _ = a.hear(.Folder { turn: a.pane.turn, page: own, watch: -1 })
     a.pick_only(1u64)
     assert screen(a) == "b [d]"
-    let _ = a.hear(.MoreBin { turn: a.turn, page: page_of("/mnt/nas/.Trash-1000/files", ["a", "c/"]) })
+    let _ = a.hear(.MoreBin { turn: a.pane.turn, page: page_of("/mnt/nas/.Trash-1000/files", ["a", "c/"]) })
     assert screen(a) == "c a b [d]"
-    assert a.cursor == 3u64
+    assert a.pane.cursor == 3u64
     a.pick_only(0u64)
     assert a.pick_paths()[0u64] == path("/mnt/nas/.Trash-1000/files/c")
     // One that comes late, for a list nobody has on screen, is left.
-    let _ = a.hear(.MoreBin { turn: a.turn - 1u64, page: page_of("/mnt/otro", ["x"]) })
+    let _ = a.hear(.MoreBin { turn: a.pane.turn - 1u64, page: page_of("/mnt/otro", ["x"]) })
     assert screen(a) == "[c] a b d"
 }
 
@@ -639,7 +640,7 @@ test "copy and cut, then paste" {
     let _ = wishes(mut a)
     a.act(.Cut)
     assert wishes(mut a) == "guarda /casa/a+/casa/b para mover"
-    assert a.faded[0u64] && a.faded[1u64] && !a.faded[2u64]
+    assert a.pane.faded[0u64] && a.pane.faded[1u64] && !a.pane.faded[2u64]
     a.go(path("/casa/c"))
     answer(mut a, "/casa/c", [], 2)
     let _ = wishes(mut a)
@@ -790,7 +791,7 @@ test "the menu goes round with the arrows and skips what is off" {
     assert a.mode is .Browse
     // In a search with two selected, "go to its folder" is off and arrows skip it.
     let found = opened(["x/a", "x/b"])
-    found.hunt = Hunt { on: true, done: true, answered: true, total: 2u64, seen: 2u64 }
+    found.pane.hunt = Hunt { on: true, done: true, answered: true, total: 2u64, seen: 2u64 }
     found.pick_all()
     found.open_menu(100.0, 100.0)
     let skip = ""
@@ -822,13 +823,13 @@ test "the path on screen, from the closest place with a name" {
     let a = opened([])
     a.drives = [Drive { path: path("/mnt/hdd"), used: 1u64, free: 1u64 }]
     assert trail(a) == "inicio=/casa "
-    a.page.path = path("/casa/a/b")
+    a.pane.page.path = path("/casa/a/b")
     assert trail(a) == "inicio=/casa a=/casa/a b=/casa/a/b "
-    a.page.path = path("/mnt/hdd/x")
+    a.pane.page.path = path("/mnt/hdd/x")
     assert trail(a) == "hdd=/mnt/hdd x=/mnt/hdd/x "
-    a.page.path = path("/mnt/hdd2")
+    a.pane.page.path = path("/mnt/hdd2")
     assert trail(a) == "sistema=/ mnt=/mnt hdd2=/mnt/hdd2 "
-    a.page.path = path("/")
+    a.pane.page.path = path("/")
     assert trail(a) == "sistema=/ "
 }
 
@@ -850,9 +851,9 @@ test "a name with a line break stays on its line" {
 test "resizing keeps the list inside" {
     let a = opened(Vec.from_fn<str>(60u64, { i => "f$i" }))
     a.key(.End, PLAIN_KEYS)
-    assert a.scroll > 0.0
+    assert a.pane.scroll > 0.0
     assert a.resize(ui.Size { w: 1_180.0, h: 4_000.0 })
-    assert a.scroll == 0.0
+    assert a.pane.scroll == 0.0
     assert a.thumb() is .None
     assert !a.resize(ui.Size { w: 1_180.0, h: 4_000.0 })
     assert a.side() == SIDE
