@@ -256,6 +256,8 @@ pub struct App {
     undos: Vec<Undo> = []
     note: Option<Note> = .None
     mode: Mode = .Browse
+    /// What was selected when the menu was opened.
+    menu_for: Vec<std.path.OsPath> = []
     field: ui.TextField = ui.TextField {}
     /// The format of the last archive that was made, or of the one that is being named.
     form: Form = .Zip
@@ -423,6 +425,22 @@ fn App.tally(mut a: App) {
             a.pane.weight = a.pane.weight.saturating_add(a.pane.page.weight(i))
         }
     }
+}
+
+/// Selects the entries with these paths that are still shown, and nothing else.
+fn App.pick_these(mut a: App, paths: Vec<std.path.OsPath>) {
+    let want: std.Map<std.path.OsPath, bool> = std.Map.new<std.path.OsPath, bool>()
+    for p in paths { want.insert(p.clone(), true) }
+    a.pick_none()
+    a.pane.cursor = NONE
+    for r in 0u64..a.pane.rows.len() {
+        let e = a.pane.rows[r].to_u64()
+        if want.index_of_opt(a.pane.page.entry(e)) is .None { continue }
+        a.pane.picked[e] = true
+        if a.pane.cursor == NONE { a.pane.cursor = r }
+    }
+    a.pane.anchor = a.pane.cursor
+    a.tally()
 }
 
 /// The selected entries in the order shown.
