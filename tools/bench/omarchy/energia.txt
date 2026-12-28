@@ -1,0 +1,6 @@
+inicio 18:47:44 bat=29% Charging performance load=1.22
+arranque 18:47:44 bat=29% Charging performance load=1.22
+100k 18:50:29 bat=33% Charging performance load=2.19
+media 18:52:59 bat=37% Charging performance load=2.78
+busqueda 18:56:09 bat=42% Charging performance load=4.33
+fin 18:59:56 bat=47% Charging performance load=2.17
