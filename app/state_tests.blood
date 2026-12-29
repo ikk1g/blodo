@@ -1033,7 +1033,7 @@ test "the menu goes round with the arrows and skips what is off" {
 
 priv fn trail(a: App) -> str {
     let out = ""
-    for c in a.crumbs() { out.push("${c.label}=${c.path.to_str_lossy()} ") }
+    for c in a.crumbs(a.pane) { out.push("${c.label}=${c.path.to_str_lossy()} ") }
     out
 }
 

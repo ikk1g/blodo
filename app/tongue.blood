@@ -144,6 +144,28 @@ pub struct AuthTexts {
     too_long: str
 }
 
+/// What the chrome says: the small buttons of the foot and the headings of the side bar. Apart from
+/// the rest because Blood makes no JSON of a struct with many more fields than `Texts` has.
+@derive(std.Json)
+pub struct ChromeTexts {
+    /// One pane or two.
+    panes: str
+    /// The panel on the right, with what is under the cursor.
+    panel: str
+    /// The disks of this computer, apart from those of the network.
+    devices: str
+    network: str
+    /// Where something is: `{0}` is the folder.
+    in_folder: str
+    /// What the palette of commands asks for: `{0}` is what is ordered the list.
+    sort_by: str
+    commands_hint: str
+    nothing_found: str
+    new_tab: str
+    close_tab: str
+    reopen_tab: str
+}
+
 /// Everything the window says, but for the names of files. `{0}`, `{1}`… stand for what `fill` puts
 /// there.
 @derive(std.Json)
@@ -495,6 +517,7 @@ pub struct Texts {
     undoing: UndoTexts
     remote: RemoteTexts
     auth: AuthTexts
+    chrome: ChromeTexts
     /// 0: the archive, 1: how much there was, 2: how much it takes, 3: `except`.
     packed: str
     pack_stopped: str

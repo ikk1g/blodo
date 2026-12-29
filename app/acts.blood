@@ -467,6 +467,19 @@ pub fn App.key(mut a: App, key: ui.KeyIn, mods: ui.Mods) {
         a.auth_key(key, mods)
         return
     }
+    if a.mode is .Side { at } {
+        a.side_key(key, mods, at)
+        return
+    }
+    if a.mode is .Commands { at } {
+        a.commands_key(key, at)
+        return
+    }
+    // The lines between the panels.
+    if mods.cmd && mods.shift && !mods.opt {
+        if key is .Left { a.tune_lines(-40.0); return }
+        if key is .Right { a.tune_lines(40.0); return }
+    }
     if a.mode is .Menu { .. } {
         a.menu_key(key)
         return
@@ -601,8 +614,12 @@ pub fn App.menu_at(mut a: App, ix: u64) {
     if a.mode is .Menu { x, y, items, of, .. } { a.mode = .Menu { x, y, items: items.clone(), at: ix, of: of.clone() } }
 }
 
-/// Typing in the list filters it.
+/// Typing in the list filters it. Letters in the side bar go back to it, which filters as always.
 pub fn App.type_in(mut a: App, text: str) {
+    if a.mode is .Side { .. } {
+        a.mode = .Browse
+        a.focus = .List
+    }
     if !(a.mode is .Browse) || !(a.pane.trip is .None) { return }
     let next = a.pane.query.value.clone()
     next.push(text)
@@ -613,6 +630,10 @@ pub fn App.type_in(mut a: App, text: str) {
 // The pointer, at `x`, `y` of the list
 
 pub fn App.press(mut a: App, x: f32, y: f32, button: ui.Button, clicks: u32, mods: ui.Mods) {
+    if a.mode is .Side { .. } {
+        a.mode = .Browse
+        a.focus = .List
+    }
     if a.mode is .Preview {
         // Here they come from the edge of the glass.
         a.focus = .Over
@@ -697,6 +718,8 @@ pub fn App.drag_to(mut a: App, x: f32, y: f32) {
                 a.clamp()
             }
         }
+        // A line between the panels moves where it is grabbed, in `grip_to`.
+        .Line { .. } => ()
         .Reel { grip } => {
             let .Some(t) = a.reel_thumb() else { return }
             let room = a.glass_h() - t.h

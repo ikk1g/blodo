@@ -271,3 +271,40 @@ test "grid zoom accumulates precise movement and stops at both limits" {
     a.zoom_grid(-60.0, true)
     assert a.plan().h > small.h
 }
+
+/// The pane on one side, where there are two.
+priv fn pane_on(a: App, right: bool) -> Pane {
+    if right == a.right { return a.pane.clone() }
+    let there = a.other.clone()
+    let .Some(p) = there else { return a.pane.clone() }
+    p
+}
+
+test "the rows of both panes are where they are drawn, with an unequal split" {
+    let a = opened(many(40u64))
+    a.take(.Split)
+    answer(mut a, "/casa", many(40u64), 1)
+    a.split = 0.3
+    let _ = a.resize(ui.Size { w: 1_340.0, h: 760.0 })
+    for grid in [false, true] {
+        a.show_as(grid)
+        for right in [false, true] {
+            let p = pane_on(a, right)
+            let plan = a.plan_in(right)
+            // Neither pane draws with the width of the other.
+            assert plan.w <= a.pane_w(right)
+            assert a.pane_w(right) >= PANE_LEAST
+            assert a.pane_w(false) < a.pane_w(true)
+            let b = plan.at(1u64, p.scroll)
+            let (x, y) = middle(b)
+            assert a.row_in(p, right, x, y) == 1u64
+            let first = plan.at(0u64, p.scroll)
+            let (x, y) = middle(first)
+            assert a.row_in(p, right, x, y) == 0u64
+            // What shows is of its own list.
+            let (from, to) = a.sight_of(p, right)
+            assert from == 0u64 && to > 2u64
+            assert a.furthest_in(p, right) > 0.0
+        }
+    }
+}

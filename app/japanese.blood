@@ -311,6 +311,19 @@ pub const JAPANESE: Texts = Texts {
         connect: "接続"
         too_long: "認証情報が長すぎます"
     }
+    chrome: ChromeTexts {
+        panes: "2つのペイン"
+        panel: "右パネル"
+        devices: "デバイス"
+        network: "ネットワーク"
+        in_folder: "{0} の中"
+        sort_by: "{0} で並べる"
+        commands_hint: "何をするかを書く"
+        nothing_found: "することがありません"
+        new_tab: "新しいタブ"
+        close_tab: "このタブを閉じる"
+        reopen_tab: "最後に閉じたタブ"
+    }
     packed: "{0}：{1} → {2}{3}"
     pack_stopped: "停止：何も圧縮していません"
     unpack_stopped: "停止：何も展開していません"
@@ -322,7 +335,7 @@ pub const JAPANESE: Texts = Texts {
     no_fonts: "フォントがありません。assets フォルダをプログラムの隣に置く必要があります"
 }
 
-pub const JAPANESE_KEYS: [str; 49] = [
+pub const JAPANESE_KEYS: [str; 55] = [
     "移動"
     "enter = 開く"
     "alt ← = 戻る"
@@ -364,8 +377,14 @@ pub const JAPANESE_KEYS: [str; 49] = [
     "ctrl a = すべて"
     "ウィンドウ"
     "ctrl g = リストかグリッド"
+    "alt 1, alt 2 = リストかグリッド"
     "ctrl p = 1 ペインか 2 ペイン"
     "tab = もう一方のペイン"
+    "f6 = サイドバー"
+    "ctrl i = 右パネル"
+    "ctrl shift ←→ = パネルを広く、狭く"
+    "ctrl +, - = 画像を大きく、小さく"
+    "ctrl shift p = コマンド"
     "shift f5, f6 = コピーまたは移動"
     "f4 = ここでターミナルを開く"
     "f5 = フォルダを読み直す"

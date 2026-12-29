@@ -311,6 +311,19 @@ pub const ENGLISH: Texts = Texts {
         connect: "connect"
         too_long: "credentials are too long"
     }
+    chrome: ChromeTexts {
+        panes: "two panes"
+        panel: "right panel"
+        devices: "devices"
+        network: "network"
+        in_folder: "in {0}"
+        sort_by: "sort by {0}"
+        commands_hint: "type what to do"
+        nothing_found: "nothing to do"
+        new_tab: "new tab"
+        close_tab: "close this tab"
+        reopen_tab: "the tab closed last"
+    }
     packed: "{0}: {1} in {2}{3}"
     pack_stopped: "stopped: nothing was compressed"
     unpack_stopped: "stopped: nothing was extracted"
@@ -322,7 +335,7 @@ pub const ENGLISH: Texts = Texts {
     no_fonts: "the fonts are missing: the assets folder has to be beside the program"
 }
 
-pub const ENGLISH_KEYS: [str; 49] = [
+pub const ENGLISH_KEYS: [str; 55] = [
     "moving around"
     "enter = open"
     "alt ← = back"
@@ -364,8 +377,14 @@ pub const ENGLISH_KEYS: [str; 49] = [
     "ctrl a = everything"
     "the window"
     "ctrl g = as a list or as a grid"
+    "alt 1, alt 2 = a list or a grid"
     "ctrl p = one pane or two"
     "tab = the other pane"
+    "f6 = the side bar"
+    "ctrl i = the panel on the right"
+    "ctrl shift ←→ = a panel wider or narrower"
+    "ctrl +, - = bigger or smaller pictures"
+    "ctrl shift p = the commands"
     "shift f5, f6 = copy or move there"
     "f4 = a terminal here"
     "f5 = read the folder again"

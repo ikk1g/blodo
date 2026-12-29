@@ -11,8 +11,8 @@ impl ui.App<Msg> for App {
         match a.focus {
             .Keep => ()
             .List => cmds.focus(list_id(a.right))
-            .Query => cmds.focus(query_id())
-            .Field => cmds.focus(if a.mode is .Path { path_id() } else if a.mode is .Auth { auth } { auth_field_id(auth.at) } else if a.mode is .Pack { .. } { crate_field_id() } else if a.mode is .Batch { batch } { batch_field_id(batch.at_second) } else { name_id(a.right) })
+            .Query => cmds.focus(query_id(a))
+            .Field => cmds.focus(if a.mode is .Path { path_id(a) } else if a.mode is .Auth { auth } { auth_field_id(auth.at) } else if a.mode is .Pack { .. } { crate_field_id() } else if a.mode is .Batch { batch } { batch_field_id(batch.at_second) } else if a.mode is .Commands { .. } { commands_field_id() } else { name_id(a.right) })
             .Over => cmds.focus(over_id(a))
         }
         a.focus = .Keep
@@ -91,11 +91,12 @@ fn turn(l: Line, mut st: Stage, mut sh: ui.Window, mut w: ui.Scene<Msg>, mut a: 
     if l.disks_changed() { a.weigh() }
 
     let dirty = a.resize(w.vp())
+    let _ = sh.set_cursor(a.pointer())
     if a.tick(dt) { dirty = true }
     if a.errands.len() > 0u64 {
         for i in 0u64..l.hands.len() { if a.follow(l.hands[i]) { dirty = true } }
     }
-    if a.mode is .Preview || a.settings.grid { a.lens.density = if sh.window_display() is .Some(d) { d.scale } else { 1.0 } }
+    if a.mode is .Preview || a.settings.grid || a.panel_on() { a.lens.density = if sh.window_display() is .Some(d) { d.scale } else { 1.0 } }
     if a.look_closer() { dirty = true }
     let off = carry_out(l, sh, mut a)
     // The card has just gone to another one.

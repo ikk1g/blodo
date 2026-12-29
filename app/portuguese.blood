@@ -311,6 +311,19 @@ pub const PORTUGUESE: Texts = Texts {
         connect: "conectar"
         too_long: "as credenciais são longas demais"
     }
+    chrome: ChromeTexts {
+        panes: "dois painéis"
+        panel: "painel direito"
+        devices: "dispositivos"
+        network: "rede"
+        in_folder: "em {0}"
+        sort_by: "ordenar por {0}"
+        commands_hint: "escreve o que fazer"
+        nothing_found: "nada a fazer"
+        new_tab: "separador novo"
+        close_tab: "fechar este separador"
+        reopen_tab: "o último separador fechado"
+    }
     packed: "{0}: {1} em {2}{3}"
     pack_stopped: "parado: nada foi compactado"
     unpack_stopped: "parado: nada foi extraído"
@@ -322,7 +335,7 @@ pub const PORTUGUESE: Texts = Texts {
     no_fonts: "faltam as fontes: a pasta assets tem que ficar ao lado do programa"
 }
 
-pub const PORTUGUESE_KEYS: [str; 49] = [
+pub const PORTUGUESE_KEYS: [str; 55] = [
     "navegar"
     "enter = abrir"
     "alt ← = voltar"
@@ -364,8 +377,14 @@ pub const PORTUGUESE_KEYS: [str; 49] = [
     "ctrl a = tudo"
     "a janela"
     "ctrl g = em lista ou em grade"
+    "alt 1, alt 2 = em lista ou em grelha"
     "ctrl p = um ou dois painéis"
     "tab = o outro painel"
+    "f6 = a barra lateral"
+    "ctrl i = o painel da direita"
+    "ctrl shift ←→ = painel mais largo, curto"
+    "ctrl +, - = imagens maiores ou menores"
+    "ctrl shift p = os comandos"
     "shift f5, f6 = copiar ou mover para lá"
     "f4 = um terminal aqui"
     "f5 = ler a pasta de novo"

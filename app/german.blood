@@ -311,6 +311,19 @@ pub const GERMAN: Texts = Texts {
         connect: "verbinden"
         too_long: "die Zugangsdaten sind zu lang"
     }
+    chrome: ChromeTexts {
+        panes: "zwei Bereiche"
+        panel: "rechter Bereich"
+        devices: "Geräte"
+        network: "Netzwerk"
+        in_folder: "in {0}"
+        sort_by: "nach {0} sortieren"
+        commands_hint: "schreib, was zu tun ist"
+        nothing_found: "nichts zu tun"
+        new_tab: "neuer Tab"
+        close_tab: "diesen Tab schließen"
+        reopen_tab: "der zuletzt geschlossene Tab"
+    }
     packed: "{0}: {1} in {2}{3}"
     pack_stopped: "gestoppt: nichts wurde gepackt"
     unpack_stopped: "gestoppt: nichts wurde entpackt"
@@ -322,7 +335,7 @@ pub const GERMAN: Texts = Texts {
     no_fonts: "die Schriften fehlen: der Ordner assets muss neben dem Programm liegen"
 }
 
-pub const GERMAN_KEYS: [str; 49] = [
+pub const GERMAN_KEYS: [str; 55] = [
     "bewegen"
     "enter = öffnen"
     "alt ← = zurück"
@@ -364,8 +377,14 @@ pub const GERMAN_KEYS: [str; 49] = [
     "strg a = alles"
     "das Fenster"
     "strg g = als Liste oder Raster"
+    "alt 1, alt 2 = als Liste oder Raster"
     "strg p = ein oder zwei Bereiche"
     "tab = der andere Bereich"
+    "f6 = die Seitenleiste"
+    "strg i = die rechte Leiste"
+    "strg umsch ←→ = Leiste breiter, schmaler"
+    "strg +, - = größere, kleinere Bilder"
+    "strg umsch p = die Befehle"
     "umsch f5, f6 = kopieren oder verschieben"
     "f4 = hier ein Terminal"
     "f5 = den Ordner neu lesen"
