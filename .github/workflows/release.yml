@@ -101,21 +101,11 @@ jobs:
       - name: Leave a draft release
         run: |
           sha256sum Blodo-*.AppImage > SHA256SUMS.txt
-          cat > notes.md <<'NOTES'
-          Download the file for your computer, allow it to run (`chmod +x Blodo-*.AppImage`), and open it.
-
-          | File | For |
-          |---|---|
-          | `Blodo-x86_64.AppImage` | PCs with Intel or AMD |
-          | `Blodo-aarch64.AppImage` | 64-bit ARM |
-
-          It needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36) and a graphics card with Vulkan.
-          NOTES
           # Run again for the same tag, it only changes the files.
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" --clobber Blodo-*.AppImage SHA256SUMS.txt
           else
             pre=(); case "$TAG" in *-*) pre=(--prerelease) ;; esac
             gh release create "$TAG" --draft --verify-tag "${pre[@]}" --title "Blodo ${TAG#v}" \
-              --notes-file notes.md --generate-notes Blodo-*.AppImage SHA256SUMS.txt
+              --generate-notes Blodo-*.AppImage SHA256SUMS.txt
           fi
