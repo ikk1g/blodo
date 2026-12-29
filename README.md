@@ -109,6 +109,7 @@ Where the speed comes from:
   text, and what is inside a folder or an archive.
 - **Grid view** with thumbnails.
 - **Bulk rename** with a live preview.
+- **Right click** makes a file or opens a terminal in the folder.
 - **Archives**: compresses to and extracts from ZIP, TAR, TAR.GZ, TAR.ZST, and TAR.XZ on
   its own.
 - **Undo** for copying, moving, renaming, and throwing away.
