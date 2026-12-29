@@ -86,7 +86,7 @@ improvements. *Done* is when nothing in the window changes any more.
   columns. A dash is a test that was not done with that program.
 
 The programs that did it and every round are in
-[`tools/bench`](https://github.com/sogik/explorer/tree/bench/comparativa/tools/bench).
+[`tools/bench`](https://github.com/sogik/blodo/tree/bench/comparativa/tools/bench).
 
 </details>
 
@@ -128,7 +128,7 @@ mounted.
 ## Installation
 
 Download the file for your computer from the
-[latest release](https://github.com/sogik/explorer/releases/latest):
+[latest release](https://github.com/sogik/blodo/releases/latest):
 
 | File | For |
 |---|---|
