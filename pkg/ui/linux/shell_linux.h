@@ -356,6 +356,27 @@ UI_LINUX_INTERNAL uint64_t fill_wayland_display(const LinuxShell *s, UiDisplayMe
 UI_LINUX_INTERNAL uint64_t wayland_sync_ime_cursor(LinuxShell *s, UiImeCursor next);
 #endif
 
+// Files on the clipboard, which both backends serve: desktop_linux.h holds the staged list and
+// the formats other programs read. The mutex makes one read or write of that list atomic.
+#define FILES_LIST    "text/uri-list"
+#define FILES_GNOME   "x-special/gnome-copied-files"
+#define FILES_KDE_CUT "application/x-kde-cutselection"
+
+// What a drag is doing, and the actions Wayland's data device manager and XDND both name.
+#define DND_NONE    0u
+#define DND_OVER    1u
+#define DND_DROPPED 2u
+#define DND_COPY    1u
+#define DND_MOVE    2u
+
+UI_LINUX_INTERNAL void     files_lock(void);
+UI_LINUX_INTERNAL void     files_unlock(void);
+UI_LINUX_INTERNAL void     files_drop(void);
+UI_LINUX_INTERNAL void     files_hold(const void *holder);
+UI_LINUX_INTERNAL void     files_forget(const void *src);
+UI_LINUX_INTERNAL bool     files_owned_by(const void *holder);
+UI_LINUX_INTERNAL uint8_t *files_snapshot(const void *src, const char *mime, size_t *len);
+
 // X11/XCB backend (x11_linux.c).
 UI_LINUX_INTERNAL void     configure_x11_window_size(LinuxShell *s);
 UI_LINUX_INTERNAL bool     x11_panel_origin(LinuxShell *s, float *xy);

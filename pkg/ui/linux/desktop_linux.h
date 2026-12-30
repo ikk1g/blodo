@@ -110,10 +110,7 @@ static void icon_release(struct wl_proxy *manager, struct wl_shm *shm) {
 
 // Files on the clipboard. The list of addresses is what most programs read. GNOME has its own
 // format, a line with `copy` or `cut` before the addresses, and KDE says `1` when they are cut.
-
-#define FILES_LIST    "text/uri-list"
-#define FILES_GNOME   "x-special/gnome-copied-files"
-#define FILES_KDE_CUT "application/x-kde-cutselection"
+// The formats are in shell_linux.h, since both backends serve them.
 
 static struct {
     uint8_t     *list, *gnome;
@@ -121,7 +118,12 @@ static struct {
     const void  *src; // the selection that carries them, NULL until one does
 } g_files;
 
-static void files_drop(void) {
+UI_LINUX_INTERNAL void files_lock(void) { pthread_mutex_lock(&g_wl_clip_mu); }
+
+UI_LINUX_INTERNAL void files_unlock(void) { pthread_mutex_unlock(&g_wl_clip_mu); }
+
+// The caller holds the lock.
+UI_LINUX_INTERNAL void files_drop(void) {
     free(g_files.list);
     free(g_files.gnome);
     memset(&g_files, 0, sizeof(g_files));
@@ -164,17 +166,27 @@ static void files_offer(struct wl_data_source *src) {
 }
 
 // Marks which selection carries them: a Wayland data source, or the X11 window's clipboard state.
-// Without staged files there is nothing to hold, and the previous holder no longer does.
-static void files_hold(const void *holder) {
+// Without staged files there is nothing to hold, and the previous holder no longer does. Files go
+// with one selection only, so a selection written later keeps just its own text.
+UI_LINUX_INTERNAL void files_hold(const void *holder) {
+    if (g_files.src) {
+        files_drop();
+        return;
+    }
     g_files.src = g_files.list ? holder : NULL;
 }
 
-static void files_forget(const void *src) {
+UI_LINUX_INTERNAL void files_forget(const void *src) {
     if (src && g_files.src == src) files_drop();
 }
 
+// Whether these files went with that selection. The caller holds the lock.
+UI_LINUX_INTERNAL bool files_owned_by(const void *holder) {
+    return g_files.list != NULL && g_files.src == holder;
+}
+
 // Snapshot under g_wl_clip_mu so sending can release the lock before writing to the pipe.
-static uint8_t *files_snapshot(const void *src, const char *mime, size_t *len) {
+UI_LINUX_INTERNAL uint8_t *files_snapshot(const void *src, const char *mime, size_t *len) {
     if (!g_files.list || g_files.src != src) return NULL;
     const uint8_t *data;
     size_t size;

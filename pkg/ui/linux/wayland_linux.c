@@ -73,14 +73,7 @@ uint64_t blood_linux_layer_active(uint64_t handle) {
 #define WL_CLIP_PENDING_CAP      8u
 #define WL_CLIP_SELF_CAP         96u
 
-// What a drag is doing: nothing, over the window, or let go here.
-#define DND_NONE    0u
-#define DND_OVER    1u
-#define DND_DROPPED 2u
-
-// wl_data_device_manager's drag actions, as the protocol numbers them.
-#define DND_COPY (1u)
-#define DND_MOVE (2u)
+// What a drag is doing and its actions are in shell_linux.h, which both backends read.
 
 typedef struct WlClipOffer {
     struct wl_data_offer *offer;
