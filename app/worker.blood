@@ -90,6 +90,12 @@ pub enum Said {
     Unmounted { path: std.path.OsPath, why: Option<RemoteError>, gen: u64 = 0u64 }
 }
 
+/// What the card asks to be played, and the size its frames are made.
+pub struct FilmAsk { pub id: u64, pub path: std.path.OsPath, pub w: u64, pub h: u64 }
+
+/// The newest picture of the film that plays. Only one is kept, so a slow window never piles them up.
+pub struct Frame { pub id: u64, pub image: image.Image }
+
 /// A folder as it was read.
 pub struct Page {
     /// Empty for the trash, which is not one folder.
@@ -190,6 +196,12 @@ pub struct Line {
     glance: std.sync.Atomic<u64>
     /// How many are being answered.
     looking: std.sync.Atomic<u64>
+    /// The film wanted now, 0 for none, what it is made of, and its newest frame.
+    film: std.sync.Atomic<u64>
+    films: std.sync.Channel<FilmAsk>
+    frame: std.sync.Mutex<Option<Frame>>
+    /// The last film that ended by itself, because its file is broken or cannot begin again.
+    film_over: std.sync.Atomic<u64>
     /// The small pictures that are wanted, and rings for those who make them.
     wall: std.sync.Mutex<Wall>
     rings: std.sync.Channel<bool>
@@ -251,6 +263,10 @@ pub fn Line.new(move bin: std.path.OsPath) -> Line needs { Sys, std.os.Libc } {
         quest: Newest.new()
         glance: std.sync.Atomic.new(0u64)
         looking: std.sync.Atomic.new(0u64)
+        film: std.sync.Atomic.new(0u64)
+        films: std.sync.Channel.unbounded<FilmAsk>()
+        frame: std.sync.Mutex.new<Option<Frame>>(.None)
+        film_over: std.sync.Atomic.new(0u64)
         wall: std.sync.Mutex.new(Wall {})
         rings: std.sync.Channel.unbounded<bool>()
         near: std.sync.Mutex.new(Vec.from_fn<Near>(PANES, { _i => Near {} }))
@@ -272,11 +288,13 @@ pub fn Line.hang_up(l: Line) {
     }
     l.glance.store(std.u64.MAX, .Relaxed)
     l.want([])
+    l.film.store(0u64, .SeqCst)
     for i in 0u64..l.hands.len() { l.hands[i].halt() }
     l.asks.close()
     l.rings.close()
     l.views.close()
     l.jobs.close()
+    l.films.close()
     for i in 0u64..l.finds.len() { l.finds[i].close() }
     l.bell.close()
     l.shutting_down.store(true, .SeqCst)
@@ -286,9 +304,11 @@ pub fn Line.hang_up(l: Line) {
 }
 
 pub fn Line.release(move l: Line) {
-    let Line { asks, views, tasks, jobs, shop, said, finds, near, nets, post, bell, connects, auth_replies, gio_handle, gvfs_shares, kept, pen, wall, rings, .. } = move l
+    let Line { asks, views, tasks, jobs, shop, said, finds, near, nets, post, bell, connects, auth_replies, gio_handle, gvfs_shares, kept, pen, wall, rings, films, frame, .. } = move l
     let _ = std.sync.Mutex.into_inner(move wall)
     std.sync.Channel.release(move rings)
+    std.sync.Channel.release(move films)
+    let _ = std.sync.Mutex.into_inner(move frame)
     let _ = std.sync.Mutex.into_inner(move kept)
     let _ = std.sync.Mutex.into_inner(move pen)
     let _ = std.sync.Mutex.into_inner(move shop)
@@ -308,19 +328,19 @@ pub fn Line.release(move l: Line) {
     for f in move finds { std.sync.Channel.release(move f) }
 }
 
-/// The watched folders that changed since last time, once each. -1 means some news was lost.
-pub fn Line.changed(l: Line) -> Vec<i32> needs { Sys } {
+/// The watched folders that changed since last time, once each. -1 means some news was lost. The
+/// events are read into `buf`, which the caller keeps from one turn to the next.
+pub fn Line.changed(l: Line, mut buf: [u8]) -> Vec<i32> needs { Sys } {
     let out: Vec<i32> = []
-    if l.notify < 0 { return out }
-    let buf = std.bytes.Bytes.zeroed(16_384u64)
+    if l.notify < 0 || buf.len == 0u64 { return out }
     while true {
-        let n = try { Sys.read(l.notify, mut buf.slice_mut(0u64, 16_384u64))?.to_u64() } catch { _ => 0u64 }
+        let n = try { Sys.read(l.notify, mut buf)?.to_u64() } catch { _ => 0u64 }
         // Each event is its watch, what happened, a cookie and the length of the name after it.
         let i: u64 = 0u64
         while i + 16u64 <= n {
-            let watch = std.bytes.load_u32_le(buf.view_of(), i).to_i32()
-            let what = std.bytes.load_u32_le(buf.view_of(), i + 4u64)
-            i += 16u64 + std.bytes.load_u32_le(buf.view_of(), i + 12u64).to_u64()
+            let watch = std.bytes.load_u32_le(buf, i).to_i32()
+            let what = std.bytes.load_u32_le(buf, i + 4u64)
+            i += 16u64 + std.bytes.load_u32_le(buf, i + 12u64).to_u64()
             // The system says goodbye to a watch we removed ourselves.
             if (what & 0x8000u32) == 0u32 && !out.contains(watch) { out.push(watch) }
         }
@@ -349,6 +369,7 @@ pub fn Line.ask(l: Line, move what: Ask) { let _ = if what is .View { .. } { l.v
 pub fn Line.look_away(l: Line) needs { std.sys.Clock } {
     l.glance.store(std.u64.MAX, .SeqCst)
     l.want([])
+    l.film.store(0u64, .SeqCst)
     let until = std.perf.now_ns() + 100u64 * MS
     while l.looking.load(.SeqCst) > 0u64 && std.perf.now_ns() < until { std.sys.Clock.sleep(std.time.millis(1)) }
 }
@@ -362,6 +383,11 @@ priv fn Line.take_first(l: Line, turn: u64) -> Vec<u32> {
 
 fn Line.say(l: Line, move what: Said) needs { Wake } {
     let _ = l.said.send(move what)
+    l.wake()
+}
+
+/// Tells the window that there is something new to see.
+fn Line.wake(l: Line) needs { Wake } {
     let host = l.host.load(.Acquire)
     if host != 0u64 && !l.woken.swap(true, .AcqRel) { let _ = Wake.post_event(host, WAKE_EVENT, 0u64, 0, 0) }
 }
@@ -375,6 +401,33 @@ pub fn reader(l: Line) needs { Sys, Wake, std.os.Libc, std.tasks.Tasks, std.sys.
 
 /// The same for what things look like. A large picture takes a while, and folders do not wait for it.
 pub fn viewer(l: Line) needs { Sys, Wake, std.os.Libc, std.tasks.Tasks, std.sys.Process } { attend(l, l.views) }
+
+/// Plays the film the card asks for, one at a time. A newer question leaves this one alone, and only
+/// its newest frame stays for the window.
+pub fn player(l: Line) needs { Sys, Wake, std.os.Libc, std.tasks.Tasks, std.sys.Process, std.sys.Clock } {
+    while true {
+        let ask = try { l.films.recv()? } catch { _ => return }
+        if ask.id != l.film.load(.Acquire) { continue }
+        // A moment, so that going fast from one video to another starts no program at all.
+        let until = std.perf.now_ns() + 150u64 * MS
+        while std.perf.now_ns() < until && ask.id == l.film.load(.Acquire) { std.sys.Clock.sleep(std.time.millis(5)) }
+        if ask.id != l.film.load(.Acquire) { continue }
+        // What is in a server would come through the net for nothing.
+        if far_net(ask.path, l.net_list()) is .Some(_) { continue }
+        // In this order, so that `look_away` never misses one that has just begun.
+        let _ = l.looking.fetch_add(1u64, .SeqCst)
+        // `play` asks whether it is wanted before it starts anything, so one stopped just now never begins.
+        play(ask.path.clone(), (ask.w, ask.h), PATIENCE, { => ask.id == l.film.load(.SeqCst) }, { move im =>
+            l.frame.with({ mut f => f = .Some(Frame { id: ask.id, image: move im }) })
+            l.wake()
+        })
+        let _ = l.looking.fetch_sub(1u64, .SeqCst)
+        if ask.id == l.film.load(.Acquire) {
+            l.film_over.store(ask.id, .Release)
+            l.wake()
+        }
+    }
+}
 
 priv fn attend(l: Line, asks: std.sync.Channel<Ask>) needs { Sys, Wake, std.os.Libc, std.tasks.Tasks, std.sys.Process } {
     while true {
@@ -484,21 +537,27 @@ fn Line.guard(l: Line, dir: std.os.DirFd, far: bool) -> Guard needs { Sys, std.o
     if nets.len() == 0u64 { held } else { Guard { nets, here: whereabouts(dir), ino: held.ino, disk: held.disk } }
 }
 
-/// Asks each server what the links of a folder that lead to it are.
-priv fn Line.ask_links(l: Line, turn: u64, path: std.path.OsPath, names: Listing) needs { Sys } {
-    let links = names.far_links()
+/// The links of a folder that lead to a server, grouped by that server, before the folder is given
+/// away. Each link is felt once, not once for every server.
+priv fn Line.link_groups(l: Line, path: std.path.OsPath, names: Listing) -> Vec<(std.bytes.Bytes, Vec<u32>, Vec<std.path.OsPath>)> needs { Sys } {
+    let groups: Vec<(std.bytes.Bytes, Vec<u32>, Vec<std.path.OsPath>)> = []
     let feeler = Feeler {}
-    for n in 0u64..names.guard.nets.len() {
-        let at: Vec<u32> = []
-        let paths: Vec<std.path.OsPath> = []
-        for i in links {
-            if feeler.feel(names.guard.here.view_of(), names.name(i.to_u64()), names.guard.nets) is .Some(r) && r.net == n {
-                at.push(i)
-                paths.push(path.join(names.name(i.to_u64())))
-            }
+    let links = names.far_links()
+    for i in links {
+        let .Some(r) = feeler.feel(names.guard.here.view_of(), names.name(i.to_u64()), names.guard.nets) else { continue }
+        let n = r.net
+        if n >= names.guard.nets.len() { continue }
+        let seen = false
+        for g in groups { if std.bytes.eq(g.0.view_of(), names.guard.nets[n].view_of()) { seen = true } }
+        if !seen { groups.push((names.guard.nets[n].clone(), [], [])) }
+        for k in 0u64..groups.len() {
+            if !std.bytes.eq(groups[k].0.view_of(), names.guard.nets[n].view_of()) { continue }
+            groups[k].1.push(i)
+            groups[k].2.push(path.join(names.name(i.to_u64())))
+            break
         }
-        if at.len() > 0u64 { l.write_to(names.guard.nets[n].view_of(), .Links { turn, at: move at, paths: move paths }) }
     }
+    groups
 }
 
 /// What changes in a folder: an entry made, removed, renamed, written or given other permissions,
@@ -540,19 +599,25 @@ priv fn read_folder(l: Line, turn: u64, path: std.path.OsPath, all: bool, far: b
     let code = try {
         let dir = std.os.DirFd.open_dir_bytes(path.view_of())?
         defer std.os.DirFd.close_quiet(move dir)
-        let list = read_names(dir, { => !l.turn.past(turn) })?
+        let batch: Option<Listing> = if far { read_smb(dir, { => !l.turn.past(turn) }) } else { .None }
+        let list = batch ?? read_names(dir, { => !l.turn.past(turn) })?
         entries = list.len()
         list.guard = l.guard(dir, far)
         let loose = !all && read_first(l, turn, mut list, dir)
         if loose || read_details(l, turn, began, mut list, dir, path, std.u64.MAX) {
-            let links: Option<Listing> = if list.guard.nets.len() > 0u64 && list.far_links().len() > 0u64 { .Some(list.clone()) } else { .None }
+            let groups = if list.guard.nets.len() > 0u64 && list.far_links().len() > 0u64 { l.link_groups(path, list) } else {
+                []
+            }
             let page = page_of_one(path, move list, began)
             if loose {
                 page.whole = false
                 page.asked = Vec.filled<bool>(page.list.len(), false)
             }
             l.say(.Folder { turn, page: move page, watch })
-            if links is .Some(names) { l.ask_links(turn, path, names) }
+            for g in move groups {
+                let (net, at, paths) = move g
+                l.write_to(net.view_of(), .Links { turn, at: move at, paths: move paths })
+            }
         } else { l.say(.Dropped { watch }) }
         0
     } catch { e => e.code }
@@ -610,7 +675,9 @@ priv fn read_details(l: Line, turn: u64, began: u64, mut list: Listing, dir: std
     let step = if n < STAT_PARALLEL_MIN { STEP_ALONE } else { STEP }
     let told = false
     let quick = true
-    let at: u64 = 0u64
+    // A complete SMB reply needs only sorting, with no intermediate copy for the window.
+    if l.turn.past(turn) { return false }
+    let at = if list.guard.far && all_known(list.meta) { n } else { 0u64 }
     while at < n && quick {
         if l.turn.past(turn) { return false }
         if !told && !path.is_empty() && std.perf.now_ns() - began > NAMES_AFTER {
