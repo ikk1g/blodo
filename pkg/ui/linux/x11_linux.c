@@ -2936,7 +2936,10 @@ static void x11_dnd_poll(LinuxShell *s, X11ClipState *cs) {
             s->xcb, xcb_query_pointer(s->xcb, s->xwin), NULL);
         if (qp) {
             bool down = (qp->mask & XCB_BUTTON_MASK_1) != 0u;
+            int16_t rx = qp->root_x, ry = qp->root_y;
             free(qp);
+            // The last look was not to be trusted, and a pointer that is still gives no other.
+            if (down && cs->dnd_seen_bad) x11_dnd_motion(s, cs, rx, ry, XCB_CURRENT_TIME, XCB_WINDOW_NONE, XCB_WINDOW_NONE);
             // Its release may be in the queue: only if it is not there by the next check is it lost.
             if (!down && cs->dnd_gone) { x11_dnd_cancel(s, cs); return; }
             cs->dnd_gone = !down;
