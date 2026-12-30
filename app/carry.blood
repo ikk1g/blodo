@@ -442,8 +442,8 @@ fn App.carry_where(mut a: App, x: f32, y: f32) -> CarryTo {
 /// from then on, until it ends.
 fn App.give_up(mut a: App) {
     a.carry = Carry {}
-    if a.drag_in is .Some(_) || a.lent_out { a.gave_up = true }
     a.unlend()
+    if a.drag_in is .Some(_) || a.lent_out { a.gave_up = true }
 }
 
 /// Takes back the files if the desktop has not been asked to take them out yet.

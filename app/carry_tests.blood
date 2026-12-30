@@ -893,7 +893,8 @@ test "a lend that waits goes with the drag, whatever ends it" {
         let (tx, ty) = carry_empty_win(a, true)
         carry_to(mut a, 2u64, tx, ty, ui.Mods {})
         if how == 0u64 { let _ = a.cross() } else { a.release(false, ui.Mods {}) }
-        assert !a.lent_out && !std.text.contains(wishes(mut a), "presta")
+        // The desktop never had it, so there is no end of it to wait for.
+        assert !a.lent_out && !a.gave_up && !std.text.contains(wishes(mut a), "presta")
     }
     // One the desktop has already is still its own when the button goes to it.
     let b = carry_room()

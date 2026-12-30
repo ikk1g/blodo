@@ -2641,6 +2641,7 @@ static void x11_dnd_finished(LinuxShell *s, X11ClipState *cs, const xcb_client_m
 }
 
 static void x11_dnd_release(LinuxShell *s, X11ClipState *cs, int16_t rx, int16_t ry, xcb_timestamp_t time) {
+    bool still = cs->dnd_root_x == rx && cs->dnd_root_y == ry;
     cs->dnd_root_x = rx;
     cs->dnd_root_y = ry;
     bool copy = x11_dnd_copy_held(s, cs);
@@ -2665,9 +2666,9 @@ static void x11_dnd_release(LinuxShell *s, X11ClipState *cs, int16_t rx, int16_t
         xcb_flush(s->xcb);
         return;
     }
-    if (cs->dnd_target != XCB_WINDOW_NONE && tgt != cs->dnd_target) {
-        // The drag was over one window and the release is over another, which came up since the
-        // last motion: where it is dropped is not what was seen, so nothing is moved.
+    if (cs->dnd_target != XCB_WINDOW_NONE ? tgt != cs->dnd_target : still && tgt != XCB_WINDOW_NONE) {
+        // The drag was over one window, or none, and the release is over another, which came up since
+        // the last motion: where it is dropped is not what was seen, so nothing is moved.
         x11_dnd_cancel(s, cs);
         return;
     }
