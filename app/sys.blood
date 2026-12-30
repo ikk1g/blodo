@@ -114,7 +114,8 @@ extern service Desktop {
     fn files_held() -> u32 = "blood_linux_files_held"
     /// The files another program copied, or 0.
     fn files_read(host: u64, mut out: [u8]) -> u64 = "blood_linux_files_read"
-    /// Files that go out with a drag of the mouse: their addresses, and their paths one a line.
+    /// Files that go out with a drag of the mouse: their addresses, and their paths one a line. 0 if
+    /// they stay in the window, 2 if the button is already up and there is no drag any more.
     fn drag_start(host: u64, list: [u8], plain: [u8]) -> u32 = "blood_linux_drag_start"
     /// What the drag over the window is doing, and the addresses of another program's.
     fn drag_state(host: u64, mut out: DragLook, mut uris: [u8]) -> u32 = "blood_linux_drag_state"

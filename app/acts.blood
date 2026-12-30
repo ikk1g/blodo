@@ -745,7 +745,7 @@ pub fn App.release(mut a: App, done: bool, mods: ui.Mods) {
     a.drag = .None
     // What was carried goes where it was taken to, unless the button did not come up on it.
     if a.carrying() {
-        if done { a.carry_release(mods.cmd) } else { a.unlend() }
+        if done && !a.lend_waits() { a.carry_release(mods.cmd) } else { a.unlend() }
         a.carry = Carry {}
         return
     }

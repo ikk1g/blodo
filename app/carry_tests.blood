@@ -941,3 +941,23 @@ test "an offer with no files marks nothing later either" {
     a.carry_follow()
     assert a.carry.to is .None && !a.carry_pane(true)
 }
+
+test "a drag let go before the desktop has it goes nowhere" {
+    // Nothing was marked yet, and another window may be over the place.
+    let a = carry_room()
+    a.lends_early = true
+    let y = carry_side_win(a, a.places.len())
+    carry_to(mut a, 2u64, 40.0, y, ui.Mods {})
+    a.drag_to(10.0 - a.list_x(), y - a.list_y(), ui.Mods {})
+    a.release(true, ui.Mods {})
+    assert wishes(mut a) == ""
+    assert !a.lent_out && !a.gave_up
+    // The same if the desktop says that the button was already up.
+    let b = carry_room()
+    b.lends_early = true
+    carry_to(mut b, 2u64, 40.0, y, ui.Mods {})
+    let _ = wishes(mut b)
+    b.lend_late()
+    b.release(true, ui.Mods {})
+    assert wishes(mut b) == "" && !b.lent_out
+}

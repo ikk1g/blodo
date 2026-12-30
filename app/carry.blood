@@ -259,6 +259,14 @@ pub fn App.keep_lent(mut a: App) {
     a.carry.stays = true
 }
 
+/// The button was already up when the desktop was asked: the drag is over, and nothing was marked
+/// where the pointer really is.
+pub fn App.lend_late(mut a: App) {
+    a.forget_lent()
+    a.gave_up = false
+    a.carry = Carry {}
+}
+
 /// Whether a point of the window is out of it, where a drag goes to the desktop.
 fn App.out_of_window(a: App, x: f32, y: f32) -> bool { x < 0.0 || y < 0.0 || x >= a.size.w || y >= a.size.h }
 
@@ -448,7 +456,13 @@ fn App.give_up(mut a: App) {
 
 /// Takes back the files if the desktop has not been asked to take them out yet.
 fn App.unlend(mut a: App) {
-    for w in a.wants { if w is .Lend { .. } { a.forget_lent(); return } }
+    if a.lend_waits() { a.forget_lent() }
+}
+
+/// Whether the desktop has still to be asked. Until it is, another window may be over the place.
+fn App.lend_waits(a: App) -> bool {
+    for w in a.wants { if w is .Lend { .. } { return true } }
+    false
 }
 
 /// Whether the folder can take what is carried: not one of them, nor inside one of them, nor the one

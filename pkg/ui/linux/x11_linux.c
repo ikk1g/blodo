@@ -234,7 +234,9 @@ typedef struct X11ClipState {
     xcb_timestamp_t   dnd_event_time;  // the last pointer event seen, for the selection
     uint64_t          dnd_drop_deadline_ns;
     uint64_t          dnd_check_ns;
-    uint64_t          dnd_position_ns;
+    xcb_window_t      dnd_seen;        // what was under the drag when it was last looked at in time
+    uint32_t          dnd_clock;       // this clock less the server's, in ms, with the least delay seen
+    uint32_t          dnd_clock_at;    // when that was, or 0
     uint8_t           dnd_ctrl_known;  // a Control key has been seen: dnd_ctrl_key is current
     uint8_t           dnd_ctrl_key;
     // Another program's drag over this window, or this one's own coming back.
@@ -270,6 +272,7 @@ static void x11_dnd_finished(LinuxShell *s, X11ClipState *cs, const xcb_client_m
 static void x11_dnd_motion(LinuxShell *s, X11ClipState *cs, int16_t rx, int16_t ry, xcb_timestamp_t time);
 static void x11_dnd_release(LinuxShell *s, X11ClipState *cs, int16_t rx, int16_t ry, xcb_timestamp_t time);
 static void x11_dnd_cancel(LinuxShell *s, X11ClipState *cs);
+static bool x11_dnd_late(X11ClipState *cs, xcb_timestamp_t time);
 
 // Whether the button still holds this window's own drag. Once it is up, what is left is between the
 // two programs, and the pointer and the keys are the window's again: a later click is only a click.
@@ -548,6 +551,7 @@ static void x11_clip_incr_next(LinuxShell *s, X11ClipState *cs, xcb_window_t win
         if (max > 0u && chunk > max) chunk = max;
         xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, win, prop, slot->type, 8u, (uint32_t)chunk, slot->data + slot->off);
         slot->off += chunk;
+        slot->start_ns = mono_ns();
         xcb_flush(s->xcb);
         return;
     }
@@ -1850,7 +1854,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
         } else if (type == XCB_MOTION_NOTIFY) {
             if (!s->ignores_mouse) {
                 const xcb_motion_notify_event_t *mn = (const xcb_motion_notify_event_t *)ev;
-                if (cs) cs->dnd_event_time = mn->time;
+                if (cs) { cs->dnd_event_time = mn->time; (void)x11_dnd_late(cs, mn->time); }
                 if (x11_dnd_held(cs)) {
                     cs->dnd_ctrl_known = 1u;
                     cs->dnd_ctrl_key = (mn->state & XCB_MOD_MASK_CONTROL) != 0u ? 1u : 0u;
@@ -1877,7 +1881,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
             if (!s->ignores_mouse) {
                 const xcb_button_press_event_t *bp = (const xcb_button_press_event_t *)ev;
                 uint32_t btn = 0u;
-                if (cs) cs->dnd_event_time = bp->time;
+                if (cs) { cs->dnd_event_time = bp->time; (void)x11_dnd_late(cs, bp->time); }
                 // A new press gives up a drop that the other program has not answered.
                 if (cs && cs->dnd_drop_waits && type == XCB_BUTTON_PRESS) x11_dnd_cancel(s, cs);
                 if (x11_dnd_held(cs) && bp->detail == 1u) {
@@ -2342,7 +2346,7 @@ UI_LINUX_INTERNAL uint64_t x11_clip_files_read(LinuxShell *s, uint8_t *out, uint
 
 #define X11_DND_MAX_TYPES     64u
 #define X11_DND_DROP_WAIT_NS  3000000000uLL
-#define X11_DND_STATUS_WAIT_NS 300000000uLL
+#define X11_DND_LATE_MS       250u
 #define X11_DND_REFUSE_NS     500000000uLL
 #define X11_DND_ASKS          8u
 #define X11_DND_CHECK_NS      250000000uLL
@@ -2500,7 +2504,6 @@ static void x11_dnd_send_position(LinuxShell *s, X11ClipState *cs, xcb_timestamp
     cs->dnd_sent = true;
     cs->dnd_status_wait = true;
     cs->dnd_pos_pending = false;
-    cs->dnd_position_ns = mono_ns();
 }
 
 static void x11_dnd_leave_target(LinuxShell *s, X11ClipState *cs) {
@@ -2547,7 +2550,6 @@ static void x11_dnd_finish_out(LinuxShell *s, X11ClipState *cs, uint8_t state) {
     cs->dnd_pos_pending = false;
     cs->dnd_dropped = false;
     cs->dnd_drop_deadline_ns = 0uLL;
-    cs->dnd_position_ns = 0uLL;
     if (cs->dnd_own) { cs->dnd_phase = DND_NONE; cs->dnd_own = 0u; }
     xcb_flush(s->xcb);
 }
@@ -2559,7 +2561,21 @@ static void x11_dnd_cancel(LinuxShell *s, X11ClipState *cs) {
     x11_dnd_finish_out(s, cs, 3u);
 }
 
+// Whether an event waited so long that the windows may not be where they were when it happened.
+// The least difference between the clocks is what an event takes; it is let grow a little with time,
+// as the server's clock may be another machine's.
+static bool x11_dnd_late(X11ClipState *cs, xcb_timestamp_t time) {
+    if (time == XCB_CURRENT_TIME) return false;
+    uint32_t now = (uint32_t)(mono_ns() / 1000000uLL);
+    uint32_t off = now - (uint32_t)time;
+    if (cs->dnd_clock_at != 0u) cs->dnd_clock += (now - cs->dnd_clock_at) / 5000u;
+    if (cs->dnd_clock_at == 0u || (int32_t)(off - cs->dnd_clock) < 0) cs->dnd_clock = off;
+    if (cs->dnd_clock_at == 0u || now - cs->dnd_clock_at >= 5000u) cs->dnd_clock_at = now ? now : 1u;
+    return off - cs->dnd_clock > X11_DND_LATE_MS;
+}
+
 static void x11_dnd_motion(LinuxShell *s, X11ClipState *cs, int16_t rx, int16_t ry, xcb_timestamp_t time) {
+    bool late = x11_dnd_late(cs, time);
     cs->dnd_root_x = rx;
     cs->dnd_root_y = ry;
     bool copy = x11_dnd_copy_held(s, cs);
@@ -2569,6 +2585,14 @@ static void x11_dnd_motion(LinuxShell *s, X11ClipState *cs, int16_t rx, int16_t 
     xcb_window_t deliver = XCB_WINDOW_NONE;
     xcb_window_t tgt = x11_dnd_find_target(s, cs, rx, ry, &self, &deliver, &ver);
     float wx = 0.0f, wy = 0.0f;
+    if (late) {
+        // It still counts if the button is down at that very point now, after the windows were read.
+        xcb_query_pointer_reply_t *qp = xcb_query_pointer_reply(
+            s->xcb, xcb_query_pointer(s->xcb, s->xroot), NULL);
+        late = !qp || (qp->mask & XCB_BUTTON_MASK_1) == 0u || qp->root_x != rx || qp->root_y != ry;
+        free(qp);
+    }
+    if (!late) cs->dnd_seen = self ? s->xwin : tgt;
     if (self) {
         x11_dnd_inside(s, rx, ry, &wx, &wy);
         if (cs->dnd_target != XCB_WINDOW_NONE) x11_dnd_leave_target(s, cs);
@@ -2625,6 +2649,7 @@ static void x11_dnd_status(LinuxShell *s, X11ClipState *cs, const xcb_client_mes
     if ((xcb_window_t)cm->data.data32[0] != cs->dnd_target) return;
     // One may come without a position: GTK refuses until it has read what is offered, then takes it.
     if (cs->dnd_dropped) return;
+    if (cs->dnd_drop_waits && mono_ns() >= cs->dnd_drop_deadline_ns) { x11_dnd_cancel(s, cs); return; }
     cs->dnd_status_wait = false;
     cs->dnd_target_ok = (cm->data.data32[1] & 1u) != 0u;
     if (cs->dnd_pos_pending) x11_dnd_send_position(s, cs, XCB_CURRENT_TIME);
@@ -2641,7 +2666,8 @@ static void x11_dnd_finished(LinuxShell *s, X11ClipState *cs, const xcb_client_m
 }
 
 static void x11_dnd_release(LinuxShell *s, X11ClipState *cs, int16_t rx, int16_t ry, xcb_timestamp_t time) {
-    bool still = cs->dnd_root_x == rx && cs->dnd_root_y == ry;
+    // At the same point, or looked at too late, only what was seen there is where it goes.
+    bool known = x11_dnd_late(cs, time) || (cs->dnd_root_x == rx && cs->dnd_root_y == ry);
     cs->dnd_root_x = rx;
     cs->dnd_root_y = ry;
     bool copy = x11_dnd_copy_held(s, cs);
@@ -2651,10 +2677,14 @@ static void x11_dnd_release(LinuxShell *s, X11ClipState *cs, int16_t rx, int16_t
     xcb_window_t deliver = XCB_WINDOW_NONE;
     xcb_window_t tgt = x11_dnd_find_target(s, cs, rx, ry, &self, &deliver, &ver);
     float wx = 0.0f, wy = 0.0f;
+    xcb_window_t place = self ? s->xwin : tgt;
+    if ((cs->dnd_target != XCB_WINDOW_NONE && tgt != cs->dnd_target) || (known && place != cs->dnd_seen)) {
+        // A window came up or went away since: where it is dropped is not what was seen, so nothing
+        // is moved.
+        x11_dnd_cancel(s, cs);
+        return;
+    }
     if (self) {
-        // This window's own files come back here, unless another program was the target until now:
-        // then it is only a change of stacking at the same place, and nothing is moved.
-        if (cs->dnd_target != XCB_WINDOW_NONE) { x11_dnd_cancel(s, cs); return; }
         x11_dnd_inside(s, rx, ry, &wx, &wy);
         xcb_ungrab_pointer(s->xcb, XCB_CURRENT_TIME);
         cs->dnd_phase = DND_DROPPED;
@@ -2664,12 +2694,6 @@ static void x11_dnd_release(LinuxShell *s, X11ClipState *cs, int16_t rx, int16_t
         cs->dnd_y = wy;
         cs->dnd_fresh = 0u;
         xcb_flush(s->xcb);
-        return;
-    }
-    if (cs->dnd_target != XCB_WINDOW_NONE ? tgt != cs->dnd_target : still && tgt != XCB_WINDOW_NONE) {
-        // The drag was over one window, or none, and the release is over another, which came up since
-        // the last motion: where it is dropped is not what was seen, so nothing is moved.
-        x11_dnd_cancel(s, cs);
         return;
     }
     if (cs->dnd_target == XCB_WINDOW_NONE && tgt != XCB_WINDOW_NONE) {
@@ -2725,10 +2749,8 @@ static void x11_dnd_poll(LinuxShell *s, X11ClipState *cs) {
         if (now >= cs->dnd_drop_deadline_ns) x11_dnd_cancel(s, cs);
         return;
     }
-    if (cs->dnd_status_wait && cs->dnd_position_ns != 0u
-        && now - cs->dnd_position_ns > X11_DND_STATUS_WAIT_NS) {
-        x11_dnd_send_position(s, cs, XCB_CURRENT_TIME);
-    }
+    // An answer that is late is waited for and not asked for again: with two questions out, the
+    // answer to the first would pass for one to the last.
     if (cs->dnd_own && cs->dnd_phase == DND_DROPPED) return;
     if (now >= cs->dnd_check_ns) {
         cs->dnd_check_ns = now + X11_DND_CHECK_NS;
@@ -2900,7 +2922,7 @@ UI_LINUX_INTERNAL uint32_t x11_clip_drag_start(
         s->xcb, xcb_query_pointer(s->xcb, s->xwin), NULL);
     bool held = qp0 && (qp0->mask & XCB_BUTTON_MASK_1) != 0u;
     free(qp0);
-    if (!held) return 0u;
+    if (!held) return 2u;
     uint8_t *l = malloc((size_t)list_len);
     uint8_t *p = plain && plain_len > 0u ? malloc((size_t)plain_len) : NULL;
     if (!l || (plain_len > 0u && !p)) { free(l); free(p); return 0u; }
@@ -2954,7 +2976,7 @@ UI_LINUX_INTERNAL uint32_t x11_clip_drag_start(
     cs->dnd_dropped = false;
     cs->dnd_sent = false;
     cs->dnd_drop_deadline_ns = 0uLL;
-    cs->dnd_position_ns = 0uLL;
+    cs->dnd_seen = s->xwin;
     cs->dnd_phase = DND_OVER;
     cs->dnd_own = 1u;
     cs->dnd_action = copy ? 1u : 2u;
@@ -2984,7 +3006,7 @@ UI_LINUX_INTERNAL uint32_t x11_clip_drag_start(
         cs->dnd_own = 0u;
         cs->dnd_phase = DND_NONE;
         xcb_flush(s->xcb);
-        return 0u;
+        return 2u;
     }
     x11_dnd_motion(s, cs, rx, ry, XCB_CURRENT_TIME);
     xcb_flush(s->xcb);

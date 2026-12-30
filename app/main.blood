@@ -278,7 +278,8 @@ priv fn carry_out(l: Line, sh: ui.Window, mut a: App) -> bool needs { ui.WindowH
                     // Only the addresses go out. Blodo never moves nor deletes what another
                     // program takes: that program does it from them.
                     let parcel = Parcel.of(paths, false)
-                    if Desktop.drag_start(sh.host_handle(), parcel.list.view_of(), parcel.plain.view_of()) == 0u32 { a.keep_lent() }
+                    let went = Desktop.drag_start(sh.host_handle(), parcel.list.view_of(), parcel.plain.view_of())
+                    if went == 0u32 { a.keep_lent() } else if went == 2u32 { a.lend_late() }
                 }
                 .Stop { id } => l.stop_job(id)
                 .First { turn, at } => l.first(turn, at)
