@@ -2,13 +2,23 @@
 namespace explorer
 
 pub const SPANISH: Texts = Texts {
-    point: ","
-    group: "."
-    group_from: 10_000u64
-    months: "ene feb mar abr may jun jul ago sep oct nov dic"
-    today: "hoy"
-    yesterday: "ayer"
+    numbers: NumberTexts {
+        byte: "B"
+        zero_is_one: false
+        point: ","
+        group: "."
+        group_from: 10_000u64
+        count: "{0} {1}"
+    }
+    dates: DateTexts {
+        months: "ene feb mar abr may jun jul ago sep oct nov dic"
+        today: "hoy"
+        yesterday: "ayer"
+        this_year: "{0} {1}"
+        other_year: "{0} {1} {2}"
+    }
 
+    key_ctrl: "ctrl"
     key_enter: "intro"
     key_shift: "mayús"
     key_space: "espacio"
@@ -268,6 +278,38 @@ pub const SPANISH: Texts = Texts {
         done_and: "deshecho: {0}"
         copy_left: "{0} ya no es la copia, así que se queda"
         copies_left: "{0} ya no son las copias, así que se quedan"
+    }
+    remote: RemoteTexts {
+        connect: "conectar a servidor…"
+        connect_hint: "smb://, sftp://, nfs://…"
+        unmount: "desmontar"
+        connecting: "conectando con {0}…"
+        connected: "conectado a {0}"
+        unmounting: "desmontando {0}…"
+        unmounted: "{0} desmontado"
+        cannot_connect: "no se pudo conectar con {0}: {1}"
+        cannot_unmount: "no se pudo desmontar {0}: {1}"
+        bad_scheme: "ese tipo de dirección de servidor no está soportado"
+        bad_host: "la dirección del servidor no es válida"
+        has_password: "no pongas la contraseña en la dirección"
+        bad_chars: "la dirección tiene caracteres no permitidos"
+        auth_required: "pide contraseña o confirmación; conéctalo una vez con gio mount en la terminal"
+        auth_failed: "falló la autenticación o se denegó el acceso"
+        unsupported: "este sistema no tiene soporte de gvfs para ese protocolo"
+        no_fuse: "gvfs-fuse no está activo, así que no se puede abrir como carpeta"
+        unreachable: "no se pudo alcanzar el servidor"
+        failed: "el sistema no pudo completarlo"
+    }
+    auth: AuthTexts {
+        title: "conectar con {0}"
+        verify: "verificar {0}"
+        domain: "dominio"
+        user: "usuario"
+        password: "contraseña"
+        anonymous: "anónimo"
+        remember: "recordar contraseña"
+        connect: "conectar"
+        too_long: "las credenciales son demasiado largas"
     }
     packed: "{0}: {1} en {2}{3}"
     pack_stopped: "parado: no se ha comprimido nada"

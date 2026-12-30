@@ -15,6 +15,15 @@ background, so you can keep moving around meanwhile.
 
 ## Performance
 
+On a [GVfs SMB share with 4,853 entries](https://github.com/sogik/blodo/pull/61),
+Blodo 0.2.0 read all sizes and dates in **298 ms**, down from **37.79 seconds** before
+the change. These are medians of three runs on a home network with the share already
+mounted. Connection time is excluded.
+
+### Earlier desktop benchmarks
+
+The charts and tables below predate 0.2.0.
+
 <picture>
   <source media="(max-width: 600px)" srcset="design/readme/performance-narrow.svg">
   <img src="design/readme/performance.svg" alt="Blodo against five other fast file managers. Start: 84 ms, the next one 132. A folder with 100,000 files: 93 ms, the next one 131. Processor time for it: 0.09 s, the next one 0.21. Memory with it: 37 MB, the next one 53." width="100%">
@@ -107,23 +116,25 @@ Where the speed comes from:
 - **Search as you type** in the folder, and in its subfolders with **Ctrl+F**.
 - **Quick Look** with **Space**: photographs, drawings, PDFs, videos, song covers, code,
   text, and what is inside a folder or an archive.
-- **Grid view** with thumbnails.
+- **Grid view** with thumbnails. Hold **Ctrl** and scroll to resize them.
+- **Connect to SMB, SFTP, NFS, WebDAV, and FTP servers** from the path bar.
 - **Bulk rename** with a live preview.
 - **Archives**: compresses to and extracts from ZIP, TAR, TAR.GZ, TAR.ZST, and TAR.XZ on
   its own.
 - **Undo** for copying, moving, renaming, and throwing away.
 - **Copy and paste to and from other programs**, such as Dolphin.
-- **Dark and light themes**, in English and Spanish. On Omarchy, the system theme takes the
-  colors of the desktop and follows them when they change.
+- **Ten languages**: English, Spanish, French, Portuguese, Italian, German, Japanese,
+  Simplified Chinese, Arabic, and Catalan. It starts in the one of the desktop.
+- **Dark and light themes**. On Omarchy, the system theme takes the colors of the desktop
+  and follows them when they change.
 - **Offline**: Blodo never connects to anything on its own.
 
 | Two panes | Quick Look | Bulk rename |
 |---|---|---|
 | ![Two panes, side by side](design/readme/panes.webp) | ![A photograph seen over the list](design/readme/look.webp) | ![Numbering photographs, with a preview of their names](design/readme/rename.webp) |
 
-**What it does not do yet:** dragging files, changing permissions, choosing which program
-opens a file, and connecting to servers. It does open network folders that are already
-mounted.
+**What it does not do yet:** dragging files, changing permissions, and choosing which
+program opens a file.
 
 ## Installation
 
@@ -158,6 +169,10 @@ Blodo starts in your home folder, or in the one you give it:
 ./Blodo-x86_64.AppImage ~/Downloads
 ```
 
+To open a server, press **Ctrl+L**, type an address such as `smb://nas.local/media`
+or `sftp://alice@server/home/alice`, and press **Enter**. Leave passwords out of
+the address. Remote connections need the corresponding GVfs backend on your desktop.
+
 **F1** shows all the shortcuts. The ones used most:
 
 | Keys | What they do |
@@ -186,6 +201,7 @@ Blodo starts in your home folder, or in the one you give it:
 | Ctrl+1…8, Ctrl+9 | Go to a tab, go to the last one |
 | Ctrl+Shift+T | Open the last closed tab again |
 | Ctrl+G | Grid or list (also **grid**, at the bottom) |
+| Ctrl+mouse wheel | Make grid thumbnails larger (up) or smaller (down) |
 | Ctrl+P, Tab | Open or close the second pane, go to the other one |
 | Shift+F5, Shift+F6 | Copy or move the selection to the other pane |
 | Space | Quick Look, when the filter is empty |
@@ -213,7 +229,8 @@ many there are. Names can be combined with filters:
 | `type:folder` | Folders only |
 | `type:file` | Everything but folders |
 
-They also work in Spanish, as in `tipo:carpeta`. With **Ctrl+F**, `trips ext:jpg` finds
+They also work in Spanish, French, Portuguese, Italian, German, and Catalan, as in `tipo:carpeta`,
+`type:dossier`, or `typ:ordner`. With **Ctrl+F**, `trips ext:jpg` finds
 `trips/beach.JPG` as well. To look for the filter itself, put a backslash before it:
 `\ext:pdf`.
 
@@ -261,7 +278,8 @@ a password are not supported.
 ### Settings
 
 **Ctrl+,** changes the theme, the language, where to start, whether one click opens, and
-hidden files. They are kept in `~/.config/explorer/settings.conf`.
+hidden files. They are kept in `~/.config/explorer/settings.conf`. Japanese, Chinese,
+and Arabic need a font of the system that has their letters, such as those of Noto.
 
 ## Building
 
