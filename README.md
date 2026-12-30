@@ -290,7 +290,7 @@ instead of moving, and only the addresses that are files are taken.
 ### The panel on the right
 
 **Ctrl+I** opens it, and so does its picture at the bottom. It follows the
-cursor: the name on top, what **Space** would show of it, and under it the size, the date, its
+cursor: the name on top, what **Space** would show of it (a video stays still), and under it the size, the date, its
 pages or how long it lasts, and the folder it is in. With nothing under the cursor it says
 where you are. It hides itself while there is no room for the list beside it, and comes back
 when there is. It never takes the keys: the list keeps them, and the wheel over it scrolls
