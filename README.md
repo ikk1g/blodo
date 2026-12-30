@@ -112,6 +112,8 @@ Where the speed comes from:
   it its size, its date, its pages or how long it lasts, and the folder it is in.
 - **Every panel made wider or narrower**, by its line: the side bar, the pane on the left, and
   the panel on the right.
+- **Dragging by the mouse** inside the window, from one pane to the other, onto a folder, or onto
+  the side bar, where **Ctrl** copies instead of moving.
 - **Bulk rename** with a live preview.
 - **Right click** makes a file or opens a terminal in the folder.
 - **Archives**: compresses to and extracts from ZIP, TAR, TAR.GZ, TAR.ZST, and TAR.XZ on
@@ -130,9 +132,9 @@ Where the speed comes from:
 |---|---|---|
 | ![Two panes, side by side](design/readme/panes.webp) | ![A photograph seen over the list](design/readme/look.webp) | ![Numbering photographs, with a preview of their names](design/readme/rename.webp) |
 
-**What it does not do yet:** dragging files, changing permissions, choosing which program
-opens a file, and connecting to servers. It does open network folders that are already
-mounted.
+**What it does not do yet:** dragging to or from other programs, changing permissions, choosing
+which program opens a file, and connecting to servers. It does open network folders that are
+already mounted.
 
 ## Installation
 
@@ -251,6 +253,20 @@ The line between the side bar and the lists, the one between the two panes, and 
 before the panel on the right can be dragged with the mouse, or moved 40 points at a time with
 **Ctrl+Shift+←** and **Ctrl+Shift+→**. A double click on one gives it back the width it had at
 first, and the widths are kept for next time.
+
+### Moving things with the mouse
+
+Press a file or a folder by its icon or its name, or a tile in the grid, and drag it. Over a folder
+of either pane it goes into that folder, over the rest of the other pane it goes into the folder
+that pane shows, and over the side bar it goes to that place, that disk, or the trash. **Ctrl**
+copies instead of moving, and what is about to happen is outlined and said by the pointer:
+`move 3 → Documents`.
+
+Pressing one of several files that are selected and dragging takes all of them with it; letting it
+go without dragging leaves that one selected. **Esc**, closing the pane, or going to another folder
+gives it up. Nothing is dropped on the folder the files are already in, on a folder inside one of
+them, or on a pane that is still being read. The wheel still scrolls the lists meanwhile. Dragging
+to or from other programs is not done yet.
 
 ### The panel on the right
 

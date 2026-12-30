@@ -369,7 +369,7 @@ priv fn mid(row: u64) -> f32 { row.to_f32() * ROW + ROW / 2.0 }
 /// Presses a row and lets it go, for the time number `clicks` in a row.
 priv fn click_on(mut a: App, row: u64, clicks: u32) {
     a.press(200.0, mid(row), .Left, clicks, ui.Mods {})
-    a.release(true)
+    a.release(true, ui.Mods {})
 }
 
 test "one click opens when it is let go, and a drag or a second one does not" {
@@ -381,21 +381,21 @@ test "one click opens when it is let go, and a drag or a second one does not" {
     a.wants.clear()
     a.press(200.0, mid(1u64), .Left, 1u32, ui.Mods {})
     assert wishes(mut a) == ""
-    a.release(true)
+    a.release(true, ui.Mods {})
     assert wishes(mut a) == "abre /casa/a.txt"
     // The second one of a double click.
     click_on(mut a, 1u64, 2u32)
     assert wishes(mut a) == ""
     // A drag selects, also when it comes back to where it started.
     a.press(200.0, mid(1u64), .Left, 1u32, ui.Mods {})
-    a.drag_to(100.0, mid(2u64))
-    a.drag_to(100.0, mid(1u64))
-    a.release(true)
+    a.drag_to(100.0, mid(2u64), ui.Mods {})
+    a.drag_to(100.0, mid(1u64), ui.Mods {})
+    a.release(true, ui.Mods {})
     assert wishes(mut a) == "" && screen(a) == "carpeta [a.txt] b.txt"
     // The pointer went to another window.
     a.press(200.0, mid(2u64), .Left, 1u32, ui.Mods {})
-    a.release(false)
-    a.release(true)
+    a.release(false, ui.Mods {})
+    a.release(true, ui.Mods {})
     assert wishes(mut a) == ""
     // This press is to be done with the name.
     a.pick_only(1u64)
@@ -405,7 +405,7 @@ test "one click opens when it is let go, and a drag or a second one does not" {
     assert a.mode is .Browse && wishes(mut a) == "" && screen(a) == "carpeta a.txt [b.txt]"
     // To select one by one there is still ctrl.
     a.press(200.0, mid(1u64), .Left, 1u32, ui.Mods { cmd: true })
-    a.release(true)
+    a.release(true, ui.Mods {})
     assert wishes(mut a) == "" && screen(a) == "carpeta [a.txt] [b.txt]"
     // The folder is being read since the press.
     click_on(mut a, 0u64, 1u32)
@@ -419,7 +419,7 @@ test "one click takes nothing out of the trash" {
     let _ = a.hear(.Folder { turn: a.pane.turn, page: Page { path: std.path.OsPath.new(), roots: [path("/casa/Trash/files")], list: page_of("/x", ["viejo"]).list, whole: true }, watch: -1 })
     a.wants.clear()
     a.press(200.0, 5.0, .Left, 1u32, ui.Mods {})
-    a.release(true)
+    a.release(true, ui.Mods {})
     assert screen(a) == "[viejo]" && wishes(mut a) == ""
     a.press(200.0, 5.0, .Left, 2u32, ui.Mods {})
     assert wishes(mut a) == "recupera /casa/Trash/files/viejo"

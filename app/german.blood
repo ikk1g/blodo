@@ -331,6 +331,8 @@ pub const GERMAN: Texts = Texts {
         new_tab: "neuer Tab"
         close_tab: "diesen Tab schließen"
         reopen_tab: "der zuletzt geschlossene Tab"
+        carry_move: "verschieben {0} → {1}"
+        carry_copy: "kopieren {0} → {1}"
     }
     packed: "{0}: {1} in {2}{3}"
     pack_stopped: "gestoppt: nichts wurde gepackt"

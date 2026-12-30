@@ -331,6 +331,8 @@ pub const FRENCH: Texts = Texts {
         new_tab: "nouvel onglet"
         close_tab: "fermer cet onglet"
         reopen_tab: "le dernier onglet fermé"
+        carry_move: "déplacer {0} → {1}"
+        carry_copy: "copier {0} → {1}"
     }
     packed: "{0}\u{A0}: {1} dans {2}{3}"
     pack_stopped: "arrêté\u{A0}: rien n’a été compressé"

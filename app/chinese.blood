@@ -331,6 +331,8 @@ pub const CHINESE: Texts = Texts {
         new_tab: "新建标签页"
         close_tab: "关闭此标签页"
         reopen_tab: "上一个关闭的标签页"
+        carry_move: "移动 {0} → {1}"
+        carry_copy: "复制 {0} → {1}"
     }
     packed: "{0}：{1} → {2}{3}"
     pack_stopped: "已停止：没有压缩任何内容"

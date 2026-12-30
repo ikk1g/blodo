@@ -280,12 +280,12 @@ test "the card goes as far as its end and no further" {
     // By its thumb, to the end and back.
     let .Some(t) = a.reel_thumb() else { assert false; return }
     a.press(0.0, t.y + 3.0, .Left, 1u32, PLAIN_KEYS)
-    a.drag_to(0.0, 9_999.0)
+    a.drag_to(0.0, 9_999.0, ui.Mods {})
     assert a.lens.reel == end
-    a.drag_to(0.0, -9_999.0)
+    a.drag_to(0.0, -9_999.0, ui.Mods {})
     assert a.lens.reel == 0.0
-    a.release(false)
-    a.drag_to(0.0, 300.0)
+    a.release(false, ui.Mods {})
+    a.drag_to(0.0, 300.0, ui.Mods {})
     assert a.lens.reel == 0.0
     // Another one starts at its beginning, and what fits does not move.
     a.key(.End, PLAIN_KEYS)

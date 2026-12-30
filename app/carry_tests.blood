@@ -1,0 +1,403 @@
+namespace explorer
+
+// The window: what is carried, and where it goes
+
+/// The window with `/casa` on the left, `/fuera` on the right, and the left one with the focus, as it
+/// is about to be pressed in. The side bar has a place, the trash, and a disk.
+priv fn carry_room() -> App {
+    let a = opened(["docs/", "fotos/", "nota"])
+    a.places = [
+        Place { what: .Documents, path: path("/casa/docs") },
+        Place { what: .Pictures, path: path("/casa/fotos") },
+    ]
+    a.drives = [Drive { path: path("/fuera"), used: 1_000u64, free: 1_000u64 }]
+    a.take(.Split)
+    answer(mut a, "/casa", ["docs/", "fotos/", "nota"], 1)
+    a.go(path("/fuera"))
+    answer(mut a, "/fuera", ["alfa/", "beta/", "gama/", "suelto"], 2)
+    let _ = wishes(mut a)
+    let _ = a.cross()
+    a.focus = .Keep
+    a
+}
+
+/// The same, with the pane on the other side showing the folder the one with the focus shows.
+priv fn carry_same_room() -> App {
+    let a = carry_room()
+    let stance = a.lean_over()
+    a.go(path("/casa"))
+    answer(mut a, "/casa", ["docs/", "fotos/", "nota"], 3)
+    a.sit_back(move stance)
+    let _ = wishes(mut a)
+    a
+}
+
+/// The same with so much in the folder on the left that the wheel moves it.
+priv fn carry_long_room() -> App {
+    let a = carry_room()
+    let names: Vec<str> = []
+    for i in 0u64..60u64 { names.push("g$i") }
+    a.go(path("/casa/grande"))
+    answer(mut a, "/casa/grande", names, 3)
+    let _ = wishes(mut a)
+    a
+}
+
+/// Where the middle of row `row` of the pane on some side is, in the window.
+priv fn carry_row_win(a: App, right: bool, row: u64) -> (f32, f32) {
+    let b = a.plan_in(right).at(row, 0.0)
+    let down = if a.settings.grid { 40.0 } else { ROW / 2.0 }
+    (a.pane_x(right) + b.x + 40.0, a.list_y() + b.y + down)
+}
+
+/// Where the middle of row `row` of the side bar is, in the window, as it is drawn now.
+priv fn carry_side_win(a: App, row: u64) -> f32 {
+    let (tops, _tall) = a.side_geometry()
+    let at = match a.mode { .Side { at } => at, _ => NONE }
+    let skip = if at == NONE { 0u64 } else { a.side_skip(tops, at) }
+    let push = if skip > 0u64 { tops[skip].0 } else { 0.0 }
+    let base = if a.two() { 0.0 } else { BAR }
+    base + SIDE_TOP + tops[row].0 - push + tops[row].1 / 2.0
+}
+
+/// The middle of the list of the pane on some side, where nothing is.
+priv fn carry_empty_win(a: App, right: bool) -> (f32, f32) {
+    (a.pane_x(right) + 100.0, a.list_y() + 300.0)
+}
+
+/// Presses row `row` of the pane with the focus and takes it to `x`, `y` of the window.
+priv fn carry_to(mut a: App, row: u64, x: f32, y: f32, mods: ui.Mods) {
+    let b = a.plan().at(row, a.pane.scroll)
+    a.press(20.0, b.y + ROW / 2.0, .Left, 1u32, ui.Mods {})
+    a.drag_to(x - a.list_x(), y - a.list_y(), mods)
+}
+
+test "the pointer takes a row by its icon or its name, and the rest still selects a range" {
+    let a = carry_room()
+    // Three points is a press that slipped, and nothing is taken.
+    let b = a.plan().at(2u64, 0.0)
+    a.press(20.0, b.y + ROW / 2.0, .Left, 1u32, PLAIN_KEYS)
+    assert a.holds() && !a.carrying()
+    a.drag_to(23.0, b.y + ROW / 2.0, ui.Mods {})
+    assert !a.carrying() && a.drag is .None
+    // Six are a drag, and what was pressed goes with it.
+    a.drag_to(26.0, b.y + ROW / 2.0, ui.Mods {})
+    assert a.carrying() && a.carry.paths.len() == 1u64
+
+    // The empty part of a row, right of the name, keeps selecting a range.
+    let c = carry_room()
+    let top = c.plan().at(0u64, 0.0)
+    let last = c.plan().at(2u64, 0.0)
+    c.press(300.0, top.y + ROW / 2.0, .Left, 1u32, PLAIN_KEYS)
+    assert c.drag is .Rows && !c.holds()
+    c.drag_to(300.0, last.y + ROW / 2.0, ui.Mods {})
+    assert c.pane.count == 3u64 && c.pane.cursor == 2u64 && !c.carrying()
+}
+
+test "from one pane to the folder the other one shows, moving, or copying with ctrl" {
+    let a = carry_room()
+    let (tx, ty) = carry_empty_win(a, true)
+    carry_to(mut a, 2u64, tx, ty, ui.Mods {})
+    assert a.carrying() && a.carry_pane(true) && a.carry_row(true) == NONE
+    assert a.carry_text() == "mover nota → fuera"
+    assert a.right == false
+    a.release(true, ui.Mods {})
+    assert wishes(mut a) == "mueve /casa/nota a /fuera"
+    assert !a.holds() && a.right == false
+
+    // With ctrl held when it is let go, it is a copy.
+    let b = carry_room()
+    carry_to(mut b, 2u64, tx, ty, ui.Mods { cmd: true })
+    assert b.carry_text() == "copiar nota → fuera"
+    b.release(true, ui.Mods { cmd: true })
+    assert wishes(mut b) == "copia /casa/nota a /fuera"
+
+    // Ctrl changing with no movement is settled by the button coming up.
+    let c = carry_room()
+    carry_to(mut c, 2u64, tx, ty, ui.Mods {})
+    assert c.carry_text() == "mover nota → fuera"
+    c.release(true, ui.Mods { cmd: true })
+    assert wishes(mut c) == "copia /casa/nota a /fuera"
+}
+
+test "a folder row of either pane takes it" {
+    let a = carry_room()
+    // `alfa` in the other pane.
+    let (x, y) = carry_row_win(a, true, 0u64)
+    carry_to(mut a, 2u64, x, y, ui.Mods {})
+    assert a.carry_row(true) == 0u64 && a.carry_text() == "mover nota → alfa"
+    a.release(true, ui.Mods {})
+    assert wishes(mut a) == "mueve /casa/nota a /fuera/alfa"
+
+    // `fotos` in the same one, which takes it too.
+    let b = carry_room()
+    let (x, y) = carry_row_win(b, false, 1u64)
+    carry_to(mut b, 2u64, x, y, ui.Mods {})
+    assert b.carry_row(false) == 1u64 && !b.carry_pane(false)
+    assert b.carry_text() == "mover nota → fotos"
+    b.release(true, ui.Mods {})
+    assert wishes(mut b) == "mueve /casa/nota a /casa/fotos"
+}
+
+test "what cannot take it has no target" {
+    let a = carry_room()
+    // A file of the other pane is nothing to drop it on, so it is the folder it shows.
+    let (x, y) = carry_row_win(a, true, 3u64)
+    let over_file = carry_room()
+    let _ = wishes(mut over_file)
+    over_file.pick_only(2u64)
+    carry_to(mut over_file, 2u64, x, y, ui.Mods {})
+    assert over_file.carry_pane(true)
+
+    // The folder they are already in, which is the one the other pane shows.
+    let b = carry_same_room()
+    let (x, y) = carry_empty_win(b, true)
+    carry_to(mut b, 2u64, x, y, ui.Mods {})
+    assert b.carrying() && b.carry.to is .None
+
+    // One that is on its way somewhere else asks for nothing.
+    let c = carry_room()
+    let stance = c.lean_over()
+    c.go(path("/casa/docs"))
+    c.sit_back(move stance)
+    carry_to(mut c, 2u64, x, y, ui.Mods {})
+    assert c.carry.to is .None
+}
+
+test "a folder is not put inside itself, nor into the folder it is in" {
+    let a = carry_room()
+    a.carry = Carry { paths: [path("/casa/docs")], from: path("/casa"), right: false, going: true }
+    assert !a.carry_ok(path("/casa/docs"))
+    assert !a.carry_ok(path("/casa/docs/adentro"))
+    assert !a.carry_ok(path("/casa"))
+    assert !a.carry_ok(std.path.OsPath.new())
+    assert a.carry_ok(path("/casa/fotos")) && a.carry_ok(path("/fuera"))
+    // Two of them, one of which is inside the other.
+    a.carry.paths.push(path("/casa/docs/adentro/foto"))
+    assert !a.carry_ok(path("/casa/docs"))
+}
+
+test "the side bar takes it into a place, a disk, or the trash" {
+    let a = carry_room()
+    // A place.
+    let y = carry_side_win(a, 0u64)
+    carry_to(mut a, 2u64, 10.0, y, ui.Mods {})
+    assert a.carry_side() == 0u64 && a.carry_text() == "mover nota → docs"
+    a.release(true, ui.Mods {})
+    assert wishes(mut a) == "mueve /casa/nota a /casa/docs"
+
+    // A disk. The trash is between the places and them.
+    let b = carry_room()
+    let disk = b.side_rows().len() - 1u64
+    let y = carry_side_win(b, disk)
+    carry_to(mut b, 2u64, 10.0, y, ui.Mods {})
+    assert b.carry_side() == disk && b.carry_text() == "mover nota → fuera"
+    b.release(true, ui.Mods {})
+    assert wishes(mut b) == "mueve /casa/nota a /fuera"
+
+    // The trash, which is what the delete key does.
+    let c = carry_room()
+    let bin = c.places.len()
+    let y = carry_side_win(c, bin)
+    carry_to(mut c, 2u64, 10.0, y, ui.Mods {})
+    assert c.carry_side() == bin && c.carry_text() == "mover nota → papelera"
+    c.release(true, ui.Mods {})
+    assert wishes(mut c) == "tira /casa/nota"
+}
+
+test "the side bar scrolled is hit where its rows are drawn" {
+    let a = carry_room()
+    let _ = a.resize(ui.Size { w: 1_180.0, h: 500.0 })
+    let more: Vec<Place> = []
+    for i in 0u64..6u64 { more.push(Place { what: .Favourite, path: path("/casa/otra$i") }) }
+    a.places = more
+    let many: Vec<Drive> = []
+    for i in 0u64..4u64 { many.push(Drive { path: path("/disco$i"), used: 1u64, free: 1u64 }) }
+    a.drives = many
+    let rows = a.side_rows()
+    // The keyboard on the last one leaves the first out, and the rows move up with it.
+    a.mode = .Side { at: rows.len() - 1u64 }
+    let (tops, _tall) = a.side_geometry()
+    let skip = a.side_skip(tops, rows.len() - 1u64)
+    assert skip > 0u64
+    // Those left out do not show, and the rest are hit where they are drawn.
+    for i in 0u64..skip { assert a.side_row_at(carry_side_win(a, i)) != i }
+    for i in skip..rows.len() { assert a.side_row_at(carry_side_win(a, i)) == i }
+}
+
+test "one of several that is pressed goes with the rest, and is left alone without a drag" {
+    let a = carry_room()
+    a.press(20.0, carry_row_win(a, false, 1u64).1 - a.list_y(), .Left, 1u32, ui.Mods {})
+    a.press(20.0, carry_row_win(a, false, 2u64).1 - a.list_y(), .Left, 1u32, ui.Mods { cmd: true })
+    assert a.pane.count == 2u64 && a.pane.cursor == 2u64
+    let _ = wishes(mut a)
+    // Pressing one of them keeps both, and both are carried.
+    let (tx, ty) = carry_empty_win(a, true)
+    carry_to(mut a, 2u64, tx, ty, ui.Mods {})
+    assert a.pane.count == 2u64 && a.carrying() && a.carry.paths.len() == 2u64
+    assert a.carry_text() == "mover 2 elementos → fuera"
+    a.release(true, ui.Mods {})
+    assert wishes(mut a) == "mueve /casa/fotos+/casa/nota a /fuera"
+
+    // With the button up and no drag, it is the only one selected.
+    let b = carry_room()
+    b.press(20.0, carry_row_win(b, false, 1u64).1 - b.list_y(), .Left, 1u32, ui.Mods {})
+    b.press(20.0, carry_row_win(b, false, 2u64).1 - b.list_y(), .Left, 1u32, ui.Mods { cmd: true })
+    b.press(20.0, carry_row_win(b, false, 2u64).1 - b.list_y(), .Left, 1u32, ui.Mods {})
+    assert b.pane.count == 2u64
+    b.release(true, ui.Mods {})
+    assert b.pane.count == 1u64 && b.pane.cursor == 2u64 && screen(b) == "docs fotos [nota]"
+    assert !b.holds()
+}
+
+test "escape lets it go, and the button then does nothing" {
+    let a = carry_room()
+    let (tx, ty) = carry_empty_win(a, true)
+    carry_to(mut a, 2u64, tx, ty, ui.Mods {})
+    assert a.carrying()
+    a.cancel()
+    assert !a.holds() && !a.carrying()
+    a.release(true, ui.Mods {})
+    assert wishes(mut a) == "" && screen(a) == "docs fotos [nota]"
+
+    // Escape before it moves gives it up too, and moving later does not take it.
+    let d = carry_room()
+    let top = d.plan().at(2u64, 0.0)
+    d.press(20.0, top.y + ROW / 2.0, .Left, 1u32, ui.Mods {})
+    assert d.holds()
+    d.cancel()
+    assert !d.holds()
+    d.drag_to(300.0, top.y + 200.0, ui.Mods {})
+    assert !d.carrying()
+    d.release(true, ui.Mods {})
+    assert wishes(mut d) == "" && screen(d) == "docs fotos [nota]"
+
+    // The pointer taken away is the same.
+    let b = carry_room()
+    carry_to(mut b, 2u64, tx, ty, ui.Mods {})
+    b.release(false, ui.Mods {})
+    assert !b.holds() && wishes(mut b) == ""
+
+    // Going to another folder lets it go too.
+    let c = carry_room()
+    carry_to(mut c, 2u64, tx, ty, ui.Mods {})
+    c.go(path("/casa/fotos"))
+    assert !c.holds()
+    let said = wishes(mut c)
+    assert said == "lee /casa/fotos"
+}
+
+test "the pane without the focus takes it in the same press" {
+    let a = carry_room()
+    let _ = a.cross()
+    assert a.right
+    // The press comes from the left one, which gives it the focus as it takes the row.
+    let b = a.plan_in(false).at(2u64, 0.0)
+    a.take(.At { right: false, msg: .Press { x: 20.0, y: b.y + ROW / 2.0, button: .Left, clicks: 1u32, mods: ui.Mods {} } })
+    assert !a.right && a.holds()
+    let (tx, ty) = carry_empty_win(a, true)
+    a.take(.DragTo { x: tx - a.list_x(), y: ty - a.list_y() })
+    assert a.carrying() && a.carry_pane(true)
+    a.take(.Release { done: true })
+    assert wishes(mut a) == "mueve /casa/nota a /fuera"
+}
+
+test "the same the other way round, from the right one to the left" {
+    let a = carry_room()
+    let _ = a.cross()
+    let b = a.plan().at(0u64, 0.0)
+    // `alfa` of `/fuera` goes into `docs` of the other one.
+    a.press(20.0, b.y + ROW / 2.0, .Left, 1u32, ui.Mods {})
+    let _ = wishes(mut a)
+    let (x, y) = carry_row_win(a, false, 0u64)
+    a.drag_to(x - a.list_x(), y - a.list_y(), ui.Mods {})
+    assert a.carry.to is .Into { right: false, row: 0u64 }
+    assert a.carry_text() == "mover alfa → docs"
+    a.release(true, ui.Mods {})
+    assert wishes(mut a) == "mueve /fuera/alfa a /casa/docs"
+}
+
+test "the label says only what it carries when there is no target" {
+    let a = carry_room()
+    let b = a.plan().at(2u64, 0.0)
+    a.press(20.0, b.y + ROW / 2.0, .Left, 1u32, ui.Mods {})
+    a.drag_to(30.0, b.y + 120.0, ui.Mods {})
+    assert a.carrying() && a.carry.to is .None
+    assert a.carry_text() == "nota"
+    // Several of them say how many.
+    let c = carry_room()
+    c.press(20.0, carry_row_win(c, false, 1u64).1 - c.list_y(), .Left, 1u32, ui.Mods {})
+    c.press(20.0, carry_row_win(c, false, 2u64).1 - c.list_y(), .Left, 1u32, ui.Mods { cmd: true })
+    let _ = wishes(mut c)
+    let top = c.plan().at(2u64, 0.0)
+    c.press(20.0, top.y + ROW / 2.0, .Left, 1u32, ui.Mods {})
+    c.drag_to(30.0, top.y + 120.0, ui.Mods {})
+    assert c.carry_text() == "2 elementos"
+}
+
+test "nothing is taken from the trash, nor from a pane with nothing in it yet" {
+    let a = carry_room()
+    a.pane.page.path = std.path.OsPath.new()
+    let b = a.plan().at(2u64, 0.0)
+    a.press(20.0, b.y + ROW / 2.0, .Left, 1u32, ui.Mods {})
+    assert !a.holds() && !a.carrying()
+    // And it lies where the pointer left it.
+    a.drag_to(30.0, 400.0, ui.Mods {})
+    assert !a.carrying() && a.carry.to is .None
+}
+
+test "the wheel over either one while it is carried still scrolls, and keeps it" {
+    let a = carry_long_room()
+    assert a.furthest() > 0.0
+    let b = a.plan().at(2u64, 0.0)
+    a.press(20.0, b.y + ROW / 2.0, .Left, 1u32, ui.Mods {})
+    let (tx, ty) = carry_empty_win(a, true)
+    a.drag_to(tx - a.list_x(), ty - a.list_y(), ui.Mods {})
+    assert a.carrying()
+    // The wheel over the one it was taken from.
+    a.take(.Wheel { dy: 4.0, precise: false })
+    assert a.pane.goal > 0.0 && a.carrying()
+    // And over the other one, which is not the one with the focus.
+    a.take(.At { right: true, msg: .Wheel { dy: 4.0, precise: false } })
+    assert a.carrying() && a.carry_pane(true)
+}
+
+test "a list that moves under a still pointer changes what takes it" {
+    let a = carry_long_room()
+    let names: Vec<str> = []
+    for i in 0u64..60u64 { names.push("${if i < 10u64 { "0" } else { "" }}$i/") }
+    let stance = a.lean_over()
+    a.go(path("/fuera"))
+    answer(mut a, "/fuera", names, 9)
+    a.sit_back(move stance)
+    let _ = wishes(mut a)
+    let (x, y) = carry_row_win(a, true, 1u64)
+    let row = a.pane.rows.len() - 1u64
+    a.pane.scroll = a.furthest()
+    a.pane.goal = a.pane.scroll
+    carry_to(mut a, row, x, y, ui.Mods {})
+    assert a.carry_row(true) == 1u64
+    a.take(.At { right: true, msg: .Wheel { dy: ROW * 2.0, precise: true } })
+    assert a.carry_row(true) == 3u64 && a.carry.into == path("/fuera/03")
+    // One notch gets there little by little, and it follows.
+    a.take(.At { right: true, msg: .Wheel { dy: 15.0, precise: false } })
+    let _ = a.tick(10_000_000_000u64)
+    assert a.carry_row(true) == 5u64 && a.carry.into == path("/fuera/05")
+}
+
+test "the grid takes a tile, and a folder among them takes it too" {
+    let a = carry_room()
+    a.show_as(true)
+    assert a.settings.grid
+    let _ = wishes(mut a)
+    let p = a.plan()
+    let b = p.at(2u64, 0.0)
+    a.press(b.x + 40.0, b.y + 40.0, .Left, 1u32, ui.Mods {})
+    assert a.holds() && !a.carrying()
+    // The tile of `alfa` of the other pane takes it.
+    let (x, y) = carry_row_win(a, true, 0u64)
+    a.drag_to(x - a.list_x(), y - a.list_y(), ui.Mods {})
+    assert a.carrying() && a.carry_row(true) == 0u64
+    a.release(true, ui.Mods {})
+    assert wishes(mut a) == "mueve /casa/nota a /fuera/alfa"
+}

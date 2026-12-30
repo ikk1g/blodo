@@ -403,6 +403,11 @@ pub fn App.cancel(mut a: App) {
         a.auth_cancel()
         return
     }
+    // What the button took is let go, and nothing happens when it comes up or if it moves later.
+    if a.holds() {
+        a.carry = Carry {}
+        return
+    }
     a.focus = .List
     if !(a.mode is .Browse) {
         a.mode = .Browse
@@ -655,12 +660,13 @@ pub fn App.press(mut a: App, x: f32, y: f32, button: ui.Button, clicks: u32, mod
         a.focus = .Over
         if a.reel_thumb() is .Some(t) {
             a.drag = .Reel { grip: t.grip(y) }
-            a.drag_to(x, y)
+            a.drag_to(x, y, ui.Mods {})
         }
         return
     }
     a.focus = .List
     a.tap = NONE
+    a.carry = Carry {}
     if a.mode is .Menu { .. } {
         a.mode = .Browse
         if button is .Left { return }
@@ -671,7 +677,7 @@ pub fn App.press(mut a: App, x: f32, y: f32, button: ui.Button, clicks: u32, mod
     if !(a.pane.trip is .None) { return }
     if button is .Left && x > a.list_w() - THUMB_ROOM && a.thumb() is .Some(t) {
         a.drag = .Thumb { grip: t.grip(y) }
-        a.drag_to(x, y)
+        a.drag_to(x, y, ui.Mods {})
         return
     }
     let row = a.row_at(x, y)
@@ -687,12 +693,24 @@ pub fn App.press(mut a: App, x: f32, y: f32, button: ui.Button, clicks: u32, mod
             else if clicks >= 2u32 && a.pane.cursor == row && a.pane.picked[e] {
                 // A third press is not a second double click.
                 if clicks == 2u32 && !single { a.open_picked() }
+            } else if a.takes_hold(x, row) {
+                // The icon, the name or a tile takes what is selected with it. One of several that
+                // was pressed is left alone until the button goes up: all of them are carried.
+                if a.pane.picked[e] && a.pane.count > 1u64 {
+                    a.pane.cursor = row
+                    a.pane.anchor = row
+                } else {
+                    a.pick_only(row)
+                }
+                a.peek(e, true)
+                a.take_hold(x, y, row)
+                // Who clicks twice out of habit does not go two folders in, and who clicks elsewhere to
+                // be done with a name does not want what is there.
+                if single && clicks < 2u32 && !naming { a.tap = row }
             } else {
                 a.pick_only(row)
                 a.peek(e, true)
                 a.drag = .Rows
-                // Who clicks twice out of habit does not go two folders in, and who clicks elsewhere to be
-                // done with a name does not want what is there.
                 if single && clicks < 2u32 && !naming { a.tap = row }
             }
         }
@@ -706,14 +724,29 @@ pub fn App.press(mut a: App, x: f32, y: f32, button: ui.Button, clicks: u32, mod
 }
 
 /// The button goes up. If one click opens, this is when, and only if nothing was dragged.
-pub fn App.release(mut a: App, done: bool) {
+pub fn App.release(mut a: App, done: bool, mods: ui.Mods) {
     let row = a.tap
     a.tap = NONE
     a.drag = .None
+    // What was carried goes where it was taken to, unless the button did not come up on it.
+    if a.carrying() {
+        if done { a.carry_release(mods.cmd) }
+        a.carry = Carry {}
+        return
+    }
+    let only = a.carry.only
+    a.carry = Carry {}
+    // One of several that was pressed and not dragged is then left on its own.
+    if done && only != NONE && only < a.pane.rows.len() { a.pick_only(only) }
     if done && row != NONE && row == a.pane.cursor && a.pane.count == 1u64 { a.open_picked() }
 }
 
-pub fn App.drag_to(mut a: App, x: f32, y: f32) {
+pub fn App.drag_to(mut a: App, x: f32, y: f32, mods: ui.Mods) {
+    // What the button took goes with the pointer once it has gone far enough.
+    if a.holds() {
+        a.carry_to(x, y, mods)
+        return
+    }
     match a.drag {
         .None => ()
         .Rows => {
@@ -769,6 +802,7 @@ pub fn App.wheel(mut a: App, dy: f32, precise: bool) {
         a.pane.goal = (a.pane.goal + dy.to_f64() * 4.0).round()
     }
     a.clamp()
+    a.carry_follow()
 }
 
 pub struct Thumb { y: f32, h: f32 }

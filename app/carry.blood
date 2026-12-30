@@ -1,0 +1,286 @@
+/// Carrying what is selected with the mouse: from one pane to the other, onto a folder of the same
+/// pane, or onto a row of the side bar. Only inside the window; nothing goes to another program.
+namespace explorer
+
+/// How far the pointer goes with the button held before what is under it is picked up.
+pub const CARRY_FROM: f32 = 5.0
+
+/// Where what is carried would go.
+@derive(Copy, Eq, Show)
+pub enum CarryTo {
+    None
+    /// A folder of one of the panes. `row` is the row of that folder, or `NONE` for the folder the
+    /// pane shows.
+    Into { right: bool, row: u64 }
+    /// A row of the side bar. The trash is one of them.
+    Side { row: u64 }
+}
+
+/// What was taken by the button, and where it is going. `Drag` says what the pointer is doing, and is
+/// copied about; the paths are kept here, where nothing copies them by halves.
+pub struct Carry {
+    /// Every path that goes with it, as they were when it was taken.
+    paths: Vec<std.path.OsPath> = []
+    /// The folder they were in.
+    from: std.path.OsPath = std.path.OsPath.new()
+    /// Which pane they were in.
+    right: bool = false
+    /// Where the button went down, in the window.
+    down_x: f32 = 0.0
+    down_y: f32 = 0.0
+    /// Where the pointer is now, in the window.
+    at_x: f32 = 0.0
+    at_y: f32 = 0.0
+    /// The row that was pressed out of several that were selected. It is left alone, and becomes the
+    /// only one selected if the button goes up without a drag.
+    only: u64 = NONE
+    /// Whether the pointer has gone far enough for it to be a drag.
+    going: bool = false
+    /// Where it would go, and the folder that is, empty for nowhere and for the trash.
+    to: CarryTo = .None
+    into: std.path.OsPath = std.path.OsPath.new()
+    /// Whether it would copy instead of move.
+    copy: bool = false
+}
+
+/// Whether something is being carried.
+pub fn App.carrying(a: App) -> bool { a.carry.going }
+
+/// Whether the button is down on something that would be carried if it moved.
+pub fn App.holds(a: App) -> bool { a.carry.paths.len() > 0u64 }
+
+/// Whether a press at `x` of the row takes it to be carried: on its icon, on its name, or anywhere on
+/// a tile. The empty part of a row keeps selecting a range, as it always did.
+pub fn App.takes_hold(a: App, x: f32, row: u64) -> bool {
+    // Nothing is taken out of the trash, which puts things back.
+    if row == NONE || a.in_bin() { return false }
+    if a.settings.grid { return true }
+    let c = columns(a.pane_w(a.right) - EDGE)
+    let e = a.entry_at(row)
+    if e == NONE { return false }
+    let whole = a.pane.page.list.name(e)
+    let name = if a.pane.finds() { last_part(whole) } else { whole }
+    let room = (c.name_w / ADVANCE).to_u64()
+    let end = c.name + std.num.min(letters(line_of(name)), room).to_f32() * ADVANCE + 6.0
+    x < end
+}
+
+/// The button went down on the row and what is selected goes with it. Their paths are kept now, so
+/// that a folder read again half way cannot make it carry something else.
+pub fn App.take_hold(mut a: App, x: f32, y: f32, row: u64) {
+    let wx = a.list_x() + x
+    let wy = a.list_y() + y
+    let paths = a.pick_paths()
+    if paths.len() == 0u64 || a.in_bin() { return }
+    a.carry = Carry {
+        paths
+        from: a.pane.page.path.clone()
+        right: a.right
+        down_x: wx
+        down_y: wy
+        at_x: wx
+        at_y: wy
+        only: row
+    }
+}
+
+/// The pointer moved while the button is held, at `x`, `y` of the list it was pressed in.
+pub fn App.carry_to(mut a: App, x: f32, y: f32, mods: ui.Mods) {
+    if a.carry.paths.len() == 0u64 { return }
+    let wx = a.list_x() + x
+    let wy = a.list_y() + y
+    let dx = wx - a.carry.down_x
+    let dy = wy - a.carry.down_y
+    if !a.carry.going && dx * dx + dy * dy > CARRY_FROM * CARRY_FROM {
+        a.carry.going = true
+        // One that is dragged does not open when the button comes up.
+        a.tap = NONE
+    }
+    if !a.carry.going { return }
+    a.carry.at_x = wx
+    a.carry.at_y = wy
+    a.carry.copy = mods.cmd
+    a.carry.to = a.carry_where(wx, wy)
+}
+
+/// The lists may have moved under a pointer that stays still: it goes to what is under it now.
+pub fn App.carry_follow(mut a: App) {
+    if !a.carry.going { return }
+    let (x, y) = (a.carry.at_x, a.carry.at_y)
+    a.carry.to = a.carry_where(x, y)
+}
+
+/// What would happen if it were let go now, in a few words, or only what it carries.
+pub fn App.carry_text(a: App) -> str {
+    let n = a.carry.paths.len()
+    let what = if n == 1u64 { a.folder_name(a.carry.paths[0u64]) } else { a.t.count_of(n, a.t.item) }
+    if a.carry.to is .None { return what }
+    let into = a.folder_name(a.carry.into)
+    fill(if a.carry.copy { a.t.chrome.carry_copy } else { a.t.chrome.carry_move }, [what, into])
+}
+
+/// The row of the pane on some side that would take it, or `NONE`.
+pub fn App.carry_row(a: App, right: bool) -> u64 {
+    if !a.carry.going { return NONE }
+    match a.carry.to {
+        .Into { right: side, row } => if side == right { row } else { NONE }
+        _ => NONE,
+    }
+}
+
+/// Whether the pane on some side would take it as a whole, in the folder it shows.
+pub fn App.carry_pane(a: App, right: bool) -> bool {
+    if !a.carry.going { return false }
+    a.carry.to is .Into { right: side, row } && side == right && row == NONE
+}
+
+/// The row of the side bar that would take it, or `NONE`.
+pub fn App.carry_side(a: App) -> u64 {
+    if !a.carry.going { return NONE }
+    match a.carry.to {
+        .Side { row } => row,
+        _ => NONE,
+    }
+}
+
+/// The button came up on what was carried, `copy` saying whether it is to be copied rather than moved.
+pub fn App.carry_release(mut a: App, copy: bool) {
+    // What it was pointing at is what the label said, and the paths are those it took.
+    let to = a.carry.to
+    let into = a.carry.into.clone()
+    let from = a.carry.right
+    let paths = std.mem.replace(mut a.carry.paths, [])
+    a.carry = Carry {}
+    if paths.len() == 0u64 || to is .None { return }
+    if to is .Side { row } {
+        let rows = a.side_rows()
+        if row >= rows.len() { return }
+        if rows[row] is .Bin {
+            a.start(.Trash { paths }, Errand {})
+            return
+        }
+    }
+    if into.is_empty() { return }
+    let at = if to is .Into { right, .. } { right } else { from }
+    // What is put there shows in the folder, not among what was found in it.
+    a.end_hunt(at)
+    a.start(.Put { from: paths, into, copy }, Errand {})
+}
+
+// Finding where it would go
+
+/// Where what is carried would go from `x`, `y` of the window, if it can go anywhere. The folder is
+/// kept with it, so that letting go takes what the label says.
+fn App.carry_where(mut a: App, x: f32, y: f32) -> CarryTo {
+    a.carry.into = std.path.OsPath.new()
+    // The side bar goes first: it is left of both panes.
+    if a.side() > 0.0 && x < a.side() {
+        let row = a.side_row_at(y)
+        if row == NONE { return .None }
+        let rows = a.side_rows()
+        if row >= rows.len() { return .None }
+        if rows[row] is .Bin { return .Side { row } }
+        let into = a.side_path(rows[row])
+        if !a.carry_ok(into) { return .None }
+        a.carry.into = into
+        return .Side { row }
+    }
+    let .Some(right) = a.half_at(x) else { return .None }
+    if !a.pane_takes(right) { return .None }
+    let row = a.row_under(right, x, y)
+    if row != NONE && a.is_dir_in(right, row) {
+        // A folder of either pane takes it, unless it is one of them or inside one of them, and then
+        // it is not made to.
+        let into = a.entry_of(right, row)
+        if !a.carry_ok(into.clone()) { return .None }
+        a.carry.into = into
+        return .Into { right, row }
+    }
+    // Elsewhere the other pane takes it in the folder it shows. In this one there is nothing.
+    if right == a.carry.right { return .None }
+    let here = a.folder_shown(right)
+    if !a.carry_ok(here.clone()) { return .None }
+    a.carry.into = here
+    .Into { right, row: NONE }
+}
+
+/// Whether the folder can take what is carried: not one of them, nor inside one of them, nor the one
+/// they are already in.
+fn App.carry_ok(a: App, into: std.path.OsPath) -> bool {
+    if into.is_empty() || into == a.carry.from { return false }
+    let here = into.view_of()
+    for q in a.carry.paths { if is_under(here, q.view_of()) { return false } }
+    true
+}
+
+/// Whether the pane on some side has a folder on screen that can take it.
+fn App.pane_takes(a: App, right: bool) -> bool {
+    let p = if right == a.right { a.pane } else if a.other is .Some(q) { q } else { return false }
+    p.opened && p.trip is .None && !p.in_bin()
+}
+
+/// Which pane a point of the window is in.
+fn App.half_at(a: App, x: f32) -> Option<bool> {
+    if !a.two() { return .Some(a.right) }
+    if x >= a.pane_x(true) && x < a.pane_x(true) + a.pane_w(true) { return .Some(true) }
+    if x >= a.side() && x < a.side() + a.pane_w(false) { return .Some(false) }
+    .None
+}
+
+/// The row of the pane on some side under a point of the window, or `NONE`.
+fn App.row_under(a: App, right: bool, x: f32, y: f32) -> u64 {
+    let top = a.list_y()
+    if y < top || y > top + a.list_h() { return NONE }
+    let right_in = if right == a.right { a.pane } else if a.other is .Some(q) { q } else { return NONE }
+    a.row_in(right_in, right, x - a.pane_x(right), y - top)
+}
+
+/// The folder that the pane on some side shows.
+fn App.folder_shown(a: App, right: bool) -> std.path.OsPath {
+    if right == a.right { return a.pane.page.path.clone() }
+    if a.other is .Some(q) { q.page.path.clone() } else { std.path.OsPath.new() }
+}
+
+/// The path of the entry of a row of the pane on some side.
+fn App.entry_of(a: App, right: bool, row: u64) -> std.path.OsPath {
+    let p = if right == a.right { a.pane } else if a.other is .Some(q) { q } else { return std.path.OsPath.new() }
+    if row >= p.rows.len() { return std.path.OsPath.new() }
+    p.page.entry(p.rows[row].to_u64())
+}
+
+/// Whether the row of the pane on some side is a folder.
+fn App.is_dir_in(a: App, right: bool, row: u64) -> bool {
+    let p = if right == a.right { a.pane } else if a.other is .Some(q) { q } else { return false }
+    if row >= p.rows.len() { return false }
+    p.page.list.is_dir(p.rows[row].to_u64())
+}
+
+/// Nobody waits for what was searched in the pane on some side: what is put there will show.
+fn App.end_hunt(mut a: App, right: bool) {
+    if right == a.right || !a.two() {
+        a.stop_hunt(false)
+        return
+    }
+    let stance = a.lean_over()
+    a.stop_hunt(false)
+    a.sit_back(move stance)
+}
+
+/// The row of the side bar under `y` of the window, or `NONE`.
+fn App.side_row_at(a: App, y: f32) -> u64 {
+    let (tops, _tall) = a.side_geometry()
+    let at = match a.mode { .Side { at } => at, _ => NONE }
+    let skip = if at == NONE { 0u64 } else { a.side_skip(tops, at) }
+    let base = if a.two() { 0.0 } else { BAR }
+    let push = if skip > 0u64 && skip < tops.len() { tops[skip].0 } else { 0.0 }
+    let down = y - base - SIDE_TOP + push
+    let room = a.side_room() - SIDE_TOP - SIDE_END
+    if down < push || down > push + room { return NONE }
+    let rows = a.side_rows()
+    for i in skip..tops.len() {
+        if i >= rows.len() { break }
+        let (top, h) = tops[i]
+        if down >= top && down < top + h { return i }
+    }
+    NONE
+}

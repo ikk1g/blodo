@@ -7,9 +7,9 @@ pub enum Msg {
     Key { key: ui.KeyIn, mods: ui.Mods }
     Type { text: str }
     Press { x: f32, y: f32, button: ui.Button, clicks: u32, mods: ui.Mods }
-    DragTo { x: f32, y: f32 }
+    DragTo { x: f32, y: f32, mods: ui.Mods = ui.Mods {} }
     /// `done` unless the pointer was taken away.
-    Release { done: bool }
+    Release { done: bool, mods: ui.Mods = ui.Mods {} }
     Hover { row: u64 }
     Wheel { dy: f32, precise: bool }
     ZoomGrid { dy: f32, precise: bool }
@@ -187,6 +187,8 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
             foot(a, look, mut v)
         }
         grips(a, mut v)
+        // What the button is carrying, by the pointer, above the lists and out of their way.
+        if a.carrying() { carry_label(a, look, mut v) }
         match a.mode {
             .Menu { x, y, items, at, .. } => menu(look, x, y, items, at, mut v)
             .Confirm { paths, yes } => confirm(a, look, paths, yes, mut v)
@@ -230,6 +232,22 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
     v.key(.Tab, ui.Mods { cmd: true, shift: true }, .TurnTab { back: true })
     // As in a browser, nine is the last one.
     for n in 0u64..9u64 { v.key(.Char { ch: 49u32 + n.to_u32() }, ui.Mods { cmd: true }, .ShowTab { ix: if n == 8u64 { a.pane.tabs.len() - 1u64 } else { n } }) }
+}
+
+/// The small label by the pointer that says what the button is carrying, and where it would go. It
+/// lies over everything and takes no input.
+priv fn carry_label(a: App, look: Look, mut v: ui.View<Msg>) {
+    let text = a.carry_text()
+    let w = std.num.min(letters(text).to_f32() * ADVANCE_SMALL + 20.0, a.size.w - 16.0)
+    let h = 24.0
+    // It stays inside the window, however near an edge the pointer is.
+    let x = std.num.min(std.num.max(a.carry.at_x + 14.0, 8.0), a.size.w - w - 8.0)
+    let y = std.num.min(std.num.max(a.carry.at_y + 18.0, 8.0), a.size.h - h - 8.0)
+    let style = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.stack("carry", ui.Box { h: .Fill, style }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: look.raised, radius: 4.0, border_w: 1.0, border_color: look.edge })
+        say(mut v, text, x + 10.0, y, w - 12.0, h - 1.0, look.text, font(SMALL))
+    }
 }
 
 /// The middle button opens in a tab behind this one what the left one opens here. In the side bar the
@@ -412,9 +430,10 @@ priv fn crumbs_row(a: App, p: Pane, right: bool, look: Look, mut v: ui.View<Msg>
 
 // The side: places, and the disks as vials
 
-/// A row of the side bar is the one the keyboard is on: it gets an outline.
-priv fn side_mark(mut v: ui.View<Msg>, w: f32, h: f32, color: ui.Color) {
-    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(2.0, 1.0, w - 5.0, h - 2.0), fill: ui.Color.clear(), border_w: 1.0, border_color: color, radius: 2.0 })
+/// A row of the side bar gets an outline: the one the keyboard is on, or the one that what is carried
+/// would go into, which is drawn wider.
+priv fn side_mark(mut v: ui.View<Msg>, w: f32, h: f32, color: ui.Color, wide: f32) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(2.0, 1.0, w - 5.0, h - 2.0), fill: ui.Color.clear(), border_w: wide, border_color: color, radius: 2.0 })
 }
 
 priv fn side(a: App, look: Look, mut v: ui.View<Msg>) {
@@ -424,6 +443,8 @@ priv fn side(a: App, look: Look, mut v: ui.View<Msg>) {
     let skip = if at == NONE { 0u64 } else { a.side_skip(tops, at) }
     let rev = ui.Stamp.stamp((a.chrome_stamp(), a.pane.page.path.view_of(), a.home.view_of(), a.places.len()))
     rev = ui.stamp_mix(rev, ui.Stamp.stamp((a.mode is .Side { .. }, at, skip, w)))
+    // Where what is carried would go, which the rows say with an outline.
+    rev = ui.stamp_mix(rev, ui.Stamp.stamp((a.carry_side(), a.carrying())))
     for p in a.places {
         rev = ui.stamp_mix(rev, ui.Stamp.stamp((match p.what {
             .Home => 0u8, .Desktop => 1u8, .Downloads => 2u8, .Documents => 3u8, .Pictures => 4u8,
@@ -439,8 +460,10 @@ priv fn side(a: App, look: Look, mut v: ui.View<Msg>) {
     v.col_rev("side", rev, ui.Box { w: .Fixed { pt: w }, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         block(mut v, w - 1.0, 0.0, 1.0, a.size.h, look.line)
         let pad = ui.Insets { left: 0.0, top: SIDE_TOP, right: 0.0, bottom: SIDE_END }
-        // The wheel scrolls it, but the keyboard says itself which rows show.
-        if at == NONE { v.scroll("rows", ui.Box { h: .Fill, pad }) { mut v => side_list(a, w, look, at, 0u64, mut v) } }
+        // The wheel scrolls it, but the keyboard says itself which rows show. How far the wheel took it is
+        // not known here, so while something is carried it shows from the top, and what is under the
+        // pointer is what takes it.
+        if at == NONE && !a.carrying() { v.scroll("rows", ui.Box { h: .Fill, pad }) { mut v => side_list(a, w, look, at, 0u64, mut v) } }
         else { v.col("walk", ui.Box { h: .Fill, pad }) { mut v => side_list(a, w, look, at, skip, mut v) } }
     }
 }
@@ -457,6 +480,7 @@ priv fn side_list(a: App, w: f32, look: Look, at: u64, skip: u64, mut v: ui.View
     }
     let names = a.place_names()
     let own = a.side_own()
+    let drop = a.carry_side()
     for i in skip..=a.places.len() {
         let trash = i == a.places.len()
         // The favourites and the trash go apart.
@@ -464,10 +488,11 @@ priv fn side_list(a: App, w: f32, look: Look, at: u64, skip: u64, mut v: ui.View
         let label = fit(if trash { a.t.bin.clone() } else { names[i].clone() }, 18u64)
         let on = if trash { a.in_bin() } else { i == inside && std.bytes.eq(here, a.places[i].path.view_of()) }
         v.stack_at("place", i, fixed(w - 1.0, SIDE_PLACE_H, hot)) { mut v =>
+            if i == drop { side_mark(mut v, w - 1.0, SIDE_PLACE_H, look.blood, 2.0) }
             let text_w = letters(label).to_f32() * ADVANCE
             if on { paint_stamp(mut v, ui.Rect.new(14.0, 4.0, text_w + 18.0, 24.0), look.stamp, seed_of(label)) }
             say(mut v, label, 23.0, 0.0, text_w + 8.0, 31.0, if on { look.ink } else if i == inside { look.bright } else { look.soft }, if on || i == inside { font_bold(TEXT) } else { font(TEXT) })
-            if at == i { side_mark(mut v, w - 1.0, SIDE_PLACE_H, look.bright) }
+            if at == i { side_mark(mut v, w - 1.0, SIDE_PLACE_H, look.bright, 1.0) }
         }
         v.on_click(.Place { ix: i })
         other_buttons(if trash { std.path.OsPath.new() } else { a.places[i].path.clone() }, true, mut v)
@@ -520,13 +545,14 @@ priv fn drive_row(a: App, w: f32, look: Look, ix: u64, seen: u64, here: [u8], ho
     let d = a.drives[ix]
     let on = !a.in_bin() && std.bytes.eq(here, d.path.view_of())
     v.stack_at("drive", ix, fixed(w - 1.0, SIDE_DRIVE_H, hot)) { mut v =>
+        if a.side_drive_at(seen) == a.carry_side() { side_mark(mut v, w - 1.0, SIDE_DRIVE_H, look.blood, 2.0) }
         let text = fit(d.label(a.t), 18u64)
         let text_w = letters(text).to_f32() * ADVANCE
         if on { paint_stamp(mut v, ui.Rect.new(14.0, 3.0, text_w + 18.0, 24.0), look.stamp, seed_of(text)) }
         say(mut v, text, 23.0, 0.0, text_w + 8.0, 29.0, if on { look.ink } else { look.soft }, if on { font_bold(TEXT) } else { font(TEXT) })
         vial(look, 23.0, 29.0, w - 47.0, d.fill(), mut v)
         say(mut v, d.state_text(a.now, a.t), 23.0, 39.0, w - 47.0, 18.0, look.dim, font(SMALL - 1.0))
-        if at == a.side_drive_at(seen) { side_mark(mut v, w - 1.0, SIDE_DRIVE_H, look.bright) }
+        if at == a.side_drive_at(seen) { side_mark(mut v, w - 1.0, SIDE_DRIVE_H, look.bright, 1.0) }
     }
     v.on_click(.Drive { ix })
     other_buttons(d.path, true, mut v)
@@ -597,6 +623,10 @@ priv fn list(a: App, p: Pane, right: bool, look: Look, mut v: ui.View<Msg>) {
     let mine = right == a.right
     let writing = if mine && a.mode is .Rename { entry } { entry } else { NONE }
     v.stack("list", ui.Box { h: .Fill }) { mut v =>
+        // What is carried would go into this pane as a whole: the folder it shows.
+        if a.carry_pane(right) {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(1.0, 0.0, w - 2.0, h), fill: ui.Color.clear(), border_w: 2.0, border_color: look.blood, radius: 3.0 })
+        }
         if p.rows.len() == 0u64 { nothing(a, p, look, w, h, mut v) } else if a.settings.grid { tiles(a, p, right, writing, look, mut v) } else { rows(a, p, right, writing, look, w, mut v) }
         if thumb_of(p.scroll, a.furthest_in(p, right), h) is .Some(t) {
             let held = mine && a.drag is .Thumb { .. }
@@ -615,9 +645,9 @@ priv fn list(a: App, p: Pane, right: bool, look: Look, mut v: ui.View<Msg>) {
     }
     v.on_input { move e => match e.kind {
         .Down { button, clicks } => .Send(a.from(right, .Press { x: e.x, y: e.y, button, clicks, mods: e.mods }))
-        .Up { .. } => .Send(a.from(right, .Release { done: true }))
+        .Up { .. } => .Send(a.from(right, .Release { done: true, mods: e.mods }))
         .Cancel => .Send(a.from(right, .Release { done: false }))
-        .Move => if mine && !(a.drag is .None) { .Send(a.from(right, .DragTo { x: e.x, y: e.y })) } else {
+        .Move => if mine && (!(a.drag is .None) || a.holds()) { .Send(a.from(right, .DragTo { x: e.x, y: e.y, mods: e.mods })) } else {
             let row = if p.trip is .None { a.row_in(p, right, e.x, e.y) } else { NONE }
             if row == p.over { .Take } else { .Send(a.from(right, .Hover { row })) }
         }
@@ -637,6 +667,7 @@ priv fn rows(a: App, p: Pane, right: bool, writing: u64, look: Look, w: f32, mut
     let room = (c.name_w / ADVANCE).to_u64()
     let words = Words.of(p.query.value)
     let found = p.finds()
+    let drop = a.carry_row(right)
     for r in first..last {
         let e = p.rows[r].to_u64()
         let m = p.page.list.meta[e]
@@ -646,6 +677,8 @@ priv fn rows(a: App, p: Pane, right: bool, writing: u64, look: Look, w: f32, mut
         let on = p.picked[e]
         let faint = p.faded[e] || (m.flags & IS_HIDDEN) != 0u8
         if on { block(mut v, 0.0, y, w - EDGE, ROW, look.wash) } else if r == p.over { block(mut v, 0.0, y, w - EDGE, ROW, look.hover) }
+        // What is carried would go into this folder.
+        if r == drop { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(1.0, y, w - EDGE - 2.0, ROW - 1.0), fill: ui.Color.clear(), border_w: 2.0, border_color: look.blood, radius: 2.0 }) }
 
         say(mut v, file_icon(raw, m.flags), 14.0, y + 4.0, 22.0, 22.0, look.tint(m.flags, on, faint), font_icon(22.0))
 
@@ -1046,8 +1079,8 @@ pub fn App.take(mut a: App, move msg: Msg) {
         .Key { key, mods } => a.key(key, mods)
         .Type { text } => a.type_in(text)
         .Press { x, y, button, clicks, mods } => a.press(x, y, button, clicks, mods)
-        .DragTo { x, y } => a.drag_to(x, y)
-        .Release { done } => a.release(done)
+        .DragTo { x, y, mods } => a.drag_to(x, y, mods)
+        .Release { done, mods } => a.release(done, mods)
         .Hover { row } => a.hover(row)
         .Wheel { dy, precise } => a.wheel(dy, precise)
         .ZoomGrid { dy, precise } => a.zoom_grid(dy, precise)

@@ -203,6 +203,7 @@ priv fn tiles(a: App, of: Pane, right: bool, writing: u64, look: Look, mut v: ui
     let words = Words.of(of.query.value)
     let found = of.finds()
     let room = ((p.w - NAME_PAD * 2.0) / ADVANCE_SMALL).to_u64()
+    let drop = a.carry_row(right)
     for r in first..last {
         let e = of.rows[r].to_u64()
         let m = of.page.list.meta[e]
@@ -214,6 +215,8 @@ priv fn tiles(a: App, of: Pane, right: bool, writing: u64, look: Look, mut v: ui
         if on || r == of.over {
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(b.x + p.gap / 2.0, b.y + p.gap / 2.0, b.w - p.gap, b.h - p.gap), fill: if on { look.wash } else { look.hover }, radius: 3.0 })
         }
+        // What is carried would go into this folder.
+        if r == drop { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(b.x + p.gap / 2.0, b.y + p.gap / 2.0, b.w - p.gap, b.h - p.gap), fill: ui.Color.clear(), border_w: 2.0, border_color: look.blood, radius: 3.0 }) }
         if a.shot_of(of.page, e) is .None { shape(look, raw, m.flags, on, faint, ui.Rect.new(b.x, b.y + SHOT_Y, b.w, a.shot_h()), mut v) }
         if e == writing { continue }
 

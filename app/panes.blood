@@ -87,6 +87,7 @@ fn App.close_other(mut a: App) {
     a.shut_tab(gone.tabs[gone.tab].clone())
     a.keep(place)
     a.drag = .None
+    a.carry = Carry {}
     a.focus = .List
     a.retire(gone.watch)
 }
@@ -97,6 +98,7 @@ pub fn App.cross(mut a: App) -> bool {
     if !a.two() { return false }
     let naming = a.done_writing()
     a.drag = .None
+    a.carry = Carry {}
     a.tap = NONE
     a.pane.over = NONE
     // Who has left does not want to write the name of what was being made.

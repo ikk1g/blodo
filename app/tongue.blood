@@ -146,8 +146,9 @@ pub struct AuthTexts {
     too_long: str
 }
 
-/// What the chrome says: the small buttons of the foot and the headings of the side bar. Apart from
-/// the rest because Blood makes no JSON of a struct with many more fields than `Texts` has.
+/// What the chrome says: the small buttons of the foot, the headings of the side bar, and what the
+/// pointer says when something is carried. Apart from the rest because Blood makes no JSON of a
+/// struct with many more fields than `Texts` has.
 @derive(std.Json)
 pub struct ChromeTexts {
     /// One pane or two.
@@ -166,6 +167,10 @@ pub struct ChromeTexts {
     new_tab: str
     close_tab: str
     reopen_tab: str
+    /// What carrying something with the mouse says by the pointer: what it is, and the folder it
+    /// would go into.
+    carry_move: str
+    carry_copy: str
 }
 
 /// How a name is refused before anything uses it. They sit in a group of their own because what

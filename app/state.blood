@@ -337,6 +337,8 @@ pub struct App {
     form: Form = .Zip
     focus: Focus = .Keep
     drag: Drag = .None
+    /// What the button took to carry to another folder, and where it is going.
+    carry: Carry = Carry {}
     /// The row pressed that opens when it is let go, if one click is enough for that.
     tap: u64 = NONE
     wants: Vec<Want> = []
@@ -626,6 +628,7 @@ pub fn App.travel(mut a: App, move trip: Trip) {
     let _ = a.done_writing()
     a.mode = .Browse
     a.drag = .None
+    a.carry = Carry {}
     a.focus = .List
     let path = trip.path.clone()
     let name = if trip.picked is .None { trip.name.clone() } else { std.bytes.Bytes.new() }
@@ -1505,6 +1508,7 @@ pub fn App.tick(mut a: App, dt: u64) -> bool {
         a.pane.scroll = nearer(a.pane.scroll, a.pane.goal, dt)
     })
     a.lens.reel = nearer(a.lens.reel, a.lens.goal, dt)
+    a.carry_follow()
     dirty
 }
 
