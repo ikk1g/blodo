@@ -116,7 +116,7 @@ Where the speed comes from:
 - **Search as you type** in the folder, and in its subfolders with **Ctrl+F**.
 - **Quick Look** with **Space**: photographs, drawings, PDFs, videos that play without sound,
   song covers, code, text, and what is inside a folder or an archive.
-- **Grid view** with thumbnails. Hold **Ctrl** and scroll to resize them.
+- **Grid view** with thumbnails. Hold **Ctrl** and scroll to resize them. Blodo remembers the size when you reopen it.
 - **Connect to SMB, SFTP, NFS, WebDAV, and FTP servers** from the path bar.
 - **Bulk rename** with a live preview.
 - **Right click** makes a file or opens a terminal in the folder.

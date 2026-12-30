@@ -241,7 +241,6 @@ pub struct App {
     zone: Zone = Zone { since: [std.i64.MIN], offset: [0] }
     size: ui.Size = ui.Size { w: 1_180.0, h: 760.0 }
     settings: Settings = Settings {}
-    grid_scale: f32 = 1.0
     grid_pull: f32 = 0.0
     /// When the scale of the grid stops changing and its pictures are wanted again, or 0.
     zoom_at: u64 = 0u64
