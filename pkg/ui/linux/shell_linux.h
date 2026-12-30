@@ -144,6 +144,7 @@ typedef struct LinuxShell {
     struct wp_cursor_shape_device_v1 *cur_dev;
     uint32_t              cur_kind;
     uint32_t              ptr_serial;
+    uint32_t              ptr_press_serial; // the press that may still be held: the one a drag starts with
     bool                  ptr_inside;
     uint8_t               ptr_buttons; // bit 0 left, bit 1 right, bit 2 middle
     struct wl_output     *wl_out[MAX_OUTPUTS];

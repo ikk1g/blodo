@@ -656,7 +656,8 @@ priv fn list(a: App, p: Pane, right: bool, look: Look, mut v: ui.View<Msg>) {
             .Send(.ZoomGrid { dy, precise })
         } else { .Send(a.from(right, .Wheel { dy, precise })) }
         .Key { key, .. } => if key is .Tab && a.two() && !e.mods.cmd { .Send(.Cross) } else if uses_key(key, e.mods) { .Send(.Key { key, mods: e.mods }) } else { .Pass }
-        .Text { text } => .Send(.Type { text })
+        // On Linux a digit with alt comes as text, and not as the key it is for the window.
+        .Text { text } => if e.mods.opt && text == "1" { .Send(.ShowAs { grid: false }) } else if e.mods.opt && text == "2" { .Send(.ShowAs { grid: true }) } else { .Send(.Type { text }) }
         _ => .Pass
     } }
 }

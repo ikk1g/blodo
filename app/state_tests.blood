@@ -84,6 +84,7 @@ priv fn wishes(mut a: App) -> str {
             .Unhold => "vacía el portapapeles"
             .First { at, .. } => "primero ${at.len()}"
             .Hold { paths, cut, .. } => "guarda ${paths_text(paths)} para ${if cut { "mover" } else { "copiar" }}"
+            .Lend { paths } => "presta ${paths_text(paths)}"
             .Read => "lee el portapapeles"
             .Stop { .. } => "para"
             .Seek { seek } => "busca '${seek.query}' en ${seek.root.to_str_lossy()}${if seek.fresh { " otra vez" } else { "" }}"

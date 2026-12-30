@@ -522,6 +522,8 @@ struct Haul {
 fn Haul.pass_over(mut h: Haul, name: [u8], code: i32) fails { std.os.Errno } {
     let own = code == std.os.EACCES || code == std.os.EPERM || code == std.os.EINVAL || code == std.os.ENAMETOOLONG
         || code == std.os.EFBIG || code == std.os.ENOENT || code == std.os.ELOOP || code == std.os.EEXIST || code == std.os.ENOTDIR || code == EILSEQ
+        // A folder of a network says this of a link, which it cannot keep, and takes the rest.
+        || code == std.os.ENOTSUP
     if !own { fail std.os.Errno { code } }
     h.leave_out(name, code)
 }

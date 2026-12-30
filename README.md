@@ -113,7 +113,8 @@ Where the speed comes from:
 - **Every panel made wider or narrower**, by its line: the side bar, the pane on the left, and
   the panel on the right.
 - **Dragging by the mouse** inside the window, from one pane to the other, onto a folder, or onto
-  the side bar, where **Ctrl** copies instead of moving.
+  the side bar, where **Ctrl** copies instead of moving; and on Wayland, to and from other
+  programs.
 - **Bulk rename** with a live preview.
 - **Right click** makes a file or opens a terminal in the folder.
 - **Archives**: compresses to and extracts from ZIP, TAR, TAR.GZ, TAR.ZST, and TAR.XZ on
@@ -132,8 +133,8 @@ Where the speed comes from:
 |---|---|---|
 | ![Two panes, side by side](design/readme/panes.webp) | ![A photograph seen over the list](design/readme/look.webp) | ![Numbering photographs, with a preview of their names](design/readme/rename.webp) |
 
-**What it does not do yet:** dragging to or from other programs, changing permissions, choosing
-which program opens a file, and connecting to servers. It does open network folders that are
+**What it does not do yet:** dragging to or from other programs under X11, changing permissions,
+choosing which program opens a file, and connecting to servers. It does open network folders that are
 already mounted.
 
 ## Installation
@@ -265,8 +266,13 @@ copies instead of moving, and what is about to happen is outlined and said by th
 Pressing one of several files that are selected and dragging takes all of them with it; letting it
 go without dragging leaves that one selected. **Esc**, closing the pane, or going to another folder
 gives it up. Nothing is dropped on the folder the files are already in, on a folder inside one of
-them, or on a pane that is still being read. The wheel still scrolls the lists meanwhile. Dragging
-to or from other programs is not done yet.
+them, or on a pane that is still being read. The wheel still scrolls the lists meanwhile.
+
+On Wayland a drag that leaves the window goes to other programs, and theirs come in. Out there the
+files are only offered: Blodo never moves nor deletes them, whatever the program that takes them
+does with them. Coming in, they go where they would have gone from one pane, with **Ctrl** copying
+instead of moving, and only the addresses that are files are taken. Under X11 nothing goes out and
+nothing comes in.
 
 ### The panel on the right
 

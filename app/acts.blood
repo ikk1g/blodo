@@ -406,6 +406,7 @@ pub fn App.cancel(mut a: App) {
     // What the button took is let go, and nothing happens when it comes up or if it moves later.
     if a.holds() {
         a.carry = Carry {}
+        a.forget_lent()
         return
     }
     a.focus = .List

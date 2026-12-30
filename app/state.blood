@@ -44,6 +44,8 @@ pub enum Want {
     Write { text: str }
     /// Files for the clipboard, and what a program that only takes text gets.
     Hold { paths: Vec<std.path.OsPath>, cut: bool, text: str }
+    /// Files that go out as a drag, which another program may take.
+    Lend { paths: Vec<std.path.OsPath> }
     /// Takes our files off the clipboard.
     Unhold
     /// The details of these entries before those of the rest.
@@ -339,6 +341,14 @@ pub struct App {
     drag: Drag = .None
     /// What the button took to carry to another folder, and where it is going.
     carry: Carry = Carry {}
+    /// The paths lent to another program by a drag out of the window, until it ends, and the pane
+    /// and folder they came from.
+    lent: Vec<std.path.OsPath> = []
+    lent_from: std.path.OsPath = std.path.OsPath.new()
+    lent_right: bool = false
+    lent_out: bool = false
+    /// Another program's drag over the window, or this one's own coming back.
+    drag_in: Option<DragIn> = .None
     /// The row pressed that opens when it is let go, if one click is enough for that.
     tap: u64 = NONE
     wants: Vec<Want> = []

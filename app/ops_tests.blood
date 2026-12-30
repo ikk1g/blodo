@@ -324,6 +324,14 @@ priv fn far_from(root: str, name: str) -> Option<str> needs { Sys, std.sys.Fs, s
     .None
 }
 
+test "a link a network folder cannot keep is left out, and a full disk stops the copy" {
+    let h = Haul {}
+    h.pass_over(b"enlace", std.os.ENOTSUP)?
+    assert h.missed == 1u64 && h.miss_code == std.os.ENOTSUP
+    assert try { h.pass_over(b"nota", std.os.ENOSPC)? } is .Err(_)
+    assert h.missed == 1u64
+}
+
 test "what came or changed while it was copied is not removed" {
     provide { std.sys.Host, std.os.Libc, std.sys.FsSys, Sys, std.tasks.Tasks = std.tasks.PoolTasks } {
         let tmp = std.r#test.TempDir.new()?

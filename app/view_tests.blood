@@ -237,6 +237,20 @@ test "Ctrl wheel resizes the grid and its requested pictures" {
     assert a.plan() == before && a.pane.goal > goal
 }
 
+test "alt with 1 or 2 changes the view, and the digit alone filters" {
+    let a = hung(photos(20u64))
+    let w = ui.Scene.new<Msg>(a.size.w, a.size.h)
+    let sh = ChromeCapture {}
+    let _ = w.step_outline_with(a, mut sh, ui.OutlineText {}, draw)
+    let digit = ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 4u32, a: 0, b: 49, t_ns: 0u64 }
+    assert ui.engine.dispatch_host_event(digit, mut w, mut a)
+    assert !a.settings.grid && a.pane.query.value == ""
+    assert ui.engine.dispatch_host_event(ui.engine.HostEvent { b: 50, ..digit }, mut w, mut a)
+    assert a.settings.grid && a.pane.query.value == ""
+    let _ = ui.engine.dispatch_host_event(ui.engine.HostEvent { b: 50, mods: 0u32, ..digit }, mut w, mut a)
+    assert a.settings.grid && a.pane.query.value == "2"
+}
+
 test "the foot shows pictures instead of words, and each one does what it says" {
     let a = chrome_fixture(20u64)
     let _ = a.resize(ui.Size { w: 1_600.0, h: 760.0 })
