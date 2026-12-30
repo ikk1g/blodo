@@ -36,6 +36,8 @@ pub struct Carry {
     /// The row that was pressed out of several that were selected. It is left alone, and becomes the
     /// only one selected if the button goes up without a drag.
     only: u64 = NONE
+    /// Whether that one is let out of the selection instead, as it was pressed with Ctrl.
+    off: bool = false
     /// Whether the pointer has gone far enough for it to be a drag.
     going: bool = false
     /// Where it would go, and the folder that is, empty for nowhere and for the trash.
@@ -124,14 +126,28 @@ pub fn App.carry_to(mut a: App, x: f32, y: f32, mods: ui.Mods) {
     a.carry.at_x = wx
     a.carry.at_y = wy
     a.carry.copy = mods.cmd
-    // Out of the window the files go to the desktop once, and what is inside it stops being a
-    // target. The button's hold keeps the pointer events coming with points outside.
-    if !a.lent_out && !a.carry.stays && a.out_of_window(wx, wy) {
-        a.lend()
-        return
-    }
-    if a.lent_out { return }
+    // The files go to the desktop once. While it has not taken them the button's hold keeps the
+    // pointer events coming, also with points outside, and inside they go where they always did.
+    let out = a.out_of_window(wx, wy)
+    if !a.lent_out && !a.carry.stays && (out || a.lends_early) { a.lend() }
+    if out && a.lent_out { return }
     a.carry.to = a.carry_where(wx, wy)
+}
+
+/// How near the top or the bottom of a list what is carried makes it go on, and the points a second
+/// it goes right at the edge.
+priv const PUSH_FROM: f32 = 36.0
+priv const PUSH_MOST: f32 = 1_200.0
+
+/// Which pane goes on by itself with something held near its edge, and how far in `dt`. Some
+/// desktops keep the wheel for themselves during a drag, and this is the way down a long list.
+fn App.carry_push(a: App, dt: u64) -> (bool, f64) {
+    if !a.carry.going || a.side() > 0.0 && a.carry.at_x < a.side() { return (false, 0.0) }
+    let .Some(right) = a.half_at(a.carry.at_x) else { return (false, 0.0) }
+    let y = a.carry.at_y - a.list_y()
+    let below = y - (a.list_h() - PUSH_FROM)
+    let deep = if y < 0.0 || y > a.list_h() { 0.0 } else if y < PUSH_FROM { y - PUSH_FROM } else if below > 0.0 { below } else { 0.0 }
+    (right, (deep / PUSH_FROM * PUSH_MOST).to_f64() * dt.to_f64() / 1_000_000_000.0)
 }
 
 /// The lists may have moved under a pointer that stays still: it goes to what is under it now.

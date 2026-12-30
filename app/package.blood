@@ -20,6 +20,7 @@ Package {
             "blood_gio_*"
             "blood_linux_drag_answer"
             "blood_linux_drag_done"
+            "blood_linux_drag_early"
             "blood_linux_drag_out"
             "blood_linux_drag_start"
             "blood_linux_drag_state"

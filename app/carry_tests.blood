@@ -250,6 +250,32 @@ test "one of several that is pressed goes with the rest, and is left alone witho
     assert !b.holds()
 }
 
+test "ctrl pressed before the button copies one that is selected, and a click lets it out" {
+    let a = carry_room()
+    let ctrl = ui.Mods { cmd: true }
+    let y = carry_row_win(a, false, 2u64).1 - a.list_y()
+    a.press(20.0, y, .Left, 1u32, ui.Mods {})
+    a.release(true, ui.Mods {})
+    let _ = wishes(mut a)
+    a.press(20.0, y, .Left, 1u32, ctrl)
+    let (tx, ty) = carry_empty_win(a, true)
+    a.drag_to(tx - a.list_x(), ty - a.list_y(), ctrl)
+    assert a.carrying() && a.pane.count == 1u64
+    a.release(true, ctrl)
+    assert wishes(mut a) == "copia /casa/nota a /fuera"
+    // One that is not selected joins the rest, and both go.
+    let b = carry_room()
+    b.press(20.0, carry_row_win(b, false, 1u64).1 - b.list_y(), .Left, 1u32, ui.Mods {})
+    b.release(true, ui.Mods {})
+    b.press(20.0, y, .Left, 1u32, ctrl)
+    b.release(true, ctrl)
+    assert b.pane.count == 2u64
+    // And a click with ctrl on it takes it out again.
+    b.press(20.0, y, .Left, 1u32, ctrl)
+    b.release(true, ctrl)
+    assert b.pane.count == 1u64 && !b.holds()
+}
+
 test "escape lets it go, and the button then does nothing" {
     let a = carry_room()
     let (tx, ty) = carry_empty_win(a, true)
@@ -362,6 +388,31 @@ test "the wheel over either one while it is carried still scrolls, and keeps it"
     assert a.carrying() && a.carry_pane(true)
 }
 
+test "a list goes on by itself while something is held near its edge, and stops at its end" {
+    let a = carry_long_room()
+    let b = a.plan().at(2u64, 0.0)
+    a.press(20.0, b.y + ROW / 2.0, .Left, 1u32, ui.Mods {})
+    let _ = a.tick(16u64 * MS)
+    assert a.pane.goal == 0.0
+    // In the middle it stays, and near the bottom it goes down, up to the end.
+    a.drag_to(40.0, a.list_h() / 2.0, ui.Mods {})
+    let _ = a.tick(16u64 * MS)
+    assert a.pane.goal == 0.0 && a.carrying()
+    a.drag_to(40.0, a.list_h() - 4.0, ui.Mods {})
+    assert a.tick(16u64 * MS)
+    assert a.pane.goal > 0.0 && a.moving()
+    for i in 0u64..2_000u64 { let _ = a.tick(16u64 * MS) }
+    assert a.pane.goal == a.furthest() && !a.moving()
+    // And back up. Once it is let go it stays where it is.
+    a.drag_to(40.0, 4.0, ui.Mods {})
+    let _ = a.tick(16u64 * MS)
+    assert a.pane.goal < a.furthest()
+    a.release(false, ui.Mods {})
+    let was = a.pane.goal
+    let _ = a.tick(16u64 * MS)
+    assert a.pane.goal == was
+}
+
 test "a list that moves under a still pointer changes what takes it" {
     let a = carry_long_room()
     let names: Vec<str> = []
@@ -429,6 +480,19 @@ test "leaving the window lends the files once, and only once" {
     assert a.drag_out(1u32)
     assert !a.carrying() && a.lent_out
     assert !a.drag_out(1u32)
+}
+
+test "where files are lent at once, a drag shorter than the desktop's answer still works" {
+    let a = carry_room()
+    a.lends_early = true
+    let b = a.plan().at(2u64, 0.0)
+    a.press(20.0, b.y + ROW / 2.0, .Left, 1u32, ui.Mods {})
+    let (tx, ty) = carry_empty_win(a, true)
+    a.drag_to(tx - a.list_x(), ty - a.list_y(), ui.Mods {})
+    assert a.lent_out && wishes(mut a) == "presta /casa/nota"
+    // The button comes up here, so the desktop took nothing.
+    a.release(true, ui.Mods {})
+    assert !a.lent_out && wishes(mut a) == "mueve /casa/nota a /fuera"
 }
 
 test "files the desktop does not take out can still be dropped in the window" {

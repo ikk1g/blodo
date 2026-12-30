@@ -116,9 +116,9 @@ static void icon_release(struct wl_proxy *manager, struct wl_shm *shm) {
 #define FILES_KDE_CUT "application/x-kde-cutselection"
 
 static struct {
-    uint8_t               *list, *gnome;
-    size_t                 list_len, gnome_len;
-    struct wl_data_source *src; // the selection that carries them, NULL until one does
+    uint8_t     *list, *gnome;
+    size_t       list_len, gnome_len;
+    const void  *src; // the selection that carries them, NULL until one does
 } g_files;
 
 static void files_drop(void) {
@@ -163,12 +163,18 @@ static void files_offer(struct wl_data_source *src) {
     if (g_files.gnome_len >= 4u && memcmp(g_files.gnome, "cut\n", 4u) == 0) wl_data_source_offer(src, FILES_KDE_CUT);
 }
 
-static void files_forget(struct wl_data_source *src) {
+// Marks which selection carries them: a Wayland data source, or the X11 window's clipboard state.
+// Without staged files there is nothing to hold, and the previous holder no longer does.
+static void files_hold(const void *holder) {
+    g_files.src = g_files.list ? holder : NULL;
+}
+
+static void files_forget(const void *src) {
     if (src && g_files.src == src) files_drop();
 }
 
 // Snapshot under g_wl_clip_mu so sending can release the lock before writing to the pipe.
-static uint8_t *files_snapshot(struct wl_data_source *src, const char *mime, size_t *len) {
+static uint8_t *files_snapshot(const void *src, const char *mime, size_t *len) {
     if (!g_files.list || g_files.src != src) return NULL;
     const uint8_t *data;
     size_t size;
@@ -179,7 +185,8 @@ static uint8_t *files_snapshot(struct wl_data_source *src, const char *mime, siz
         data = g_files.gnome;
         size = g_files.gnome_len;
     } else if (strcmp(mime, FILES_KDE_CUT) == 0) {
-        data = (const uint8_t *)"1";
+        bool cut = g_files.gnome_len >= 4u && memcmp(g_files.gnome, "cut\n", 4u) == 0;
+        data = (const uint8_t *)(cut ? "1" : "0");
         size = 1u;
     } else {
         return NULL;

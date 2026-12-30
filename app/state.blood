@@ -347,6 +347,8 @@ pub struct App {
     lent_from: std.path.OsPath = std.path.OsPath.new()
     lent_right: bool = false
     lent_out: bool = false
+    /// Files go to the desktop as soon as they are carried, so that a window over this one gets them.
+    lends_early: bool = false
     /// Another program's drag over the window, or this one's own coming back.
     drag_in: Option<DragIn> = .None
     /// The row pressed that opens when it is let go, if one click is enough for that.
@@ -1504,7 +1506,8 @@ pub fn App.tick(mut a: App, dt: u64) -> bool {
         a.note = .None
         dirty = true
     }
-    if a.moving() { dirty = true }
+    let (pushed, push) = a.carry_push(dt)
+    if a.moving() || push != 0.0 { dirty = true }
     a.in_both({ mut a =>
         if a.pane.reread_at != 0u64 && a.now >= a.pane.reread_at {
             // What is being read now may have passed that point already, so it is read again after.
@@ -1514,6 +1517,10 @@ pub fn App.tick(mut a: App, dt: u64) -> bool {
         if a.pane.over != NONE && a.now >= a.pane.over_since + REST {
             a.pane.over_since = std.u64.MAX - REST
             a.peek(a.entry_at(a.pane.over), false)
+        }
+        if push != 0.0 && a.right == pushed {
+            a.pane.goal += push
+            a.clamp()
         }
         a.pane.scroll = nearer(a.pane.scroll, a.pane.goal, dt)
     })

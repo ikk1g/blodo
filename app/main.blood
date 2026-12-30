@@ -343,6 +343,7 @@ priv fn drag_watch(sh: ui.Window, mut a: App, mut st: Stage) -> bool needs { ui.
         a.drag_left()
         changed = true
     }
+    a.lends_early = Desktop.drag_early(sh.host_handle()) != 0u32
     let finished = a.drag_out(Desktop.drag_out(sh.host_handle()))
     changed || finished
 }

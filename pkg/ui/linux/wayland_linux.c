@@ -129,6 +129,7 @@ typedef struct WlClipState {
     size_t                         dplain_len;
     uint64_t                       dtoken;            // marks its offer to this same window
     uint8_t                        dstate;            // 0 none, 1 out, 2 finished, 3 cancelled
+    uint8_t                        dtaken;            // the pointer left for it: the compositor has the drag
     WlClipOffer                    pending_offers[WL_CLIP_PENDING_CAP];
     uint32_t                       last_serial;
     bool                           has_serial;
@@ -986,6 +987,8 @@ static void ptr_leave(void *d, struct wl_pointer *p, uint32_t ser, struct wl_sur
     (void)p; (void)ser;
     LinuxShell *s = d;
     if (sf && sf != s->wl_surf) return;
+    WlClipState *cs = wl_clip_find(s);
+    if (cs) cs->dtaken = 1u;
     pointer_left(s);
 }
 static void ptr_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fixed_t y) {
@@ -1429,6 +1432,8 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
     WaylandRegistry *state = d;
     LinuxShell *s = state->shell;
     // Freeze role before s->wl_surf exists; Wayland forbids changing a surface's role.
+    // GNOME and KDE by what only they have: wlroots also announces some `org_kde_` names.
+    if (strcmp(iface, "gtk_shell1") == 0 || strcmp(iface, "org_kde_kwin_server_decoration_palette_manager") == 0) s->drag_mods = true;
     if (s->is_panel && !s->wl_surf && !state->manager && strcmp(iface, zwlr_layer_shell_v1_interface.name) == 0) {
         state->manager = wl_registry_bind(reg, name, &zwlr_layer_shell_v1_interface, ver < 4u ? ver : 4u);
     } else if (strcmp(iface, wl_compositor_interface.name) == 0 && !s->wl_comp) {
@@ -2151,6 +2156,7 @@ void blood_linux_title_recolor(uint64_t handle) {
 // addresses, one a line. 0 when there are none, or when they are our own.
 uint64_t blood_linux_files_read(uint64_t handle, uint8_t *out, uint64_t cap) {
     BORROW_SHELL(s, handle);
+    if (s && !s->dead && s->kind == UI_SURFACE_XCB) return x11_clip_files_read(s, out, cap);
     if (!s || s->dead || s->kind != UI_SURFACE_WAYLAND || !s->wl_dpy || !out || cap < 16uLL) return 0uLL;
     WlClipState *cs = wl_clip_find(s);
     if (!cs) return 0uLL;
@@ -2174,13 +2180,6 @@ uint64_t blood_linux_files_read(uint64_t handle, uint8_t *out, uint64_t cap) {
     return got > 0u ? (uint64_t)(head + got) : 0uLL;
 }
 
-// Matches `DragLook` in app/sys.blood, which the app fills this with.
-typedef struct {
-    uint32_t phase, own, action, fresh;
-    float    x, y;
-    uint64_t len;
-} BloodDragLook;
-
 // Starts dragging this window's own files out to other programs. The source is kept apart from
 // the clipboard's: a drag changes neither the clipboard nor its files. Its events go on the same
 // queue as the clipboard's, which the loop dispatches while it waits, so nothing else has to
@@ -2191,6 +2190,7 @@ typedef struct {
 // one the clipboard uses. 0 when there is nothing to drag with, and then the carry stays inside.
 uint32_t blood_linux_drag_start(uint64_t handle, const uint8_t *list, uint64_t list_len, const uint8_t *plain, uint64_t plain_len) {
     BORROW_SHELL(s, handle);
+    if (s && !s->dead && s->kind == UI_SURFACE_XCB) return x11_clip_drag_start(s, list, list_len, plain, plain_len);
     if (!s || s->dead || s->kind != UI_SURFACE_WAYLAND || !s->wl_dpy || !s->wl_surf) return 0u;
     if (!list || list_len == 0u || list_len > WL_CLIP_MAX || plain_len > WL_CLIP_MAX) return 0u;
     if (s->ptr_press_serial == 0u || (s->ptr_buttons & 1u) == 0u) return 0u;
@@ -2243,6 +2243,7 @@ uint32_t blood_linux_drag_start(uint64_t handle, const uint8_t *list, uint64_t l
     cs->dplain_len = dup_plain ? (size_t)plain_len : 0u;
     cs->dtoken = tok;
     cs->dstate = 1u;
+    cs->dtaken = 0u;
     pthread_mutex_unlock(&g_wl_clip_mu);
     if (old) wl_data_source_destroy(old);
     wl_data_device_start_drag(cs->dev, src, s->wl_surf, NULL, s->ptr_press_serial);
@@ -2254,6 +2255,7 @@ uint32_t blood_linux_drag_start(uint64_t handle, const uint8_t *list, uint64_t l
 // list of another program the first time this offer is seen, and `len` says how much.
 uint32_t blood_linux_drag_state(uint64_t handle, BloodDragLook *out, uint8_t *uris, uint64_t cap) {
     BORROW_SHELL(s, handle);
+    if (s && !s->dead && s->kind == UI_SURFACE_XCB) return x11_clip_drag_state(s, out, uris, cap);
     if (!out) return 0u;
     memset(out, 0, sizeof(*out));
     if (!s || s->dead || s->kind != UI_SURFACE_WAYLAND) return 0u;
@@ -2289,6 +2291,7 @@ uint32_t blood_linux_drag_state(uint64_t handle, BloodDragLook *out, uint8_t *ur
 // compositor chooses between copy and move by the modifiers, as it does for every program.
 uint32_t blood_linux_drag_answer(uint64_t handle, uint32_t ok, uint32_t copy) {
     BORROW_SHELL(s, handle);
+    if (s && !s->dead && s->kind == UI_SURFACE_XCB) return x11_clip_drag_answer(s, ok, copy);
     if (!s || s->dead || s->kind != UI_SURFACE_WAYLAND) return 0u;
     WlClipState *cs = wl_clip_find(s);
     if (!cs || !cs->dnd_offer || cs->dnd_phase != DND_OVER) return 0u;
@@ -2338,6 +2341,7 @@ uint32_t blood_linux_drag_answer(uint64_t handle, uint32_t ok, uint32_t copy) {
 // finished so the source knows the files went somewhere; otherwise it is only let go.
 uint32_t blood_linux_drag_done(uint64_t handle, uint32_t took) {
     BORROW_SHELL(s, handle);
+    if (s && !s->dead && s->kind == UI_SURFACE_XCB) return x11_clip_drag_done(s, took);
     if (!s || s->dead || s->kind != UI_SURFACE_WAYLAND) return 0u;
     WlClipState *cs = wl_clip_find(s);
     if (!cs || !cs->dnd_offer) return 0u;
@@ -2351,10 +2355,21 @@ uint32_t blood_linux_drag_done(uint64_t handle, uint32_t took) {
     return 1u;
 }
 
+// Whether files are better handed to the compositor as soon as they are carried. Until then the
+// pointer belongs to this window even where another one covers it, which would not get them. It
+// needs a desktop that looks at Ctrl during a drag, as KDE and GNOME do and wlroots does not.
+uint32_t blood_linux_drag_early(uint64_t handle) {
+    BORROW_SHELL(s, handle);
+    if (!s || s->dead) return 0u;
+    if (s->kind == UI_SURFACE_XCB) return 1u;
+    return s->kind == UI_SURFACE_WAYLAND && s->drag_mods ? 1u : 0u;
+}
+
 // How this window's own drag out ended: 0 none, 1 out, 2 finished, 3 cancelled. Finished and
-// cancelled are told once.
+// cancelled are told once, and out only once the compositor has taken the pointer for it.
 uint32_t blood_linux_drag_out(uint64_t handle) {
     BORROW_SHELL(s, handle);
+    if (s && !s->dead && s->kind == UI_SURFACE_XCB) return x11_clip_drag_out(s);
     if (!s || s->dead || s->kind != UI_SURFACE_WAYLAND) return 0u;
     WlClipState *cs = wl_clip_find(s);
     if (!cs) return 0u;
@@ -2362,6 +2377,7 @@ uint32_t blood_linux_drag_out(uint64_t handle) {
     pthread_mutex_lock(&g_wl_clip_mu);
     st = cs->dstate;
     if (st >= 2u) cs->dstate = 0u;
+    else if (cs->dtaken == 0u) st = 0u;
     pthread_mutex_unlock(&g_wl_clip_mu);
     return st;
 }

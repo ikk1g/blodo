@@ -122,6 +122,8 @@ extern service Desktop {
     fn drag_answer(host: u64, ok: u32, copy: u32) -> u32 = "blood_linux_drag_answer"
     /// The drag over the window ended here, and a job took it or not.
     fn drag_done(host: u64, took: u32) -> u32 = "blood_linux_drag_done"
+    /// Whether files go out as soon as they are carried, and not at the edge of the window.
+    fn drag_early(host: u64) -> u32 = "blood_linux_drag_early"
     /// How this window's own drag out ended: 0 none, 1 out, 2 finished, 3 cancelled.
     fn drag_out(host: u64) -> u32 = "blood_linux_drag_out"
 }

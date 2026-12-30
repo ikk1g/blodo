@@ -145,6 +145,7 @@ typedef struct LinuxShell {
     uint32_t              cur_kind;
     uint32_t              ptr_serial;
     uint32_t              ptr_press_serial; // the press that may still be held: the one a drag starts with
+    bool                  drag_mods; // the desktop heeds Ctrl during a drag: see blood_linux_drag_early
     bool                  ptr_inside;
     uint8_t               ptr_buttons; // bit 0 left, bit 1 right, bit 2 middle
     struct wl_output     *wl_out[MAX_OUTPUTS];
@@ -329,6 +330,13 @@ UI_LINUX_INTERNAL bool     ui_linux_ime_queue_commit_locked(LinuxShell *s, const
 UI_LINUX_INTERNAL void     ui_linux_ti_clear_pending_locked(LinuxShell *s);
 #endif
 
+// Matches `DragLook` in app/sys.blood, which the app fills with either backend's drag state.
+typedef struct {
+    uint32_t phase, own, action, fresh;
+    float    x, y;
+    uint64_t len;
+} BloodDragLook;
+
 // Wayland backend (wayland_linux.c).
 UI_LINUX_INTERNAL void     sync_wayland_min_size(LinuxShell *s);
 UI_LINUX_INTERNAL void     teardown_wayland(LinuxShell *s);
@@ -363,5 +371,11 @@ UI_LINUX_INTERNAL uint64_t x11_toggle_fullscreen(LinuxShell *s);
 UI_LINUX_INTERNAL void     x11_set_title(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t x11_set_cursor(LinuxShell *s, uint32_t kind);
 UI_LINUX_INTERNAL uint64_t fill_x11_display(LinuxShell *s, bool at_pointer, UiDisplayMetrics *out);
+UI_LINUX_INTERNAL uint64_t x11_clip_files_read(LinuxShell *s, uint8_t *out, uint64_t cap);
+UI_LINUX_INTERNAL uint32_t x11_clip_drag_start(LinuxShell *s, const uint8_t *list, uint64_t list_len, const uint8_t *plain, uint64_t plain_len);
+UI_LINUX_INTERNAL uint32_t x11_clip_drag_state(LinuxShell *s, BloodDragLook *out, uint8_t *uris, uint64_t cap);
+UI_LINUX_INTERNAL uint32_t x11_clip_drag_answer(LinuxShell *s, uint32_t ok, uint32_t copy);
+UI_LINUX_INTERNAL uint32_t x11_clip_drag_done(LinuxShell *s, uint32_t took);
+UI_LINUX_INTERNAL uint32_t x11_clip_drag_out(LinuxShell *s);
 
 #endif // UI_LINUX_HAS_SHELL

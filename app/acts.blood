@@ -690,7 +690,17 @@ pub fn App.press(mut a: App, x: f32, y: f32, button: ui.Button, clicks: u32, mod
                 a.pane.cursor = NONE
                 a.pane.anchor = NONE
             } else if mods.shift { a.pick_to(row) }
-            else if mods.cmd { a.pick_toggle(row) }
+            else if mods.cmd {
+                // Ctrl may be down for a copy by dragging, so one that is selected is only let out
+                // of the rest when the button goes up without a drag.
+                let held = a.takes_hold(x, row) && !a.in_bin()
+                let was = a.pane.picked[e]
+                if was && held { a.pane.cursor = row } else { a.pick_toggle(row) }
+                if held {
+                    a.take_hold(x, y, row)
+                    if was { a.carry.off = true } else { a.carry.only = NONE }
+                }
+            }
             else if clicks >= 2u32 && a.pane.cursor == row && a.pane.picked[e] {
                 // A third press is not a second double click.
                 if clicks == 2u32 && !single { a.open_picked() }
@@ -736,7 +746,12 @@ pub fn App.release(mut a: App, done: bool, mods: ui.Mods) {
         return
     }
     let only = a.carry.only
+    let off = a.carry.off
     a.carry = Carry {}
+    if off {
+        if done && only < a.pane.rows.len() { a.pick_toggle(only) }
+        return
+    }
     // One of several that was pressed and not dragged is then left on its own.
     if done && only != NONE && only < a.pane.rows.len() { a.pick_only(only) }
     if done && row != NONE && row == a.pane.cursor && a.pane.count == 1u64 { a.open_picked() }

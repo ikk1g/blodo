@@ -133,8 +133,8 @@ Where the speed comes from:
 |---|---|---|
 | ![Two panes, side by side](design/readme/panes.webp) | ![A photograph seen over the list](design/readme/look.webp) | ![Numbering photographs, with a preview of their names](design/readme/rename.webp) |
 
-**What it does not do yet:** dragging to or from other programs under X11, changing permissions,
-choosing which program opens a file, and connecting to servers. It does open network folders that are
+**What it does not do yet:** changing permissions, choosing which program opens a file, and
+connecting to servers. It does open network folders that are
 already mounted.
 
 ## Installation
@@ -266,13 +266,14 @@ copies instead of moving, and what is about to happen is outlined and said by th
 Pressing one of several files that are selected and dragging takes all of them with it; letting it
 go without dragging leaves that one selected. **Esc**, closing the pane, or going to another folder
 gives it up. Nothing is dropped on the folder the files are already in, on a folder inside one of
-them, or on a pane that is still being read. The wheel still scrolls the lists meanwhile.
+them, or on a pane that is still being read. The wheel still scrolls the lists meanwhile, where the
+desktop lets it, and a list also goes on by itself with the pointer near its top or its bottom.
 
-On Wayland a drag that leaves the window goes to other programs, and theirs come in. Out there the
+On Wayland and on X11 a drag also goes to other programs, and theirs come in. Under Sway and
+others like it it has to leave the window first, so not to one that lies over it. Out there the
 files are only offered: Blodo never moves nor deletes them, whatever the program that takes them
 does with them. Coming in, they go where they would have gone from one pane, with **Ctrl** copying
-instead of moving, and only the addresses that are files are taken. Under X11 nothing goes out and
-nothing comes in.
+instead of moving, and only the addresses that are files are taken.
 
 ### The panel on the right
 

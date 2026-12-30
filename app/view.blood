@@ -242,7 +242,9 @@ priv fn carry_label(a: App, look: Look, mut v: ui.View<Msg>) {
     let h = 24.0
     // It stays inside the window, however near an edge the pointer is.
     let x = std.num.min(std.num.max(a.carry.at_x + 14.0, 8.0), a.size.w - w - 8.0)
-    let y = std.num.min(std.num.max(a.carry.at_y + 18.0, 8.0), a.size.h - h - 8.0)
+    // Another program's drag has its own picture by the pointer, and the label goes below it.
+    let under = if a.carry.foreign { 84.0 } else { 18.0 }
+    let y = std.num.min(std.num.max(a.carry.at_y + under, 8.0), a.size.h - h - 8.0)
     let style = v.style(ui.Style { overlay: true, blocks_input: false })
     v.stack("carry", ui.Box { h: .Fill, style }) { mut v =>
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: look.raised, radius: 4.0, border_w: 1.0, border_color: look.edge })

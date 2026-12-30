@@ -42,6 +42,10 @@ uint32_t blood_linux_drag_done(uint64_t handle, uint32_t took) {
     (void)handle; (void)took;
     return 0;
 }
+uint32_t blood_linux_drag_early(uint64_t handle) {
+    (void)handle;
+    return 0;
+}
 uint32_t blood_linux_drag_out(uint64_t handle) {
     (void)handle;
     return 0;
