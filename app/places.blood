@@ -297,6 +297,7 @@ fn App.like(mut a: App, paths: Vec<std.path.OsPath>) {
 /// The menu of a folder of the side bar, at `x`, `y` of the window. Without a path it is the trash.
 pub fn App.side_menu(mut a: App, path: std.path.OsPath, x: f32, y: f32) {
     let out: Vec<Item> = [Item { act: .OpenTab, label: a.t.open_tab.clone(), keys: "", on: true }]
+    if !path.is_empty() { out.push(Item { act: .TerminalIn, label: a.t.terminal.clone(), keys: "", on: true }) }
     if a.all_favourites([path.clone()]) { out.push(Item { act: .Like, label: a.t.unlike.clone(), keys: "", on: true }) }
     if a.gvfs_drive(path) is .Some(_) {
         out.push(Item { act: .Unmount, label: a.t.remote.unmount.clone(), keys: "", on: !a.is_unmounting(path), gap: true })
@@ -373,7 +374,7 @@ pub fn App.side_geometry(a: App) -> (Vec<(f32, f32)>, f32) {
             out.push((y, SIDE_DRIVE_H))
             y += SIDE_DRIVE_H
         }
-        y += SIDE_HEAD_H
+        if !net { y += SIDE_GAP + SIDE_HEAD_H }
     }
     (move out, y)
 }
@@ -384,12 +385,14 @@ fn App.side_room(a: App) -> f32 {
     std.num.max(a.size.h - top - FOOT, 1.0)
 }
 
-/// How far the rows have to be pushed down so that the one the keyboard is on shows.
-fn App.side_push(a: App, tops: Vec<(f32, f32)>, at: u64) -> f32 {
-    if at >= tops.len() { return 0.0 }
+/// How many of the first rows are left out so that the one the keyboard is on shows whole.
+fn App.side_skip(a: App, tops: Vec<(f32, f32)>, at: u64) -> u64 {
+    if at >= tops.len() { return 0u64 }
+    let room = a.side_room() - SIDE_TOP - SIDE_END
     let (top, h) = tops[at]
-    let room = a.side_room()
-    std.num.max(SIDE_TOP + top + h + SIDE_END - room, 0.0)
+    let skip: u64 = 0u64
+    while skip < at && top + h - (if skip == 0u64 { 0.0 } else { tops[skip].0 }) > room { skip += 1u64 }
+    skip
 }
 
 /// The path a row leads to, empty for the trash.
@@ -431,7 +434,8 @@ fn App.open_side_row(mut a: App, row: SideRow, behind: bool) {
 fn App.side_row_menu(mut a: App, row: SideRow, at: u64) {
     let (tops, _tall) = a.side_geometry()
     let (top, _h): (f32, f32) = if at < tops.len() { tops[at] } else { (0.0, 0.0) }
-    let push = a.side_push(tops.clone(), at)
+    let skip = a.side_skip(tops, at)
+    let push = if skip == 0u64 { 0.0 } else { tops[skip].0 }
     let base = if a.two() { 0.0 } else { BAR }
     let y = base + SIDE_TOP + top - push
     a.mode = .Browse

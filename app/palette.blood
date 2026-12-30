@@ -44,12 +44,12 @@ fn App.commands(a: App) -> Vec<Command> {
     for (by, label) in [(Column.Name, a.t.name.clone()), (Column.Size, a.t.size.clone()), (Column.Time, a.t.time.clone())] {
         out.push(Command { label: fill(a.t.chrome.sort_by, [label.clone()]), keys: "", msg: .SortBy { by } })
     }
-    out.push(Command { label: a.t.subfolders.clone(), keys: "${a.t.key_ctrl} f", msg: .Dig { on: true } })
+    if !a.in_bin() && !a.pane.hunt.on { out.push(Command { label: a.t.subfolders.clone(), keys: "${a.t.key_ctrl} f", msg: .Dig { on: true } }) }
     if a.errands.len() > 0u64 { out.push(Command { label: a.t.stop.clone(), keys: "", msg: .StopJob { id: a.errands[0u64].id } }) }
-    out.push(Command { label: a.t.undo.clone(), keys: "${a.t.key_ctrl} z", msg: .Undo })
+    if a.undos.len() > 0u64 { out.push(Command { label: a.t.undo.clone(), keys: "${a.t.key_ctrl} z", msg: .Undo }) }
     out.push(Command { label: a.t.chrome.new_tab.clone(), keys: "${a.t.key_ctrl} t", msg: .NewTab })
     out.push(Command { label: a.t.chrome.close_tab.clone(), keys: "${a.t.key_ctrl} w", msg: .CloseTab { ix: NONE } })
-    out.push(Command { label: a.t.chrome.reopen_tab.clone(), keys: "${a.t.key_ctrl} ${a.t.key_shift} t", msg: .ReopenTab })
+    if a.pane.shut.len() > 0u64 { out.push(Command { label: a.t.chrome.reopen_tab.clone(), keys: "${a.t.key_ctrl} ${a.t.key_shift} t", msg: .ReopenTab }) }
     out.push(Command { label: a.t.remote.connect.clone(), keys: "", msg: .Connect })
     out.push(Command { label: a.t.settings.clone(), keys: "${a.t.key_ctrl} ,", msg: .Settings })
     out.push(Command { label: a.t.keys_title.clone(), keys: "f1", msg: .Help })
@@ -162,16 +162,6 @@ priv fn palette(a: App, look: Look, at: u64, mut v: ui.View<Msg>) {
     let marks = if n == 0u64 { NONE } else { std.num.min(at, n - 1u64) }
     v.stack("commands", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
         card(a, look, ui.Rect.new(x, y, w, h), mut v)
-        v.col("field", ui.Box { pad: ui.Insets { left: x + 20.0, top: y + 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
-            v.text_field("in", a.t.chrome.commands_hint, a.field, field_look(look, .Fixed { pt: w - 40.0 }, look.blood, a.field.value.len == 0u64, mut v), { move c => .CommandWrite { change: move c } })
-            v.on_input { move e => match e.kind {
-                .Key { key, .. } => match key {
-                    .Enter | .Down | .Up | .Escape | .PageUp | .PageDown => .Send(.Key { key, mods: e.mods }),
-                    _ => .Pass
-                }
-                _ => .Pass
-            } }
-        }
         if n == 0u64 {
             say(mut v, a.t.chrome.nothing_found, x + 22.0, y + COMMANDS_TOP + 4.0, w - 44.0, COMMAND_H - 1.0, look.dim, font(TEXT))
         }
@@ -185,6 +175,17 @@ priv fn palette(a: App, look: Look, at: u64, mut v: ui.View<Msg>) {
             let (label, wide) = fit_label(mut v, c.label, ((w - 160.0) / ADVANCE).to_u64(), font(TEXT))
             say(mut v, label, x + 22.0, top, wide + 8.0, COMMAND_H - 1.0, if i == marks { look.text } else { look.soft }, font(TEXT))
             if c.keys.len > 0u64 { say_right(mut v, c.keys, x + w - 20.0, top, COMMAND_H - 1.0, look.dim) }
+        }
+        // Last, since nothing is painted after what is inside.
+        v.col("field", ui.Box { pad: ui.Insets { left: x + 20.0, top: y + 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.text_field("in", a.t.chrome.commands_hint, a.field, field_look(look, .Fixed { pt: w - 40.0 }, look.blood, a.field.value.len == 0u64, mut v), { move c => .CommandWrite { change: move c } })
+            v.on_input { move e => match e.kind {
+                .Key { key, .. } => match key {
+                    .Enter | .Down | .Up | .Escape | .PageUp | .PageDown => .Send(.Key { key, mods: e.mods }),
+                    _ => .Pass
+                }
+                _ => .Pass
+            } }
         }
     }
     v.on_input { move e => match e.kind {

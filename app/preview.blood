@@ -461,7 +461,16 @@ fn lasting(secs: u64) -> str {
 }
 
 /// What the card says of what is in it, beside its name.
-fn App.about(a: App, e: u64) -> str {
+fn App.about(a: App, e: u64) -> str { "${a.facts(e)}${a.touched(e)}" }
+
+/// When it was changed, if that is known.
+fn App.touched(a: App, e: u64) -> str {
+    let m = a.pane.page.list.meta[e]
+    if m.known && m.mtime != 0 { a.t.date_text(m.mtime, a.wall, a.zone) } else { "" }
+}
+
+/// The rest of what is known of it, with room after each thing.
+fn App.facts(a: App, e: u64) -> str {
     let out = ""
     let i = a.lens.face()
     // Another one may still be in it.
@@ -480,7 +489,6 @@ fn App.about(a: App, e: u64) -> str {
     }
     let m = a.pane.page.list.meta[e]
     if m.known && (m.flags & (IS_DIR | IS_BROKEN | IS_FAR)) == 0u8 { out.push("${a.t.size_text(m.size)}   ") }
-    if m.known && m.mtime != 0 { out.push(a.t.date_text(m.mtime, a.wall, a.zone)) }
     out
 }
 
@@ -696,7 +704,7 @@ priv fn panel(a: App, look: Look, mut v: ui.View<Msg>) {
         let title = if e == NONE { a.folder_name(here.clone()) } else { line_of(raw) }
         let flags = if e == NONE { 0u8 } else { a.pane.page.list.meta[e].flags }
         say(mut v, file_icon(raw, flags), 18.0, 14.0, 22.0, 22.0, look.bright, font_icon(22.0))
-        let (name, wide) = fit_label(mut v, title, ((w - 40.0) / ADVANCE).to_u64(), font_bold(TEXT))
+        let (name, wide) = fit_label(mut v, title, ((w - 68.0) / ADVANCE).to_u64(), font_bold(TEXT))
         say(mut v, name, 50.0, 10.0, wide + 8.0, 29.0, look.text, font_bold(TEXT))
         block(mut v, 1.0, CARD_TOP - 1.0, w - 1.0, 1.0, look.line)
         // While the card shows the picture, the panel says only what is known of it.
@@ -704,6 +712,8 @@ priv fn panel(a: App, look: Look, mut v: ui.View<Msg>) {
             panel_details(a, look, e, w, CARD_TOP + 1.0, mut v)
         } else {
             let glass = a.panel_glass_h()
+            // Before the glass, since nothing is painted after what is inside.
+            panel_details(a, look, e, w, CARD_TOP + glass + 1.0, mut v)
             let i = a.lens.face()
             let mine = i != NONE
             v.col("glass", ui.Box { pad: ui.Insets { left: 1.0, top: CARD_TOP, right: 0.0, bottom: 0.0 } }) { mut v =>
@@ -717,7 +727,6 @@ priv fn panel(a: App, look: Look, mut v: ui.View<Msg>) {
                     }
                 }
             }
-            panel_details(a, look, e, w, CARD_TOP + glass + 1.0, mut v)
         }
     }
     v.on_input { move e => match e.kind {
@@ -771,8 +780,8 @@ pub fn App.panel_lines(a: App, e: u64) -> Vec<(str, bool)> {
         out.push((a.summary(), false))
         return out
     }
-    let about = a.about(e)
-    if about.len > 0u64 { out.push((about, false)) }
+    // The date goes apart, since a narrow panel has no room for all of it in a line.
+    for text in [a.facts(e), a.touched(e)] { if text.len > 0u64 { out.push((text.clone(), false)) } }
     let folder = parent_of(a.pane.page.entry(e))
     out.push((fill(a.t.chrome.in_folder, [a.folder_name(folder)]), true))
     out

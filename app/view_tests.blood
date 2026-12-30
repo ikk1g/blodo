@@ -313,6 +313,25 @@ test "the foot shows pictures instead of words, and each one does what it says" 
     assert a.mode is .Help
 }
 
+test "the row the keyboard is on shows in a short side bar" {
+    let a = chrome_fixture(4u64)
+    let _ = a.resize(ui.Size { w: 1_300.0, h: 420.0 })
+    let w = ui.Scene.new<Msg>(a.size.w, a.size.h)
+    let sh = ChromeCapture {}
+    a.side_focus()
+    let walk = ui.key("root").child("all").child("mid").child("side").child("walk")
+    // The last disk is under the edge until the keyboard gets to it, and the first place comes back.
+    a.key(.End, PLAIN_KEYS)
+    let _ = w.step_outline_with(a, mut sh, ui.OutlineText {}, draw)
+    let .Some(last) = w.rect_of(walk.child("drive").index(2u64)) else { assert false; return }
+    assert last.y >= BAR && last.y + last.h <= a.size.h - FOOT
+    a.key(.Home, PLAIN_KEYS)
+    w.invalidate()
+    let _ = w.step_outline_with(a, mut sh, ui.OutlineText {}, draw)
+    let .Some(first) = w.rect_of(walk.child("place").index(0u64)) else { assert false; return }
+    assert first.y == BAR + SIDE_TOP
+}
+
 test "F6 walks the side bar, and Enter and Esc leave it" {
     let a = chrome_fixture(20u64)
     let _ = a.resize(ui.Size { w: 1_300.0, h: 760.0 })

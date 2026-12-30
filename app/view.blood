@@ -396,7 +396,8 @@ priv fn crumbs_row(a: App, p: Pane, right: bool, look: Look, mut v: ui.View<Msg>
                 v.stack_at("sep", i, fixed(w, 26.0, ui.StyleId.none())) { mut v => say_mid(mut v, gap, 0.0, 0.0, w, 25.0, look.dim, font(TEXT)) }
             }
             let last = i + 1u64 == n
-            let most = if last && !first { ((room - 3.0 * ADVANCE - 17.0) / ADVANCE).to_u64() } else { CRUMB_LETTERS }
+            let dots = if from > 0u64 { 3.0 * ADVANCE + 5.0 } else { 0.0 }
+            let most = if last && !first { (std.num.max(room - dots - 12.0, 0.0) / ADVANCE).to_u64() } else { CRUMB_LETTERS }
             let (text, wide) = fit_label(mut v, list[i].label, std.num.min(most, std.num.min(letters(list[i].label), CRUMB_LETTERS)), font(TEXT))
             let w = wide + 12.0
             v.stack_at("crumb", i, fixed(w, 26.0, hot)) { mut v =>
@@ -420,9 +421,9 @@ priv fn side(a: App, look: Look, mut v: ui.View<Msg>) {
     let w = a.side()
     let at = match a.mode { .Side { at } => at, _ => NONE }
     let (tops, _tall) = a.side_geometry()
-    let push = if at == NONE { 0.0 } else { a.side_push(tops.clone(), at) }
+    let skip = if at == NONE { 0u64 } else { a.side_skip(tops, at) }
     let rev = ui.Stamp.stamp((a.chrome_stamp(), a.pane.page.path.view_of(), a.home.view_of(), a.places.len()))
-    rev = ui.stamp_mix(rev, ui.Stamp.stamp((a.mode is .Side { .. }, at, push, w)))
+    rev = ui.stamp_mix(rev, ui.Stamp.stamp((a.mode is .Side { .. }, at, skip, w)))
     for p in a.places {
         rev = ui.stamp_mix(rev, ui.Stamp.stamp((match p.what {
             .Home => 0u8, .Desktop => 1u8, .Downloads => 2u8, .Documents => 3u8, .Pictures => 4u8,
@@ -437,52 +438,60 @@ priv fn side(a: App, look: Look, mut v: ui.View<Msg>) {
     }
     v.col_rev("side", rev, ui.Box { w: .Fixed { pt: w }, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
         block(mut v, w - 1.0, 0.0, 1.0, a.size.h, look.line)
-        // The keyboard scrolls the rows to the one it is on, which needs a fresh scroll to do it.
-        let key = if at == NONE { "rows" } else { "rows-$at" }
-        v.scroll(key, ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: SIDE_TOP, right: 0.0, bottom: SIDE_END } }) { mut v =>
-            if push > 0.0 { v.spacer("push", .Fill, .Fixed { pt: push }) }
-            let hot = v.style(ui.Style { hover_bg: .Some(look.hover) })
-            let here = a.pane.page.path.view_of()
-            // The deepest place this folder is in.
-            let inside = NONE
-            for i in 0u64..a.places.len() {
-                let p = a.places[i].path.view_of()
-                if !a.in_bin() && is_under(here, p) && (inside == NONE || p.len > a.places[inside].path.len()) { inside = i }
-            }
-            let names = a.place_names()
-            let own = a.side_own()
-            for i in 0u64..=a.places.len() {
-                let trash = i == a.places.len()
-                // The favourites and the trash go apart.
-                if trash || i == own { v.spacer(if trash { "s" } else { "s2" }, .Fill, .Fixed { pt: SIDE_GAP }) }
-                let label = fit(if trash { a.t.bin.clone() } else { names[i].clone() }, 18u64)
-                let on = if trash { a.in_bin() } else { i == inside && std.bytes.eq(here, a.places[i].path.view_of()) }
-                v.stack_at("place", i, fixed(w - 1.0, SIDE_PLACE_H, hot)) { mut v =>
-                    let text_w = letters(label).to_f32() * ADVANCE
-                    if on { paint_stamp(mut v, ui.Rect.new(14.0, 4.0, text_w + 18.0, 24.0), look.stamp, seed_of(label)) }
-                    say(mut v, label, 23.0, 0.0, text_w + 8.0, 31.0, if on { look.ink } else if i == inside { look.bright } else { look.soft }, if on || i == inside { font_bold(TEXT) } else { font(TEXT) })
-                    if at == i { side_mark(mut v, w - 1.0, SIDE_PLACE_H, look.bright) }
-                }
-                v.on_click(.Place { ix: i })
-                other_buttons(if trash { std.path.OsPath.new() } else { a.places[i].path.clone() }, true, mut v)
-            }
-            v.spacer("s3", .Fill, .Fixed { pt: SIDE_SEAM })
-            side_head(a, w, look, "devices", a.t.chrome.devices, false, mut v)
-            let seen: u64 = 0u64
-            for i in drive_order(a.drives) {
-                // The disks of this computer come first, and the network after.
-                if drive_is_network(a.drives[i]) { continue }
-                drive_row(a, w, look, i, seen, here, hot, at, mut v)
-                seen += 1u64
-            }
-            // Always, so that a server can be reached from here.
-            side_head(a, w, look, "network", a.t.chrome.network, true, mut v)
-            for i in drive_order(a.drives) {
-                if !drive_is_network(a.drives[i]) { continue }
-                drive_row(a, w, look, i, seen, here, hot, at, mut v)
-                seen += 1u64
-            }
+        let pad = ui.Insets { left: 0.0, top: SIDE_TOP, right: 0.0, bottom: SIDE_END }
+        // The wheel scrolls it, but the keyboard says itself which rows show.
+        if at == NONE { v.scroll("rows", ui.Box { h: .Fill, pad }) { mut v => side_list(a, w, look, at, 0u64, mut v) } }
+        else { v.col("walk", ui.Box { h: .Fill, pad }) { mut v => side_list(a, w, look, at, skip, mut v) } }
+    }
+}
+
+/// The rows of the side bar, `at` being the one the keyboard is on, without the first `skip`.
+priv fn side_list(a: App, w: f32, look: Look, at: u64, skip: u64, mut v: ui.View<Msg>) {
+    let hot = v.style(ui.Style { hover_bg: .Some(look.hover) })
+    let here = a.pane.page.path.view_of()
+    // The deepest place this folder is in.
+    let inside = NONE
+    for i in 0u64..a.places.len() {
+        let p = a.places[i].path.view_of()
+        if !a.in_bin() && is_under(here, p) && (inside == NONE || p.len > a.places[inside].path.len()) { inside = i }
+    }
+    let names = a.place_names()
+    let own = a.side_own()
+    for i in skip..=a.places.len() {
+        let trash = i == a.places.len()
+        // The favourites and the trash go apart.
+        if (trash || i == own) && skip < i || i == 0u64 && own == 0u64 { v.spacer(if trash { "s" } else { "s2" }, .Fill, .Fixed { pt: SIDE_GAP }) }
+        let label = fit(if trash { a.t.bin.clone() } else { names[i].clone() }, 18u64)
+        let on = if trash { a.in_bin() } else { i == inside && std.bytes.eq(here, a.places[i].path.view_of()) }
+        v.stack_at("place", i, fixed(w - 1.0, SIDE_PLACE_H, hot)) { mut v =>
+            let text_w = letters(label).to_f32() * ADVANCE
+            if on { paint_stamp(mut v, ui.Rect.new(14.0, 4.0, text_w + 18.0, 24.0), look.stamp, seed_of(label)) }
+            say(mut v, label, 23.0, 0.0, text_w + 8.0, 31.0, if on { look.ink } else if i == inside { look.bright } else { look.soft }, if on || i == inside { font_bold(TEXT) } else { font(TEXT) })
+            if at == i { side_mark(mut v, w - 1.0, SIDE_PLACE_H, look.bright) }
         }
+        v.on_click(.Place { ix: i })
+        other_buttons(if trash { std.path.OsPath.new() } else { a.places[i].path.clone() }, true, mut v)
+    }
+    if skip < a.side_drive_at(0u64) {
+        v.spacer("s3", .Fill, .Fixed { pt: SIDE_SEAM })
+        side_head(a, w, look, "devices", a.t.chrome.devices, false, mut v)
+    }
+    let seen: u64 = 0u64
+    for i in drive_order(a.drives) {
+        // The disks of this computer come first, and the network after.
+        if drive_is_network(a.drives[i]) { continue }
+        if a.side_drive_at(seen) >= skip { drive_row(a, w, look, i, seen, here, hot, at, mut v) }
+        seen += 1u64
+    }
+    // Always, so that a server can be reached from here.
+    if skip < a.side_drive_at(seen) {
+        v.spacer("s4", .Fill, .Fixed { pt: SIDE_GAP })
+        side_head(a, w, look, "network", a.t.chrome.network, true, mut v)
+    }
+    for i in drive_order(a.drives) {
+        if !drive_is_network(a.drives[i]) { continue }
+        if a.side_drive_at(seen) >= skip { drive_row(a, w, look, i, seen, here, hot, at, mut v) }
+        seen += 1u64
     }
 }
 
@@ -554,8 +563,11 @@ priv fn columns(w: f32) -> Columns {
     Columns { name: 48.0, name_w: std.num.max(end - 48.0, 40.0), size, size_w, time, time_w }
 }
 
+/// How wide the columns of the pane on one side are, in either view.
+priv fn App.cols_w(a: App, right: bool) -> f32 { if a.settings.grid { a.pane_w(right) } else { a.pane_w(right) - EDGE } }
+
 priv fn heads(a: App, p: Pane, right: bool, look: Look, mut v: ui.View<Msg>) {
-    let c = columns(a.pane_w(right))
+    let c = columns(a.cols_w(right))
     let hot = v.style(ui.Style { hover_color: .Some(look.text) })
     v.row("heads", ui.Box { h: .Fixed { pt: HEAD } }) { mut v =>
         block(mut v, 0.0, HEAD - 1.0, a.pane_w(right), 1.0, look.line)
@@ -620,7 +632,7 @@ priv fn list(a: App, p: Pane, right: bool, look: Look, mut v: ui.View<Msg>) {
 }
 
 priv fn rows(a: App, p: Pane, right: bool, writing: u64, look: Look, w: f32, mut v: ui.View<Msg>) {
-    let c = columns(w)
+    let c = columns(w - EDGE)
     let (first, last) = a.sight_of(p, right)
     let room = (c.name_w / ADVANCE).to_u64()
     let words = Words.of(p.query.value)
@@ -633,7 +645,7 @@ priv fn rows(a: App, p: Pane, right: bool, writing: u64, look: Look, w: f32, mut
         let y = a.plan_in(right).at(r, p.scroll).y
         let on = p.picked[e]
         let faint = p.faded[e] || (m.flags & IS_HIDDEN) != 0u8
-        if on { block(mut v, 0.0, y, w, ROW, look.wash) } else if r == p.over { block(mut v, 0.0, y, w, ROW, look.hover) }
+        if on { block(mut v, 0.0, y, w - EDGE, ROW, look.wash) } else if r == p.over { block(mut v, 0.0, y, w - EDGE, ROW, look.hover) }
 
         say(mut v, file_icon(raw, m.flags), 14.0, y + 4.0, 22.0, 22.0, look.tint(m.flags, on, faint), font_icon(22.0))
 
@@ -704,13 +716,19 @@ pub fn match_in(text: str, words: Words, k: u64) -> Option<Hit> {
     .None
 }
 
+/// What a search that found nothing says: that it left out the hidden files, unless they were
+/// searched too.
+pub fn App.none_found_how(a: App) -> str {
+    if a.settings.hidden { a.t.none_found_how.clone() } else { a.t.none_found_hidden.clone() }
+}
+
 /// An empty list says why, and what to do about it.
 priv fn nothing(a: App, p: Pane, look: Look, w: f32, h: f32, mut v: ui.View<Msg>) {
     if !p.opened || (p.waiting && p.page.list.len() == 0u64 && !p.in_bin()) { return }
     let hidden = p.page.list.len()
     let query = p.query.value
     if p.hunt.on {
-        let how = if p.hunt.done { a.t.none_found_how.clone() } else { fill(a.t.searching_how, [a.t.count_of(p.hunt.seen, a.t.seen)]) }
+        let how = if p.hunt.done { a.none_found_how() } else { fill(a.t.searching_how, [a.t.count_of(p.hunt.seen, a.t.seen)]) }
         void(look, if p.hunt.done { a.t.none_found } else { a.t.searching }, how, w, h, mut v)
         return
     }
@@ -744,7 +762,7 @@ priv fn foot(a: App, look: Look, mut v: ui.View<Msg>) {
     let summary = ui.Stamp.stamp((a.pane.rows.len(), a.pane.whole, a.pane.count, a.pane.weight))
     let rev = ui.Stamp.stamp((a.chrome_stamp(), summary, a.settings.grid, (a.pane.query.value.len > 0u64, a.in_bin())))
     // What the buttons of the foot say of the window.
-    rev = ui.stamp_mix(rev, ui.Stamp.stamp((a.two(), a.panel, a.mode is .Help, a.mode is .Settings { .. })))
+    rev = ui.stamp_mix(rev, ui.Stamp.stamp((a.two(), a.panel_on(), a.mode is .Help, a.mode is .Settings { .. })))
     v.row_rev("foot", rev, box) { mut v => foot_contents(a, look, mut v) }
 }
 

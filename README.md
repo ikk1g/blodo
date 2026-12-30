@@ -113,6 +113,7 @@ Where the speed comes from:
 - **Every panel made wider or narrower**, by its line: the side bar, the pane on the left, and
   the panel on the right.
 - **Bulk rename** with a live preview.
+- **Right click** makes a file or opens a terminal in the folder.
 - **Archives**: compresses to and extracts from ZIP, TAR, TAR.GZ, TAR.ZST, and TAR.XZ on
   its own.
 - **Undo** for copying, moving, renaming, and throwing away.
