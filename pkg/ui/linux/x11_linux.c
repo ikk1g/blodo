@@ -262,6 +262,13 @@ static void x11_dnd_motion(LinuxShell *s, X11ClipState *cs, int16_t rx, int16_t 
 static void x11_dnd_release(LinuxShell *s, X11ClipState *cs, int16_t rx, int16_t ry, xcb_timestamp_t time);
 static void x11_dnd_cancel(LinuxShell *s, X11ClipState *cs);
 
+// Whether the button still holds this window's own drag. Once it is up, what is left is between the
+// two programs, and the pointer and the keys are the window's again: a later click is only a click.
+static bool x11_dnd_held(const X11ClipState *cs) {
+    return cs && cs->dnd_out_active && !cs->dnd_dropped && !cs->dnd_drop_waits
+        && !(cs->dnd_own && cs->dnd_phase == DND_DROPPED);
+}
+
 static X11ClipState *x11_clip_find(const LinuxShell *s) {
     if (!s) return NULL;
     pthread_mutex_lock(&g_x11_clip_mu);
@@ -1779,14 +1786,14 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
                 uint32_t eff_group = x11_effective_group(kp->state, s->x11_has_xkb, s->x11_mod_mode_switch);
                 xkb_state_update_mask(s->xkb_st, x11_state_mods(s, kp->state), 0, 0, 0, 0, eff_group);
                 xkb_keysym_t xkb_sym = xkb_state_key_get_one_sym(s->xkb_st, kp->detail);
-                if (cs && cs->dnd_out_active && xkb_sym == XKB_KEY_Control_L) {
+                if (x11_dnd_held(cs) && xkb_sym == XKB_KEY_Control_L) {
                     cs->dnd_ctrl_known = 1u;
                     cs->dnd_ctrl_key = 1u;
-                } else if (cs && cs->dnd_out_active && xkb_sym == XKB_KEY_Control_R) {
+                } else if (x11_dnd_held(cs) && xkb_sym == XKB_KEY_Control_R) {
                     cs->dnd_ctrl_known = 1u;
                     cs->dnd_ctrl_key = 1u;
                 }
-                if (cs && cs->dnd_out_active && xkb_sym == XKB_KEY_Escape) {
+                if (x11_dnd_held(cs) && xkb_sym == XKB_KEY_Escape) {
                     x11_dnd_cancel(s, cs);
                 } else {
                     bool core_override = false;
@@ -1805,7 +1812,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
             x11_repeat_record_release(
                 &s->x11_has_rel, &s->x11_last_rel_detail, &s->x11_last_rel_time,
                 s->no_key, synthetic, (uint8_t)kr->detail, (uint32_t)kr->time, (uint32_t)XCB_CURRENT_TIME);
-            if (cs && cs->dnd_out_active && s->xkb_st) {
+            if (x11_dnd_held(cs) && s->xkb_st) {
                 xkb_keysym_t rel_sym = xkb_state_key_get_one_sym(s->xkb_st, kr->detail);
                 if (rel_sym == XKB_KEY_Control_L || rel_sym == XKB_KEY_Control_R) {
                     cs->dnd_ctrl_known = 1u;
@@ -1833,7 +1840,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
         } else if (type == XCB_MOTION_NOTIFY) {
             if (!s->ignores_mouse) {
                 const xcb_motion_notify_event_t *mn = (const xcb_motion_notify_event_t *)ev;
-                if (cs && cs->dnd_out_active) {
+                if (x11_dnd_held(cs)) {
                     cs->dnd_ctrl_known = 1u;
                     cs->dnd_ctrl_key = (mn->state & XCB_MOD_MASK_CONTROL) != 0u ? 1u : 0u;
                     x11_dnd_motion(s, cs, mn->root_x, mn->root_y, mn->time);
@@ -1843,7 +1850,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
                 }
             }
         } else if (type == XCB_LEAVE_NOTIFY) {
-            if (!s->ignores_mouse && !(cs && cs->dnd_out_active)) {
+            if (!s->ignores_mouse && !x11_dnd_held(cs)) {
                 const xcb_leave_notify_event_t *ln = (const xcb_leave_notify_event_t *)ev;
                 // Keep drags on button 1 intact; X11 sends UNGRAB if release lands outside.
                 // Skip GRAB (e.g. click-to-focus replay) and child-window (INFERIOR) crossings.
@@ -1859,7 +1866,9 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
             if (!s->ignores_mouse) {
                 const xcb_button_press_event_t *bp = (const xcb_button_press_event_t *)ev;
                 uint32_t btn = 0u;
-                if (cs && cs->dnd_out_active && bp->detail == 1u) {
+                // A new press gives up a drop that the other program has not answered.
+                if (cs && cs->dnd_drop_waits && type == XCB_BUTTON_PRESS) x11_dnd_cancel(s, cs);
+                if (x11_dnd_held(cs) && bp->detail == 1u) {
                     if (type == XCB_BUTTON_RELEASE) {
                         cs->dnd_ctrl_known = 1u;
                         cs->dnd_ctrl_key = (bp->state & XCB_MOD_MASK_CONTROL) != 0u ? 1u : 0u;
@@ -2498,8 +2507,6 @@ static void x11_dnd_cancel(LinuxShell *s, X11ClipState *cs) {
 }
 
 static void x11_dnd_motion(LinuxShell *s, X11ClipState *cs, int16_t rx, int16_t ry, xcb_timestamp_t time) {
-    // The button is up already: where the pointer goes after that changes nothing.
-    if (cs->dnd_dropped || cs->dnd_drop_waits || (cs->dnd_own && cs->dnd_phase == DND_DROPPED)) return;
     cs->dnd_root_x = rx;
     cs->dnd_root_y = ry;
     bool copy = x11_dnd_copy_held(s, cs);
