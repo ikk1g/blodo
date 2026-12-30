@@ -380,6 +380,16 @@ test "F6 walks the side bar, and Enter and Esc leave it" {
     assert a.mode is .Browse
 }
 
+test "F6 from the side bar goes back to the list, whoever asks" {
+    let a = chrome_fixture(4u64)
+    let _ = a.resize(ui.Size { w: 1_300.0, h: 760.0 })
+    a.side_focus()
+    assert a.mode is .Side { .. }
+    // The same command again, with the keys already in the side bar.
+    a.side_focus()
+    assert a.mode is .Browse && a.focus is .List
+}
+
 /// Types in the field that has the keys, as the window does with a commit.
 priv fn typed_text(text: str) -> ui.FieldChange {
     let empty = ui.TextField {}

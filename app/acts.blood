@@ -403,9 +403,12 @@ pub fn App.cancel(mut a: App) {
         a.auth_cancel()
         return
     }
+    // Nothing that was pressed opens when it comes up, since Escape gave it up.
+    a.tap = NONE
+    a.tap_path = std.path.OsPath.new()
     // What the button took is let go, and nothing happens when it comes up or if it moves later.
     if a.holds() {
-        a.carry = Carry {}
+        a.give_up()
         a.forget_lent()
         return
     }
@@ -667,6 +670,7 @@ pub fn App.press(mut a: App, x: f32, y: f32, button: ui.Button, clicks: u32, mod
     }
     a.focus = .List
     a.tap = NONE
+    a.tap_path = std.path.OsPath.new()
     a.carry = Carry {}
     if a.mode is .Menu { .. } {
         a.mode = .Browse
@@ -717,12 +721,12 @@ pub fn App.press(mut a: App, x: f32, y: f32, button: ui.Button, clicks: u32, mod
                 a.take_hold(x, y, row)
                 // Who clicks twice out of habit does not go two folders in, and who clicks elsewhere to
                 // be done with a name does not want what is there.
-                if single && clicks < 2u32 && !naming { a.tap = row }
+                if single && clicks < 2u32 && !naming { a.set_tap(row, e) }
             } else {
                 a.pick_only(row)
                 a.peek(e, true)
                 a.drag = .Rows
-                if single && clicks < 2u32 && !naming { a.tap = row }
+                if single && clicks < 2u32 && !naming { a.set_tap(row, e) }
             }
         }
         .Right => {
@@ -746,15 +750,29 @@ pub fn App.release(mut a: App, done: bool, mods: ui.Mods) {
         return
     }
     let only = a.carry.only
+    let only_path = a.carry.only_path.clone()
     let off = a.carry.off
     a.carry = Carry {}
     if off {
-        if done && only < a.pane.rows.len() { a.pick_toggle(only) }
+        if done && a.row_is(only, only_path) { a.pick_toggle(only) }
         return
     }
     // One of several that was pressed and not dragged is then left on its own.
-    if done && only != NONE && only < a.pane.rows.len() { a.pick_only(only) }
-    if done && row != NONE && row == a.pane.cursor && a.pane.count == 1u64 { a.open_picked() }
+    if done && a.row_is(only, only_path) { a.pick_only(only) }
+    if done && a.row_is(row, a.tap_path) && row == a.pane.cursor && a.pane.count == 1u64 { a.open_picked() }
+}
+
+/// The row that opens when it is let go, with the entry that is in it now.
+fn App.set_tap(mut a: App, row: u64, e: u64) {
+    a.tap = row
+    a.tap_path = a.pane.page.entry(e)
+}
+
+/// Whether the row of the pane with the focus still holds the entry that was there, and not another
+/// one, since a folder read again between two presses puts another file in it.
+fn App.row_is(a: App, row: u64, was: std.path.OsPath) -> bool {
+    if row == NONE || row >= a.pane.rows.len() { return false }
+    a.pane.page.entry(a.pane.rows[row].to_u64()) == was
 }
 
 pub fn App.drag_to(mut a: App, x: f32, y: f32, mods: ui.Mods) {

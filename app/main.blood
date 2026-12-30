@@ -94,13 +94,14 @@ fn turn(l: Line, mut st: Stage, mut sh: ui.Window, mut w: ui.Scene<Msg>, mut a: 
 
     let dirty = a.resize(w.vp())
     let _ = sh.set_cursor(a.pointer())
+    // A drop comes before anything moves: it goes where the lists were drawn, as last seen.
+    if drag_watch(sh, mut a, mut st) { dirty = true }
     if a.tick(dt) { dirty = true }
     if a.errands.len() > 0u64 {
         for i in 0u64..l.hands.len() { if a.follow(l.hands[i]) { dirty = true } }
     }
     if a.mode is .Preview || a.settings.grid || a.panel_on() { a.lens.density = if sh.window_display() is .Some(d) { d.scale } else { 1.0 } }
     if a.look_closer() { dirty = true }
-    if drag_watch(sh, mut a, mut st) { dirty = true }
     let off = carry_out(l, sh, mut a)
     // The card has just gone to another one.
     if a.awaited() is .Some(since) && since == now { off = true }
@@ -323,7 +324,7 @@ priv fn drag_watch(sh: ui.Window, mut a: App, mut st: Stage) -> bool needs { ui.
     if look.phase == 2u32 {
         // It was let go here, even if this is the first thing known about it.
         let text = if look.len > 0u64 { shown_name(st.drag.view_range(0u64, look.len)) } else { "" }
-        let _ = a.drag_over(look.x, look.y, look.own != 0u32, look.action, text)
+        let _ = a.drag_over(look.x, look.y, look.own != 0u32, look.action, text, look.fresh != 0u32)
         let took = a.drag_drop(look.action)
         let _ = Desktop.drag_done(sh.host_handle(), if took { 1u32 } else { 0u32 })
         changed = true
@@ -331,7 +332,7 @@ priv fn drag_watch(sh: ui.Window, mut a: App, mut st: Stage) -> bool needs { ui.
         let text = if look.len > 0u64 { shown_name(st.drag.view_range(0u64, look.len)) } else { "" }
         let known = a.drag_in is .Some(_)
         let (x, y, to, copies) = (a.carry.at_x, a.carry.at_y, a.carry.to, a.carry.copy)
-        let say = a.drag_over(look.x, look.y, look.own != 0u32, look.action, text)
+        let say = a.drag_over(look.x, look.y, look.own != 0u32, look.action, text, look.fresh != 0u32)
         let (ok, copy) = match say {
             .Take { copy } => (true, copy)
             .Refuse => (false, false)

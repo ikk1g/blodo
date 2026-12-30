@@ -404,9 +404,14 @@ fn App.side_path(a: App, row: SideRow) -> std.path.OsPath {
     }
 }
 
-/// F6: the keyboard walks the side bar, if it shows.
+/// F6: the keyboard walks the side bar, if it shows, and goes back to the list from there.
 pub fn App.side_focus(mut a: App) {
     if a.side() == 0.0 { return }
+    if a.mode is .Side { .. } {
+        a.mode = .Browse
+        a.focus = .List
+        return
+    }
     if !(a.mode is .Browse) { return }
     // It starts on the place the folder on screen is in, the deepest one, or on the first.
     let at: u64 = 0u64

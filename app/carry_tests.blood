@@ -593,7 +593,7 @@ test "a source that only copies copies, and web addresses are left out" {
     assert b.drag_over(tx, ty, false, 2u32, "https://ejemplo.org/a\r\n") is .Refuse
     assert b.carry.paths.len() == 0u64
     // One that is a file is taken, and the others left out.
-    assert b.drag_over(tx, ty, false, 2u32, "https://ejemplo.org/a\r\nfile:///otro/b.txt\r\n") is .Take { .. }
+    assert b.drag_over(tx, ty, false, 2u32, "https://ejemplo.org/a\r\nfile:///otro/b.txt\r\n", true) is .Take { .. }
     assert b.carry.paths.len() == 1u64
 }
 
@@ -627,4 +627,220 @@ test "a card or a menu open gives no target" {
     assert a.carry.to is .None
     a.mode = .Browse
     assert a.drag_over(tx, ty, false, 2u32, "") is .Take { .. }
+}
+
+test "the trash takes nothing as a copy" {
+    let a = carry_room()
+    let bin = a.places.len()
+    let y = carry_side_win(a, bin)
+    // Dragging with ctrl over the trash gives it no target, and nothing is trashed.
+    let (tx, ty) = carry_empty_win(a, true)
+    carry_to(mut a, 2u64, tx, ty, ui.Mods {})
+    a.drag_to(10.0 - a.list_x(), y - a.list_y(), ui.Mods { cmd: true })
+    assert a.carry.to is .None && a.carry_text() == "nota"
+    a.release(true, ui.Mods { cmd: true })
+    assert wishes(mut a) == "" && a.errands.len() == 0u64
+
+    // Ctrl pressed when the button comes up is the same, over what said move before.
+    let b = carry_room()
+    let bin_y = carry_side_win(b, b.places.len())
+    carry_to(mut b, 2u64, 10.0, bin_y, ui.Mods {})
+    assert b.carry_side() == b.places.len()
+    b.release(true, ui.Mods { cmd: true })
+    assert wishes(mut b) == "" && b.errands.len() == 0u64
+
+    // A move still goes to the trash.
+    let c = carry_room()
+    let move_y = carry_side_win(c, c.places.len())
+    carry_to(mut c, 2u64, 10.0, move_y, ui.Mods {})
+    assert c.carry_side() == c.places.len()
+    c.release(true, ui.Mods {})
+    assert wishes(mut c) == "tira /casa/nota"
+
+    // Another program's drag that only offers a copy takes nothing there either.
+    let d = carry_room()
+    let copy_y = carry_side_win(d, d.places.len())
+    assert d.drag_over(10.0, copy_y, false, 1u32, "file:///otro/a.txt\r\n") is .Refuse
+    assert !d.drag_drop(1u32) && wishes(mut d) == "" && d.errands.len() == 0u64
+}
+
+test "a point out of the window takes nothing, the side bar included" {
+    let a = carry_room()
+    let y = carry_side_win(a, a.places.len())
+    // Left of the window, at the height of the trash.
+    carry_to(mut a, 2u64, -5.0, y, ui.Mods {})
+    assert a.carrying() && a.carry.to is .None && a.carry_text() == "nota"
+    a.release(true, ui.Mods {})
+    assert wishes(mut a) == ""
+}
+
+test "a drag given up here is refused until the desktop says it ended" {
+    let text = "file:///otro/a.txt\r\n"
+    let a = carry_room()
+    let (tx, ty) = carry_empty_win(a, true)
+    assert a.drag_over(tx, ty, false, 2u32, text) is .Take { .. }
+    // Going to another folder gives it up.
+    a.go(path("/casa/fotos"))
+    let _ = wishes(mut a)
+    let (x2, y2) = carry_empty_win(a, true)
+    assert a.drag_over(x2, y2, false, 2u32, "") is .Refuse
+    assert a.carry.to is .None && !a.drag_drop(2u32) && wishes(mut a) == ""
+    // A new offer starts clean.
+    assert a.drag_over(x2, y2, false, 2u32, "file:///otro/b.txt\r\n", true) is .Take { .. }
+    assert a.drag_drop(2u32)
+    assert wishes(mut a) == "mueve /otro/b.txt a /fuera"
+
+    // Escape gives it up too, and the desktop saying it left makes the next one taken.
+    let b = carry_room()
+    let (tx, ty) = carry_empty_win(b, true)
+    assert b.drag_over(tx, ty, false, 2u32, text) is .Take { .. }
+    b.cancel()
+    assert !b.carrying() && b.drag_over(tx, ty, false, 2u32, "") is .Refuse
+    assert !b.drag_drop(2u32) && wishes(mut b) == ""
+    b.drag_left()
+    assert b.drag_over(tx, ty, false, 2u32, text) is .Take { .. }
+}
+
+test "a lend that has not started yet is not started after it is let go" {
+    let a = carry_room()
+    let b = a.plan().at(2u64, 0.0)
+    a.press(20.0, b.y + ROW / 2.0, .Left, 1u32, ui.Mods {})
+    a.drag_to(0.0 - a.list_x() - 20.0, 0.0 - a.list_y() - 20.0, ui.Mods {})
+    assert a.lent_out && a.wants.len() == 1u64
+    a.cancel()
+    assert !a.lent_out && wishes(mut a) == ""
+}
+
+test "a drag that ends out there takes the carry with it" {
+    let a = carry_room()
+    let b = a.plan().at(2u64, 0.0)
+    a.press(20.0, b.y + ROW / 2.0, .Left, 1u32, ui.Mods {})
+    a.drag_to(0.0 - a.list_x() - 20.0, 0.0 - a.list_y() - 20.0, ui.Mods {})
+    assert a.lent_out && a.carry.going
+    let _ = wishes(mut a)
+    // Finished out there without any word of it going out.
+    assert a.drag_out(2u32)
+    assert !a.lent_out && !a.carrying() && !a.holds()
+}
+
+test "with a card open a drag has no target and does nothing" {
+    let a = carry_room()
+    let (tx, ty) = carry_empty_win(a, true)
+    carry_to(mut a, 2u64, tx, ty, ui.Mods {})
+    assert a.carry_pane(true)
+    a.mode = .Help
+    // What is under the pointer is asked again.
+    a.carry_follow()
+    assert a.carry.to is .None && a.carry_text() == "nota"
+    a.release(true, ui.Mods {})
+    assert wishes(mut a) == "" && a.errands.len() == 0u64 && !a.holds()
+
+    // And without asking again, the button coming up does nothing either.
+    let b = carry_room()
+    carry_to(mut b, 2u64, tx, ty, ui.Mods {})
+    assert b.carry_pane(true)
+    b.mode = .Help
+    b.release(true, ui.Mods {})
+    assert wishes(mut b) == "" && b.errands.len() == 0u64
+}
+
+test "one offer replacing another takes its files, not the old ones" {
+    let a = carry_room()
+    let (tx, ty) = carry_empty_win(a, true)
+    assert a.drag_over(tx, ty, false, 2u32, "file:///otro/a.txt\r\n") is .Take { .. }
+    assert a.carry.paths.len() == 1u64
+    // The next offer, at the same place, with other files.
+    assert a.drag_over(tx, ty, false, 2u32, "file:///otro/b.txt\r\n", true) is .Take { .. }
+    assert a.carry.paths.len() == 1u64 && a.carry.paths[0u64] == path("/otro/b.txt")
+    assert a.drag_drop(2u32)
+    assert wishes(mut a) == "mueve /otro/b.txt a /fuera"
+
+    // A new offer with no addresses at all takes nothing of the old one.
+    let b = carry_room()
+    assert b.drag_over(tx, ty, false, 2u32, "file:///otro/a.txt\r\n") is .Take { .. }
+    assert b.drag_over(tx, ty, false, 2u32, "", true) is .Refuse
+    assert b.carry.paths.len() == 0u64 && !b.drag_drop(2u32)
+}
+
+test "a drop that starts no job says so" {
+    let a = carry_room()
+    // The folder it goes into is on a share that is being unmounted.
+    let stance = a.lean_over()
+    a.pane.page.list.guard.far = true
+    a.sit_back(move stance)
+    a.unmounting = [path("/fuera")]
+    let (tx, ty) = carry_empty_win(a, true)
+    assert a.drag_over(tx, ty, false, 2u32, "file:///otro/a.txt\r\n") is .Take { .. }
+    assert !a.drag_drop(2u32)
+    assert wishes(mut a) == "" && a.errands.len() == 0u64
+    assert said(a) == "se está usando"
+}
+
+test "a row the folder read again moved does not select another file" {
+    let a = carry_room()
+    // Press `nota`, the last row, without a drag.
+    let b = a.plan().at(2u64, 0.0)
+    a.press(20.0, b.y + ROW / 2.0, .Left, 1u32, ui.Mods {})
+    assert a.holds() && a.carry.only == 2u64
+    // The folder is read again, and `nota` is no longer in that row.
+    answer(mut a, "/casa", ["docs/", "fotos/", "casa", "nota"], 1)
+    // Letting go does not take what is in that row now.
+    a.release(true, ui.Mods {})
+    assert screen(a) == "docs fotos casa [nota]"
+}
+
+test "escape lets go of a press that one click would have opened" {
+    let a = carry_room()
+    a.settings.single = true
+    let b = a.plan().at(1u64, 0.0)
+    a.press(20.0, b.y + ROW / 2.0, .Left, 1u32, ui.Mods {})
+    assert a.tap == 1u64
+    a.cancel()
+    assert a.tap == NONE
+    let _ = wishes(mut a)
+    a.release(true, ui.Mods {})
+    // What was pressed is not opened after it was given up.
+    assert a.pane.trip is .None && wishes(mut a) == ""
+}
+
+test "with ctrl a place of the side bar takes a copy, unlike the trash" {
+    let a = carry_room()
+    let y = carry_side_win(a, 0u64)
+    carry_to(mut a, 2u64, 10.0, y, ui.Mods { cmd: true })
+    assert a.carry_side() == 0u64
+    a.release(true, ui.Mods { cmd: true })
+    assert wishes(mut a) == "copia /casa/nota a /casa/docs"
+
+    // Another program's drag as well.
+    let b = carry_room()
+    assert b.drag_over(10.0, y, false, 1u32, "file:///otro/a.txt\r\n", true) is .Take { .. }
+    assert b.drag_drop(1u32)
+    assert wishes(mut b) == "copia /otro/a.txt a /casa/docs"
+}
+
+test "a drag given up before the desktop says it has it is refused too" {
+    let a = carry_room()
+    a.lends_early = true
+    let (tx, ty) = carry_empty_win(a, true)
+    carry_to(mut a, 2u64, tx, ty, ui.Mods {})
+    assert a.lent_out
+    let _ = wishes(mut a)
+    a.go(path("/casa/fotos"))
+    let _ = wishes(mut a)
+    let (x2, y2) = carry_empty_win(a, true)
+    assert a.drag_over(x2, y2, true, 2u32, "") is .Refuse
+    assert !a.drag_drop(2u32) && wishes(mut a) == ""
+}
+
+test "a drag given up before it starts leaves the next one alone" {
+    let a = carry_room()
+    a.lends_early = true
+    let (tx, ty) = carry_empty_win(a, true)
+    carry_to(mut a, 2u64, tx, ty, ui.Mods {})
+    a.cancel()
+    assert wishes(mut a) == ""
+    carry_to(mut a, 2u64, tx, ty, ui.Mods {})
+    let _ = wishes(mut a)
+    assert a.drag_over(tx, ty, true, 2u32, "") is .Take { .. }
+    assert a.drag_drop(2u32) && wishes(mut a) == "mueve /casa/nota a /fuera"
 }

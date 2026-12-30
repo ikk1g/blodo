@@ -351,8 +351,12 @@ pub struct App {
     lends_early: bool = false
     /// Another program's drag over the window, or this one's own coming back.
     drag_in: Option<DragIn> = .None
-    /// The row pressed that opens when it is let go, if one click is enough for that.
+    /// The drag over the window was given up here, as with Escape, and is refused until it ends.
+    gave_up: bool = false
+    /// The row pressed that opens when it is let go, if one click is enough for that, and the entry
+    /// it was, since a folder read again puts another one there.
     tap: u64 = NONE
+    tap_path: std.path.OsPath = std.path.OsPath.new()
     wants: Vec<Want> = []
 }
 
@@ -640,7 +644,7 @@ pub fn App.travel(mut a: App, move trip: Trip) {
     let _ = a.done_writing()
     a.mode = .Browse
     a.drag = .None
-    a.carry = Carry {}
+    a.give_up()
     a.focus = .List
     let path = trip.path.clone()
     let name = if trip.picked is .None { trip.name.clone() } else { std.bytes.Bytes.new() }

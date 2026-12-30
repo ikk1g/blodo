@@ -193,6 +193,43 @@ test "a folder that goes away on the other side only changes that side" {
     assert a.mode is .Rename { .. } && wishes(mut a) == "olvida 3"
 }
 
+test "a name being written is finished in its own pane before the panes change over" {
+    let a = two_panes()
+    let _ = a.cross()
+    assert !a.right
+    let _ = wishes(mut a)
+    let .Some(e) = a.pane.page.list.find(b"nota") else { assert false; return }
+    a.mode = .Rename { entry: e }
+    a.field.set("nota2")
+    // A change of the filter of the other pane that leaves it as it was, so the panes trade.
+    let field = q_of(a)
+    let still = ui.FieldChange { operation: .Type, selection: field.selection, text: "" }
+    a.take(.At { right: true, msg: .Query { change: still } })
+    assert a.right
+    // The name went to the file of the pane it was being written in.
+    assert a.mode is .Browse
+    assert wishes(mut a) == "renombra /casa/nota a nota2"
+    // And there is nothing left to be applied to the other one.
+    a.accept()
+    assert wishes(mut a) == ""
+}
+
+test "the panel cannot be made wider than the room it has, and so it stays" {
+    let a = opened(["docs/", "nota"])
+    a.take(.Panel)
+    let _ = a.resize(ui.Size { w: 1_000.0, h: 700.0 })
+    let _ = wishes(mut a)
+    assert a.panel_on() && a.panel_w() == PANEL_DEFAULT
+    // Each press to the left makes it wider, up to the room there is.
+    for i in 0u64..20u64 { a.key(.Left, ui.Mods { cmd: true, shift: true }) }
+    assert a.panel_on() && a.panel_w() >= PANEL_LEAST && a.panel_w() < PANEL_MOST
+    // One more still moves the panel, and not the side bar.
+    let side = a.side()
+    let wide = a.panel_w()
+    a.key(.Left, ui.Mods { cmd: true, shift: true })
+    assert a.panel_on() && a.side() == side && a.panel_w() == wide
+}
+
 test "the same folder on both sides has one watch, which stays while either needs it" {
     let a = opened(["docs/", "nota"])
     a.take(.Split)

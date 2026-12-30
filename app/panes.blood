@@ -87,7 +87,7 @@ fn App.close_other(mut a: App) {
     a.shut_tab(gone.tabs[gone.tab].clone())
     a.keep(place)
     a.drag = .None
-    a.carry = Carry {}
+    a.give_up()
     a.focus = .List
     a.retire(gone.watch)
 }
@@ -98,8 +98,9 @@ pub fn App.cross(mut a: App) -> bool {
     if !a.two() { return false }
     let naming = a.done_writing()
     a.drag = .None
-    a.carry = Carry {}
+    a.give_up()
     a.tap = NONE
+    a.tap_path = std.path.OsPath.new()
     a.pane.over = NONE
     // Who has left does not want to write the name of what was being made.
     a.pane.rename_next = false
@@ -122,8 +123,10 @@ fn App.take_at(mut a: App, right: bool, move msg: Msg) {
             a.take(move msg)
             a.sit_back(move stance)
         }
-        // Writing in its filter stays in it: only the pane changes, and no name is taken.
+        // Writing in its filter stays in it: only the pane changes, and no name is taken. A name
+        // being written is finished in its own pane first, or it would rename here.
         .Query { change } => {
+            let _ = a.done_writing()
             a.trade()
             a.drag = .None
             a.tap = NONE

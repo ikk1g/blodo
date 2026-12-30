@@ -365,6 +365,22 @@ test "not everything that was seen is kept" {
     assert b.lens.seen.len() >= 5u64
 }
 
+test "the panel lets go of what it showed too, though it does not read ahead" {
+    let a = opened(Vec.from_fn<str>(40u64, { i => "f$i.png" }))
+    a.take(.Panel)
+    let _ = wishes(mut a)
+    for i in 0u64..40u64 {
+        a.pick_only(i)
+        let _ = turn_over(mut a)
+        let name = "f$i.png"
+        let k = a.lens.find(a.pane.page.path.join(name), 0u64)
+        if k != NONE && a.lens.seen[k].coming {
+            let _ = show(mut a, name, .Picture { pic: Picture { image: image.Image { w: 3_840u32, h: 2_160u32, pixels: Vec.filled<u8>(3_840u64 * 2_160u64 * 4u64, 0u8) }, w: 3_840u64, h: 2_160u64 } })
+        }
+        assert a.lens.seen.len() <= 5u64
+    }
+}
+
 test "with a filter the space bar is one more letter" {
     let a = opened(["a b", "ac", "z"])
     a.type_in("a")

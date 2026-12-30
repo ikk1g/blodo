@@ -94,7 +94,7 @@ priv fn App.move_line(mut a: App, line: Edge, x: f32) {
             let left = std.num.min(std.num.max(x - a.side(), least), span - least)
             a.split = std.num.min(std.num.max(left / span, 0.05), 0.95)
         }
-        .Panel => a.panel_size = std.num.min(std.num.max((a.size.w - x).round(), PANEL_LEAST), PANEL_MOST)
+        .Panel => a.panel_size = std.num.min(std.num.max((a.size.w - x).round(), PANEL_LEAST), a.panel_most())
     }
 }
 

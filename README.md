@@ -261,7 +261,8 @@ Press a file or a folder by its icon or its name, or a tile in the grid, and dra
 of either pane it goes into that folder, over the rest of the other pane it goes into the folder
 that pane shows, and over the side bar it goes to that place, that disk, or the trash. **Ctrl**
 copies instead of moving, and what is about to happen is outlined and said by the pointer:
-`move 3 → Documents`.
+`move 3 → Documents`. The trash takes nothing as a copy, since it would throw away what was to be
+copied: with **Ctrl** over it there is no target.
 
 Pressing one of several files that are selected and dragging takes all of them with it; letting it
 go without dragging leaves that one selected. **Esc**, closing the pane, or going to another folder
