@@ -133,7 +133,12 @@ pub fn App.carry_to(mut a: App, x: f32, y: f32, mods: ui.Mods) {
     // pointer events coming, also with points outside, and inside they go where they always did.
     let out = a.out_of_window(wx, wy)
     if !a.lent_out && !a.carry.stays && (out || a.lends_early) { a.lend() }
-    if out && a.lent_out { return }
+    if out && a.lent_out {
+        // What was marked inside is no longer where it goes.
+        a.carry.to = .None
+        a.carry.into = std.path.OsPath.new()
+        return
+    }
     a.carry.to = a.carry_where(wx, wy)
 }
 
@@ -155,7 +160,7 @@ fn App.carry_push(a: App, dt: u64) -> (bool, f64) {
 
 /// The lists may have moved under a pointer that stays still: it goes to what is under it now.
 pub fn App.carry_follow(mut a: App) {
-    if !a.carry.going { return }
+    if !a.carry.going || a.carry.paths.len() == 0u64 { return }
     let (x, y) = (a.carry.at_x, a.carry.at_y)
     a.carry.to = a.carry_where(x, y)
 }
@@ -263,9 +268,9 @@ fn App.out_of_window(a: App, x: f32, y: f32) -> bool { x < 0.0 || y < 0.0 || x >
 pub fn App.drag_over(mut a: App, x: f32, y: f32, own: bool, action: u32, text: str, fresh: bool = false) -> DragSay {
     let turned = match a.drag_in { .Some(d) => d.own != own, _ => false }
     if fresh || turned || a.drag_in is .None {
-        // Another offer starts clean, also when it brings no files at all. This window's own may have
-        // been given up before the desktop said that it had it.
-        if fresh || turned || !own { a.gave_up = false }
+        // Another offer starts clean, also when it brings no files at all. This window's own is the
+        // same drag each time it comes in, so once given up it stays so.
+        if !own { a.gave_up = false }
         a.carry = Carry {}
         let paths = if own { a.lent.clone() } else { drag_files(text) }
         let right = if own { a.lent_right } else { a.right }
@@ -298,11 +303,21 @@ pub fn App.drag_over(mut a: App, x: f32, y: f32, own: bool, action: u32, text: s
     .Take { copy: false }
 }
 
+/// The drag over the window was let go at `x`, `y`, with what `drag_over` is told. True if a job started.
+pub fn App.drag_end(mut a: App, x: f32, y: f32, own: bool, action: u32, text: str, fresh: bool) -> bool {
+    let still = !fresh && a.drag_in is .Some(_) && a.carry.at_x == x && a.carry.at_y == y
+    let (to, into) = (a.carry.to, a.carry.into.clone())
+    let _ = a.drag_over(x, y, own, action, text, fresh)
+    // With the pointer where it was, it goes where it was marked or nowhere.
+    let same = into == a.carry.into && (to is .None) == (a.carry.to is .None)
+    a.drag_drop(if still && !same { 0u32 } else { action })
+}
+
 /// The drag over the window was let go here, as the compositor chose: 1 copies, 2 moves. True if a
 /// job started, and it is started once.
 pub fn App.drag_drop(mut a: App, action: u32) -> bool {
     let from_drag = a.drag_in is .Some(_)
-    let given_up = std.mem.replace(mut a.gave_up, false)
+    let given_up = a.gave_up
     let to = a.carry.to
     let into = a.carry.into.clone()
     // The trash takes nothing as a copy.
@@ -327,8 +342,9 @@ pub fn App.drag_drop(mut a: App, action: u32) -> bool {
 
 /// The drag over the window went away, or ended somewhere else.
 pub fn App.drag_left(mut a: App) {
+    // This window's own is still out there, and may come back.
+    if a.drag_in is .Some(d) && !d.own { a.gave_up = false }
     a.drag_in = .None
-    a.gave_up = false
     a.carry = Carry {}
 }
 
@@ -343,11 +359,11 @@ pub fn App.drag_out(mut a: App, state: u32) -> bool {
     }
     if state == 2u32 || state == 3u32 {
         // Its end clears what was carried, if it was carried over the window and nothing is now.
+        a.gave_up = false
         let stray = a.carry.going && a.drag_in is .None
         if !a.lent_out && !stray { return false }
         a.forget_lent()
         if a.drag_in is .None { a.carry = Carry {} }
-        a.gave_up = false
         return true
     }
     false
@@ -427,6 +443,12 @@ fn App.carry_where(mut a: App, x: f32, y: f32) -> CarryTo {
 fn App.give_up(mut a: App) {
     a.carry = Carry {}
     if a.drag_in is .Some(_) || a.lent_out { a.gave_up = true }
+    a.unlend()
+}
+
+/// Takes back the files if the desktop has not been asked to take them out yet.
+fn App.unlend(mut a: App) {
+    for w in a.wants { if w is .Lend { .. } { a.forget_lent(); return } }
 }
 
 /// Whether the folder can take what is carried: not one of them, nor inside one of them, nor the one

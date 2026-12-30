@@ -844,3 +844,99 @@ test "a drag given up before it starts leaves the next one alone" {
     assert a.drag_over(tx, ty, true, 2u32, "") is .Take { .. }
     assert a.drag_drop(2u32) && wishes(mut a) == "mueve /casa/nota a /fuera"
 }
+
+test "leaving the window lets go of the trash it was over" {
+    let a = carry_room()
+    a.lends_early = true
+    let y = carry_side_win(a, a.places.len())
+    carry_to(mut a, 2u64, 10.0, y, ui.Mods {})
+    let _ = wishes(mut a)
+    a.drag_to(10.0 - a.list_x(), y - a.list_y(), ui.Mods {})
+    assert a.carry_side() == a.places.len()
+    a.drag_to(-5.0 - a.list_x(), y - a.list_y(), ui.Mods {})
+    assert a.carry.to is .None
+    a.release(true, ui.Mods {})
+    assert wishes(mut a) == ""
+}
+
+test "a drag of this window given up while the desktop has it does not come back" {
+    let text = "file:///casa/nota\r\n"
+    for how in 0u64..3u64 {
+        let a = carry_room()
+        a.lends_early = true
+        let (tx, ty) = carry_empty_win(a, true)
+        carry_to(mut a, 2u64, tx, ty, ui.Mods {})
+        let _ = wishes(mut a)
+        // Escape once it is out, or the other pane before the window knows of it, or it left and came back.
+        if how == 0u64 {
+            let _ = a.drag_out(1u32)
+            a.cancel()
+        } else {
+            let _ = a.cross()
+        }
+        assert a.drag_over(tx, ty, true, 2u32, text, true) is .Refuse
+        if how == 2u64 {
+            a.drag_left()
+            assert a.drag_over(tx, ty, true, 2u32, text, true) is .Refuse
+        }
+        assert !a.drag_drop(2u32) && wishes(mut a) == ""
+        // Once it ended, the next one is taken.
+        let _ = a.drag_out(3u32)
+        assert a.drag_over(tx, ty, false, 2u32, "file:///otro/a.txt\r\n", true) is .Take { .. }
+    }
+}
+
+test "a lend that waits goes with the drag, whatever ends it" {
+    for how in 0u64..2u64 {
+        let a = carry_room()
+        a.lends_early = true
+        let (tx, ty) = carry_empty_win(a, true)
+        carry_to(mut a, 2u64, tx, ty, ui.Mods {})
+        if how == 0u64 { let _ = a.cross() } else { a.release(false, ui.Mods {}) }
+        assert !a.lent_out && !std.text.contains(wishes(mut a), "presta")
+    }
+    // One the desktop has already is still its own when the button goes to it.
+    let b = carry_room()
+    b.lends_early = true
+    let (tx, ty) = carry_empty_win(b, true)
+    carry_to(mut b, 2u64, tx, ty, ui.Mods {})
+    let _ = wishes(mut b)
+    b.release(false, ui.Mods {})
+    assert b.lent_out && b.drag_over(tx, ty, true, 2u32, "", true) is .Take { .. }
+}
+
+test "a folder read again does not change where a drop was going" {
+    let text = "file:///otro/a.txt\r\n"
+    let a = carry_room()
+    let (x, y) = carry_row_win(a, false, 1u64)
+    assert a.drag_over(x, y, false, 2u32, text, true) is .Take { .. }
+    assert a.carry.into == path("/casa/fotos")
+    // Another folder is now under the pointer, and nobody has seen it marked.
+    answer(mut a, "/casa", ["aaa/", "docs/", "fotos/", "nota"], 5)
+    let _ = wishes(mut a)
+    assert !a.drag_end(x, y, false, 2u32, "", false)
+    assert wishes(mut a) == ""
+
+    // Seen marked, it takes it, and so does a drop somewhere else than it was last seen.
+    let b = carry_room()
+    assert b.drag_over(x, y, false, 2u32, text, true) is .Take { .. }
+    answer(mut b, "/casa", ["aaa/", "docs/", "fotos/", "nota"], 5)
+    let _ = wishes(mut b)
+    b.carry_follow()
+    assert b.carry.into == path("/casa/docs")
+    assert b.drag_end(x, y, false, 2u32, "", false)
+    assert wishes(mut b) == "mueve /otro/a.txt a /casa/docs"
+    let c = carry_room()
+    assert c.drag_over(x, y, false, 2u32, text, true) is .Take { .. }
+    let (x2, y2) = carry_empty_win(c, true)
+    assert c.drag_end(x2, y2, false, 2u32, "", false)
+    assert wishes(mut c) == "mueve /otro/a.txt a /fuera"
+}
+
+test "an offer with no files marks nothing later either" {
+    let a = carry_room()
+    let (tx, ty) = carry_empty_win(a, true)
+    assert a.drag_over(tx, ty, false, 2u32, "", true) is .Refuse
+    a.carry_follow()
+    assert a.carry.to is .None && !a.carry_pane(true)
+}

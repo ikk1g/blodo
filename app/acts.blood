@@ -407,7 +407,7 @@ pub fn App.cancel(mut a: App) {
     a.tap = NONE
     a.tap_path = std.path.OsPath.new()
     // What the button took is let go, and nothing happens when it comes up or if it moves later.
-    if a.holds() {
+    if a.holds() || a.lent_out {
         a.give_up()
         a.forget_lent()
         return
@@ -745,7 +745,7 @@ pub fn App.release(mut a: App, done: bool, mods: ui.Mods) {
     a.drag = .None
     // What was carried goes where it was taken to, unless the button did not come up on it.
     if a.carrying() {
-        if done { a.carry_release(mods.cmd) }
+        if done { a.carry_release(mods.cmd) } else { a.unlend() }
         a.carry = Carry {}
         return
     }
