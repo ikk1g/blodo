@@ -158,6 +158,7 @@ UI_LINUX_INTERNAL bool x11_set_panel_origin(LinuxShell *s, float x, float y) {
 #define X11_CLIP_PEND_TTL_NS     1000000000uLL
 #define X11_CLIP_INCR_SLOTS      4u
 #define X11_CLIP_INCR_TTL_NS     5000000000uLL
+#define X11_DND_WAIT_MS          30
 #define X11_DND_VISITS           32u
 #define X11_DND_WATCH_MAX        4096u
 
@@ -3346,6 +3347,10 @@ UI_LINUX_INTERNAL void x11_wait(LinuxShell *s, uint64_t host, int timeout) {
         int rem = ms_until(s->x11_withdraw_deadline_ns, mono_ns());
         if (timeout < 0 || rem < timeout) timeout = rem;
     }
+    // The graphics driver reads this connection from a thread of its own, and may take an event off it
+    // just before the wait, which then does not see it. A drop cannot be left for that long.
+    const X11ClipState *cs = x11_clip_find(s);
+    if (cs && cs->dnd_out_active && (timeout < 0 || timeout > X11_DND_WAIT_MS)) timeout = X11_DND_WAIT_MS;
     struct pollfd display = { .fd = xcb_get_file_descriptor(s->xcb), .events = POLLIN };
     // A closed X server hangs its connection up and never sends another event.
     if (ui_linux_poll_fds(s, host, &display, timeout) > 0 &&
