@@ -345,8 +345,10 @@ xdg-mime default blodo.desktop inode/directory
 
 ### Releases
 
-A tag with the version builds both AppImages on GitHub and leaves them in a draft release,
-with the list of changes, ready to look at and publish:
+A version tag builds both AppImages and creates a draft on GitHub. The
+[release template](.github/release-template.md) adds download instructions above
+GitHub's generated changes, new contributors and full changelog. Check the draft
+and both downloads before publishing. Rebuilding the same tag keeps your edits.
 
 ```sh
 git tag v0.1.0
