@@ -114,11 +114,12 @@ Where the speed comes from:
 
 - **Tabs and two panes**, each with its own history, filter, and search.
 - **Search as you type** in the folder, and in its subfolders with **Ctrl+F**.
-- **Quick Look** with **Space**: photographs, drawings, PDFs, videos, song covers, code,
-  text, and what is inside a folder or an archive.
-- **Grid view** with thumbnails. Hold **Ctrl** and scroll to resize them.
+- **Quick Look** with **Space**: photographs, drawings, PDFs, videos that play without sound,
+  song covers, code, text, and what is inside a folder or an archive.
+- **Grid view** with thumbnails. Hold **Ctrl** and scroll to resize them. Blodo remembers the size when you reopen it.
 - **Connect to SMB, SFTP, NFS, WebDAV, and FTP servers** from the path bar.
 - **Bulk rename** with a live preview.
+- **Right click** makes a file or opens a terminal in the folder.
 - **Archives**: compresses to and extracts from ZIP, TAR, TAR.GZ, TAR.ZST, and TAR.XZ on
   its own.
 - **Undo** for copying, moving, renaming, and throwing away.
@@ -153,7 +154,7 @@ chmod +x Blodo-x86_64.AppImage
 ./Blodo-x86_64.AppImage
 ```
 
-It is a single file, so there is nothing to install. It needs a graphics card with Vulkan and
+It is a single file, so there is nothing to install. It needs a Vulkan loader, a working Vulkan driver (ICD) and
 a system with glibc 2.35 or newer, such as Ubuntu 22.04, Debian 12, Fedora 36, or anything
 later. It is tested on Wayland, with KDE Plasma and with Hyprland.
 
@@ -234,6 +235,11 @@ They also work in Spanish, French, Portuguese, Italian, German, and Catalan, as 
 `trips/beach.JPG` as well. To look for the filter itself, put a backslash before it:
 `\ext:pdf`.
 
+### Quick Look
+
+Select a local video and press **Space** to play it without sound at up to 30 fps.
+Playback uses `ffmpeg`. Press **Esc** to close the preview. Videos on servers keep a still image.
+
 ### Grid view
 
 **Ctrl+G** shows a thumbnail of each photograph, drawing, video, song cover, and PDF. They
@@ -301,11 +307,11 @@ sudo apt install clang-19 libclang-19-dev libclang-rt-19-dev lld-19 llvm-19 pyth
 export PATH="/usr/lib/llvm-19/bin:$PATH"
 ```
 
-**2. Blood 0.0.26**, the version this project uses. With another one already installed, Blood
+**2. Blood 0.0.28**, the version this project uses. With another one already installed, Blood
 offers to download this one:
 
 ```sh
-curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.26
+curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.28
 export PATH="$HOME/.blood/bin:$PATH"
 ```
 
@@ -344,8 +350,10 @@ xdg-mime default blodo.desktop inode/directory
 
 ### Releases
 
-A tag with the version builds both AppImages on GitHub and leaves them in a draft release,
-with the list of changes, ready to look at and publish:
+A version tag builds both AppImages and creates a draft on GitHub. The
+[release template](.github/release-template.md) adds download instructions above
+GitHub's generated changes, new contributors and full changelog. Check the draft
+and both downloads before publishing. Rebuilding the same tag keeps your edits.
 
 ```sh
 git tag v0.1.0
