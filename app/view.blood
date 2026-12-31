@@ -890,7 +890,7 @@ pub fn App.take(mut a: App, move msg: Msg) {
         .DragTo { x, y } => a.drag_to(x, y)
         .Release { done } => a.release(done)
         .Hover { row } => a.hover(row)
-        .Wheel { dy, precise } => a.wheel(dy, precise)
+        .Wheel { dy, precise } => a.wheel(wheel_points(dy, precise), precise)
         .ZoomGrid { dy, precise } => a.zoom_grid(dy, precise)
         .Back => a.go_back()
         .Ahead => a.go_ahead()
