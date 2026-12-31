@@ -154,7 +154,7 @@ chmod +x Blodo-x86_64.AppImage
 ./Blodo-x86_64.AppImage
 ```
 
-It is a single file, so there is nothing to install. It needs a graphics card with Vulkan and
+It is a single file, so there is nothing to install. It needs a Vulkan loader, a working Vulkan driver (ICD) and
 a system with glibc 2.35 or newer, such as Ubuntu 22.04, Debian 12, Fedora 36, or anything
 later. It is tested on Wayland, with KDE Plasma and with Hyprland.
 
@@ -234,6 +234,11 @@ They also work in Spanish, French, Portuguese, Italian, German, and Catalan, as 
 `type:dossier`, or `typ:ordner`. With **Ctrl+F**, `trips ext:jpg` finds
 `trips/beach.JPG` as well. To look for the filter itself, put a backslash before it:
 `\ext:pdf`.
+
+### Quick Look
+
+Select a local video and press **Space** to play it without sound at up to 30 fps.
+Playback uses `ffmpeg`. Press **Esc** to close the preview. Videos on servers keep a still image.
 
 ### Grid view
 
